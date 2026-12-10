@@ -103,10 +103,10 @@ static unsigned select_sprites(
  * Drawing starts at dot 80. The fetcher reads a background tile in three
  * steps of 2 dots: the tile number, then the low and the high byte of the
  * tile's row. It can push the 8 pixels into the FIFO 2 dots after that, when
- * the FIFO is empty. The first fetch of the line is thrown away and repeated,
- * so tile 0 is pushed at dot 92; every later tile is fetched while the
- * previous one is shifted out, and pushed in the dot after the last of its 8
- * pixels.
+ * the FIFO is empty. Tile 0 is fetched from dot 84, when the shifter starts,
+ * and pushed at dot 92, once the 8 pixels before it are out; every later tile
+ * is fetched while the previous one is shifted out, and pushed in the dot
+ * after the last of its 8 pixels.
  *
  * The shifter starts at dot 84 on 8 pixels that are never shown, so 8 plus
  * SCX mod 8 pixels go out before pixel 0. A position counter, in the units of
@@ -124,7 +124,9 @@ static unsigned select_sprites(
  *
  * Each step reads the registers as they are at its own dot: the map select
  * (LCDC bit 3), SCX and SCY for the tile number, the tile data select
- * (LCDC bit 4) and SCY for each byte.
+ * (LCDC bit 4) and SCY for each byte. SCY is read again for each byte, so a
+ * change between the number and the bytes, or between the two bytes, mixes
+ * rows (the mealybug m3_scy_change picture, tile 0 included).
  */
 enum {
     FETCH_DOTS = 6,
@@ -135,21 +137,17 @@ enum {
 
     /*
      * A fetch step takes 2 dots and reads in the second: LCDC (the map select
-     * for the number, the tile data select for the bytes) and SCY are read
-     * 1 dot into their step. Registers take hold 2 dots into the write's
-     * M-cycle, so a write in the M-cycle starting at dot D is seen by the steps
-     * that begin at D + 1 or later. SCX (for the tile column, and for the
-     * pixels thrown away at the start of the line) is read one dot later than
-     * that. SCX, WX and the discarded pixels are read at fitted dots instead:
-     * the tile column from SCX 3 dots before its step (as if the fetcher's
-     * column were settled when the previous tile was pushed), the number of
-     * pixels to throw away from SCX 3 dots after the start of drawing, and WX
-     * is compared one dot earlier than the pixel's own dot. Each sits in the
-     * middle of the range of values that fit the mealybug m3_scx_* and
-     * m3_wx_*_change pictures equally well.
+     * for the number, the tile data select for the bytes), SCX (the tile
+     * column) and SCY are read 1 dot into their step. Registers take hold 2
+     * dots into the write's M-cycle, so a write in the M-cycle starting at dot
+     * D is seen by the steps that begin at D + 1 or later (exactly that, for
+     * SCX and SCY: the mealybug m3_scx_high_5_bits and m3_scy_change
+     * pictures). The number of pixels to throw away and WX are read at fitted
+     * dots instead: the first from SCX 3 dots after the start of drawing (82
+     * to 85 fit m3_scx_low_3_bits), and WX is compared one dot earlier than
+     * the pixel's own dot (the m3_wx_*_change pictures).
      */
     STEP_READ_DOT = 1,
-    SCX_COLUMN_LEAD = 3,
     SCX_DISCARD_READ_DOT = 3,
     WX_COMPARE_LAG = 1,
 
@@ -224,7 +222,7 @@ static void fetch_step(const Ppu *ppu, Fetcher *fetcher, unsigned dot)
             (lcdc & PPU_LCDC_BG_MAP_HIGH) != 0
                 ? TILEMAP_HIGH_OFFSET
                 : TILEMAP_LOW_OFFSET;
-        unsigned scx = ppu_register_at(ppu, PPU_LOGGED_SCX, dot - SCX_COLUMN_LEAD);
+        unsigned scx = ppu_register_at(ppu, PPU_LOGGED_SCX, dot + STEP_READ_DOT);
         unsigned column = ((scx >> 3) + fetcher->tile) & (TILEMAP_COLUMNS - 1);
 
         fetcher->number = ppu->vram[map + (y / 8) * TILEMAP_COLUMNS + column];
@@ -375,10 +373,7 @@ static unsigned render_background(
             since_push = 0;
         }
 
-        if (dot >= DRAW_START_DOT + FETCH_DOTS) {
-            fetch_step(ppu, &fetcher, dot);
-        }
-
+        fetch_step(ppu, &fetcher, dot);
         since_push++;
 
         if (size == 0) {
@@ -482,7 +477,7 @@ static unsigned render_background(
                      dot - WINDOW_ENABLE_LEAD) &
                  PPU_LCDC_WINDOW_ENABLE) == 0) {
                 unsigned scx = ppu_register_at(ppu, PPU_LOGGED_SCX,
-                                               dot - SCX_COLUMN_LEAD);
+                                               dot + STEP_READ_DOT);
 
                 window_started = false;
                 fetcher.tile = (x + scx) / 8 - scx / 8;

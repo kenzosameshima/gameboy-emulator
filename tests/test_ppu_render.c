@@ -700,12 +700,12 @@ static void test_lcdc_written_during_a_line(void)
 
 /*
  * The background fetcher reads each tile with the registers as they are then.
- * Tile k's fetch begins at dot 84 + 8k (tile 0 at 86); its number is read at the
- * step's second dot, its low byte 2 dots after that and its high byte 2 after
- * that. A register write takes hold 2 dots into its M-cycle. The tests write in
- * the M-cycle starting at dot 96 (SCX at 92, which reaches the tile column 3
- * dots before the step): after tile 1's fetch has begun and before tile 2's,
- * so tile 1 must still look the old way and tile 2 the new one.
+ * Tile k's fetch begins at dot 84 + 8k; its number is read at the step's
+ * second dot, its low byte 2 dots after that and its high byte 2 after that.
+ * A register write takes hold 2 dots into its M-cycle. The tests write in the
+ * M-cycle starting at dot 96, taking hold at 98: after tile 1's number is read
+ * (dot 93) and before tile 2's (dot 101), so tile 1 must still look the old
+ * way and tile 2 the new one.
  */
 static void fill_row(size_t map, unsigned row, uint8_t tile_of_column(unsigned))
 {
@@ -742,7 +742,7 @@ static void test_scx_written_during_a_line(void)
     fill_row(MAP_LOW, 0, cycling_tile);
     ppu_write(&ppu, PPU_LCDC_ADDRESS, (uint8_t)(LCD_ON | BG_ON | TILES_UNSIGNED));
 
-    run_to(1, 92);
+    run_to(1, 96);
     ppu_write(&ppu, PPU_SCX_ADDRESS, 8);        /* one tile column to the right */
     finish_frame();
 
@@ -767,6 +767,28 @@ static void test_scy_written_during_a_line(void)
 
     assert(pixel(8, 1) == 1);
     assert(pixel(16, 1) == 2);
+}
+
+/*
+ * Tile 0 is fetched from dot 84, when the shifter starts: its number is read
+ * at dot 85 and its bytes at 87 and 89. An SCY write that takes hold at dot
+ * 86 comes after the number and before the bytes.
+ */
+static void test_scy_written_during_tile_0s_fetch(void)
+{
+    begin();
+    put_solid_tile(1, 1);
+    put_solid_tile(2, 2);
+    fill_row(MAP_LOW, 0, tile_one);
+    fill_row(MAP_LOW, 1, tile_two);
+    ppu_write(&ppu, PPU_LCDC_ADDRESS, (uint8_t)(LCD_ON | BG_ON | TILES_UNSIGNED));
+
+    run_to(1, 84);
+    ppu_write(&ppu, PPU_SCY_ADDRESS, 8);        /* one tile row down */
+    finish_frame();
+
+    assert(pixel(0, 1) == 1);
+    assert(pixel(8, 1) == 2);
 }
 
 static void test_map_select_written_during_a_line(void)
@@ -1329,6 +1351,7 @@ int main(void)
     test_lcdc_written_during_a_line();
     test_scx_written_during_a_line();
     test_scy_written_during_a_line();
+    test_scy_written_during_tile_0s_fetch();
     test_map_select_written_during_a_line();
     test_tile_data_select_written_during_a_line();
     test_wx_written_before_the_window_starts();

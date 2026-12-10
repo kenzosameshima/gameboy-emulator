@@ -10,5 +10,3 @@
 # mid-line and a WX match inside a running window are modelled.
 mealybug-tearoom-tests/ppu/m3_lcdc_tile_sel_win_change.gb
 mealybug-tearoom-tests/ppu/m3_lcdc_win_map_change.gb
-mealybug-tearoom-tests/ppu/m3_scx_high_5_bits.gb
-mealybug-tearoom-tests/ppu/m3_scy_change.gb
