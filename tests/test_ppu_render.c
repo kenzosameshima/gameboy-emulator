@@ -904,12 +904,13 @@ static void test_window_map_select_written_during_a_line(void)
 }
 
 /*
- * A sprite at OAM X = 24 (screen column 16) costs 6 + 5 dots, so pixel 16 comes
- * out at dot 92 + 16 + 11 = 119, its fetch begins at dot 113, and the sprite
- * size (LCDC bit 2) is read at dot 116. An LCDC write takes hold 2 dots into
- * its M-cycle: one from the cycle at dot 112 is in time, one from dot 116 is
- * not. A Y-flipped sprite shows tile 2 when it is 8 pixels tall and tile 3 when
- * it is 16.
+ * A sprite at OAM X = 24 (screen column 16) is reached at dot 92 + 16 = 108,
+ * when the fetcher has just started tile 2; its fetch waits until dot 113 and
+ * reads the low byte of its row at dot 117 and the high byte at dot 119, each
+ * with the sprite size (LCDC bit 2) as it is then. An LCDC write takes hold 2
+ * dots into its M-cycle. A Y-flipped sprite shows tile 2 (color 1: low byte
+ * FF, high byte 00) when it is 8 pixels tall and tile 3 (color 2: low byte 00,
+ * high byte FF) when it is 16.
  */
 static void sprite_size_setup(void)
 {
@@ -921,31 +922,35 @@ static void sprite_size_setup(void)
               (uint8_t)(LCD_ON | BG_ON | OBJ_ON | TILES_UNSIGNED));
 }
 
-static void test_sprite_size_written_during_a_line(void)
+static uint8_t sprite_pixel_after_size_write(unsigned dot)
 {
     sprite_size_setup();
 
-    run_to(1, 112);
+    run_to(1, dot);
     ppu_write(&ppu, PPU_LCDC_ADDRESS,
               (uint8_t)(LCD_ON | BG_ON | OBJ_ON | OBJ_TALL | TILES_UNSIGNED));
     finish_frame();
 
-    assert(pixel(16, 1) == 2);                  /* 8x16: tile 3 */
+    return pixel(16, 1);
+}
 
-    sprite_size_setup();
+static void test_sprite_size_written_during_a_line(void)
+{
+    /* Taking hold at 114, before both reads: 8x16, tile 3. */
+    assert(sprite_pixel_after_size_write(112) == 2);
 
-    run_to(1, 116);
-    ppu_write(&ppu, PPU_LCDC_ADDRESS,
-              (uint8_t)(LCD_ON | BG_ON | OBJ_ON | OBJ_TALL | TILES_UNSIGNED));
-    finish_frame();
+    /* At 118, between them: the low byte of tile 2 and the high byte of
+     * tile 3, so color 3. */
+    assert(sprite_pixel_after_size_write(116) == 3);
 
-    assert(pixel(16, 1) == 1);                  /* still 8x8: tile 2 */
+    /* At 122, after both: still 8x8, tile 2. */
+    assert(sprite_pixel_after_size_write(120) == 1);
 }
 
 /*
- * A sprite is fetched only if the OBJ layer is on 6 dots after the pixel that
- * reaches it (dot 108 + 6 for the sprite above), so turning OBJ on in time
- * shows it and turning it on too late does not.
+ * The OBJ layer must be on 1 dot after the position reaches a sprite (dot
+ * 108 + 1 for the sprite above) for it to be fetched: a write taking hold at
+ * 106 shows it, one taking hold at 110 does not.
  */
 static void test_obj_enabled_during_a_line_before_a_sprite_is_fetched(void)
 {
@@ -954,7 +959,7 @@ static void test_obj_enabled_during_a_line_before_a_sprite_is_fetched(void)
     put_sprite(0, 16, 24, 2, 0);
     ppu_write(&ppu, PPU_LCDC_ADDRESS, (uint8_t)(LCD_ON | BG_ON | TILES_UNSIGNED));
 
-    run_to(1, 108);
+    run_to(1, 104);
     ppu_write(&ppu, PPU_LCDC_ADDRESS,
               (uint8_t)(LCD_ON | BG_ON | OBJ_ON | TILES_UNSIGNED));
     finish_frame();
@@ -966,12 +971,63 @@ static void test_obj_enabled_during_a_line_before_a_sprite_is_fetched(void)
     put_sprite(0, 16, 24, 2, 0);
     ppu_write(&ppu, PPU_LCDC_ADDRESS, (uint8_t)(LCD_ON | BG_ON | TILES_UNSIGNED));
 
-    run_to(1, 116);
+    run_to(1, 108);
     ppu_write(&ppu, PPU_LCDC_ADDRESS,
               (uint8_t)(LCD_ON | BG_ON | OBJ_ON | TILES_UNSIGNED));
     finish_frame();
 
     assert(pixel(16, 1) == 0);
+}
+
+/*
+ * Turning the OBJ layer off while a sprite waits for the fetcher drops the
+ * sprite, and the pixels go on from that dot. The sprite at OAM X = 24 is
+ * reached at dot 108 and would be fetched from 113; OBJ off from 110 drops
+ * it at dot 109, so pixel 16 comes out at 109 instead of 119 (or 108 had
+ * the sprite never been reached). A BGP write in the M-cycle at 108 reads as
+ * the old and the new value ORed at dot 109 and as the new one from 110.
+ */
+static void test_obj_disabled_while_a_sprite_waits_drops_it(void)
+{
+    begin();
+    put_solid_tile(0, 1);                       /* the background, color 1 */
+    put_solid_tile(2, 3);
+    put_sprite(0, 17, 24, 2, 0);                /* row 1 is line 1 */
+    ppu_write(&ppu, PPU_LCDC_ADDRESS,
+              (uint8_t)(LCD_ON | BG_ON | OBJ_ON | TILES_UNSIGNED));
+
+    run_to(1, 108);
+    ppu_write(&ppu, PPU_LCDC_ADDRESS, (uint8_t)(LCD_ON | BG_ON | TILES_UNSIGNED));
+    ppu_write(&ppu, PPU_BGP_ADDRESS, 0xE8);     /* color 1 is shade 2 */
+    finish_frame();
+
+    assert(pixel(15, 1) == 1);                  /* dot 107 */
+    assert(pixel(16, 1) == 3);                  /* dot 109: E4 | E8 */
+    assert(pixel(17, 1) == 2);                  /* dot 110 */
+}
+
+/*
+ * A sprite at OAM X = 0 is reached before the SCX mod 8 pixels are dropped,
+ * while the fetcher is starting tile 0, so it costs 6 + 5 dots whatever SCX
+ * is. With SCX 3 pixel 0 comes out at 92 + 3 + 11 = 106; were its cost 6 +
+ * max(0, 5 - (X + SCX) mod 8) = 8, it would come out at 103. A BGP write in
+ * the M-cycle at 104 is ORed at 105 and new from 106.
+ */
+static void test_sprite_at_x_0_costs_11_dots_whatever_scx(void)
+{
+    begin();
+    put_solid_tile(0, 1);
+    put_sprite(0, 17, 0, 0, 0);                 /* off screen, row 1 is line 1 */
+    ppu_write(&ppu, PPU_SCX_ADDRESS, 3);
+    ppu_write(&ppu, PPU_LCDC_ADDRESS,
+              (uint8_t)(LCD_ON | BG_ON | OBJ_ON | TILES_UNSIGNED));
+
+    run_to(1, 104);
+    ppu_write(&ppu, PPU_BGP_ADDRESS, 0xE8);     /* color 1 is shade 2 */
+    finish_frame();
+
+    assert(pixel(0, 1) == 2);
+    assert(pixel(1, 1) == 2);
 }
 
 static uint8_t tile_three(unsigned column)
@@ -1215,6 +1271,8 @@ int main(void)
     test_wx_match_at_a_window_tile_boundary();
     test_sprite_size_written_during_a_line();
     test_obj_enabled_during_a_line_before_a_sprite_is_fetched();
+    test_obj_disabled_while_a_sprite_waits_drops_it();
+    test_sprite_at_x_0_costs_11_dots_whatever_scx();
     test_boot_vram();
 
     printf("PPU rendering tests passed!\n");

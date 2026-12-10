@@ -28,7 +28,6 @@ enum {
     SPRITE_Y_OFFSET = 16,
     SPRITE_X_OFFSET = 8,
     WINDOW_X_OFFSET = 7,
-    WINDOW_MAX_WX = 166,
 
     SPRITE_BEHIND_BG = 0x80,
     SPRITE_Y_FLIP = 0x40,
@@ -40,25 +39,9 @@ enum {
     FIRST_PIXEL_DOT = 92
 };
 
-static uint8_t tile_pixel(const uint8_t *tile, unsigned row, unsigned column)
-{
-    unsigned bit = 7 - column;
-    unsigned low = (tile[row * 2] >> bit) & 1;
-    unsigned high = (tile[row * 2 + 1] >> bit) & 1;
-
-    return (uint8_t)((high << 1) | low);
-}
-
 static uint8_t palette_shade(uint8_t palette, uint8_t color)
 {
     return (uint8_t)((palette >> (color * 2)) & 0x03);
-}
-
-static bool window_visible(const Ppu *ppu, uint8_t lcdc)
-{
-    return (lcdc & PPU_LCDC_WINDOW_ENABLE) != 0 &&
-           ppu->ly >= ppu->wy &&
-           ppu->wx <= WINDOW_MAX_WX;
 }
 
 typedef struct LineSprite {
@@ -115,57 +98,6 @@ static unsigned select_sprites(
 }
 
 /*
- * How many dots fetching each sprite stalls the pixels for: 6, and for the
- * first sprite over each 8-pixel column of the picture another
- * max(0, 5 - (X + SCX) mod 8). Sprites at X 168 and beyond are never fetched.
- * Returns the total.
- */
-static unsigned sprite_stalls(
-    const Ppu *ppu,
-    const LineSprite sprites[SPRITES_PER_LINE],
-    unsigned count,
-    unsigned stalls[SPRITES_PER_LINE]
-)
-{
-    enum {
-        SPRITE_DOTS = 6,
-        RIGHT_EDGE_X = 168
-    };
-
-    unsigned total = 0;
-    unsigned previous_column = (unsigned)-1;
-
-    for (unsigned i = 0; i < count; i++) {
-        /* LineSprite.x is the screen column, OAM X minus 8. */
-        unsigned oam_x = (unsigned)(sprites[i].x + SPRITE_X_OFFSET);
-
-        stalls[i] = 0;
-
-        if (oam_x >= RIGHT_EDGE_X) {
-            continue;
-        }
-
-        unsigned offset = oam_x + ppu->scx;
-        unsigned column = offset >> 3;
-
-        stalls[i] = SPRITE_DOTS;
-
-        /* The first sprite over a background tile waits for that tile's
-         * fetch to line up with it. */
-        if (column != previous_column) {
-            unsigned alignment = offset & 7;
-
-            stalls[i] += alignment < 5 ? 5 - alignment : 0;
-            previous_column = column;
-        }
-
-        total += stalls[i];
-    }
-
-    return total;
-}
-
-/*
  * The background fetcher and pixel FIFO.
  *
  * Drawing starts at dot 80. The fetcher reads a background tile in three
@@ -174,8 +106,21 @@ static unsigned sprite_stalls(
  * the FIFO is empty. The first fetch of the line is thrown away and repeated,
  * so tile 0 is pushed at dot 92; every later tile is fetched while the
  * previous one is shifted out, and pushed in the dot after the last of its 8
- * pixels. The first SCX mod 8 pixels of tile 0 are shifted out without being
- * drawn. A sprite fetch freezes the fetcher and the shifter for its stall.
+ * pixels.
+ *
+ * The shifter starts at dot 84 on 8 pixels that are never shown, so 8 plus
+ * SCX mod 8 pixels go out before pixel 0. A position counter, in the units of
+ * a sprite's OAM X (the screen column plus 8), follows the shifter: it stays
+ * at 0 for the first SCX mod 8 pixels and counts every pixel after, so tile
+ * 0's first SCX mod 8 pixels fall at positions below 8 and are not drawn.
+ *
+ * When the position reaches a sprite's X, shifting stops. The fetcher goes on
+ * until 6 dots have passed since the last push (it has the next tile's bytes),
+ * then the sprite is fetched in 6 dots, the last of those waiting dots and 5
+ * more, while the fetcher and the shifter are both frozen. So the first sprite
+ * over a tile costs 6 + max(0, 5 - (X + SCX) mod 8) dots and any other on that
+ * tile 6, except a sprite at X 0, which is reached before the SCX pixels are
+ * dropped and costs 11.
  *
  * Each step reads the registers as they are at its own dot: the map select
  * (LCDC bit 3), SCX and SCY for the tile number, the tile data select
@@ -215,15 +160,19 @@ enum {
      * the mealybug m3_window_timing and m3_lcdc_*_win_change pictures.
      */
     /*
-     * A sprite is fetched 6 dots before its first pixel (the 6 dots of its
-     * stall). The OBJ layer must be on 6 dots after the pixel that reaches the
-     * sprite for the fetch to happen, and the sprite size (LCDC bit 2) is read
-     * 3 dots after the fetch begins. Fitted to the mealybug
-     * m3_lcdc_obj_en_change* and m3_lcdc_obj_size_change* pictures.
+     * The shifter starts 4 dots after drawing does. While a sprite waits for
+     * the fetcher, LCDC is read 1 dot ahead of each dot, as the fetcher's
+     * steps read it, and the OBJ layer off drops the sprite. The sprite's
+     * fetch reads the sprite size (LCDC bit 2) for the low byte of its row 4
+     * dots in and for the high byte 6 dots in. Fitted to the mealybug
+     * m3_lcdc_obj_en_change_variant (exactly 1) and m3_lcdc_obj_size_change*
+     * pictures (3 or 4 for the low byte, exactly 6 for the high one).
      */
-    SPRITE_FETCH_LEAD = 6,
-    OBJ_ENABLE_DELAY = 6,
-    SPRITE_SIZE_DELAY = 3,
+    SHIFT_START_DOT = 84,
+    SPRITE_FETCH_DOTS = 6,
+    OBJ_ENABLE_DELAY = 1,
+    SPRITE_LOW_READ_DOT = 4,
+    SPRITE_HIGH_READ_DOT = 6,
 
     /*
      * Whether the window is enabled is read 1 dot after the pixel the match
@@ -327,26 +276,31 @@ static void fetch_window_row(
 /*
  * Runs the fetcher and the FIFO over the line. Fills `colors` with the
  * background (or window) color number of each pixel and `dots` with the dot
- * each one comes out at. Returns how many times the window started.
+ * each one comes out at, and for each sprite whether it was fetched and the
+ * dot its fetch began. Returns how many times the window started.
  */
 static unsigned render_background(
     const Ppu *ppu,
     uint8_t lcdc,
     const LineSprite sprites[SPRITES_PER_LINE],
-    const unsigned stalls[SPRITES_PER_LINE],
     unsigned sprite_count,
     bool fetched[SPRITES_PER_LINE],
+    unsigned fetch_dots[SPRITES_PER_LINE],
     uint8_t colors[PPU_SCREEN_WIDTH],
     unsigned dots[PPU_SCREEN_WIDTH]
 )
 {
+    /* The 8 pixels shifted out before tile 0 are never shown. */
     uint8_t fifo[FIFO_PIXELS] = {0};
     unsigned head = 0;
-    unsigned size = 0;
+    unsigned size = FIFO_PIXELS;
     Fetcher fetcher = {0};
-    unsigned discard =
+    unsigned held =
         ppu_register_at(ppu, PPU_LOGGED_SCX,
                         DRAW_START_DOT + SCX_DISCARD_READ_DOT) & 7;
+    unsigned position = 0;
+    unsigned since_push = 0;
+    bool sprite_waiting = false;
     unsigned next_sprite = 0;
     unsigned stall = 0;
     unsigned x = 0;
@@ -358,7 +312,7 @@ static unsigned render_background(
     uint8_t window_low = 0;
     uint8_t window_high = 0;
 
-    for (unsigned dot = DRAW_START_DOT + FETCH_DOTS;; dot++) {
+    for (unsigned dot = SHIFT_START_DOT;; dot++) {
         if (stall > 0) {
             stall--;
             continue;
@@ -376,39 +330,68 @@ static unsigned render_background(
             size = FIFO_PIXELS;
             fetcher.tile++;
             fetcher.age = 0;
+            since_push = 0;
         }
 
-        fetch_step(ppu, &fetcher, dot);
+        if (dot >= DRAW_START_DOT + FETCH_DOTS) {
+            fetch_step(ppu, &fetcher, dot);
+        }
+
+        since_push++;
 
         if (size == 0) {
-            continue;   /* the first tile is not ready yet */
+            continue;   /* the next tile is not ready yet */
         }
 
-        if (discard > 0) {
-            head++;
-            size--;
-            discard--;
+        /*
+         * When the position reaches a sprite, its fetch waits for the fetcher
+         * to have the next tile, then takes this dot and 5 more with
+         * everything frozen. If the OBJ layer is off at any dot before the
+         * fetch begins, the sprite is dropped and the pixels go on at once.
+         */
+        for (;;) {
+            if (!sprite_waiting) {
+                if (next_sprite == sprite_count ||
+                    sprites[next_sprite].x + SPRITE_X_OFFSET > (int)position) {
+                    break;
+                }
+
+                sprite_waiting = true;
+            }
+
+            if ((ppu_register_at(ppu, PPU_LOGGED_LCDC,
+                                 dot + OBJ_ENABLE_DELAY) &
+                 PPU_LCDC_OBJ_ENABLE) != 0) {
+                break;
+            }
+
+            fetched[next_sprite++] = false;
+            sprite_waiting = false;
+        }
+
+        if (sprite_waiting) {
+            if (since_push >= FETCH_DOTS) {
+                fetched[next_sprite] = true;
+                fetch_dots[next_sprite++] = dot;
+                sprite_waiting = false;
+                stall = SPRITE_FETCH_DOTS - 1;
+            }
+
             continue;
         }
 
-        while (next_sprite < sprite_count &&
-               sprites[next_sprite].x <= (int)x) {
-            /* A sprite is fetched, and stalls the line, only if the OBJ
-             * layer is on when its turn comes. */
-            fetched[next_sprite] =
-                (ppu_register_at(ppu, PPU_LOGGED_LCDC,
-                                 dot + OBJ_ENABLE_DELAY) &
-                 PPU_LCDC_OBJ_ENABLE) != 0;
+        if (position < SPRITE_X_OFFSET) {
+            /* Not on the screen: the position stays at 0 for the first
+             * SCX mod 8 pixels. */
+            head++;
+            size--;
 
-            if (fetched[next_sprite]) {
-                stall += stalls[next_sprite];
+            if (held > 0) {
+                held--;
+            } else {
+                position++;
             }
 
-            next_sprite++;
-        }
-
-        if (stall > 0) {
-            stall--;
             continue;
         }
 
@@ -441,6 +424,7 @@ static unsigned render_background(
         dots[x] = dot;
         colors[x] = fifo[head++];
         size--;
+        position++;
 
         if (bg_on && ppu->ly >= ppu->wy) {
             /*
@@ -541,10 +525,43 @@ static unsigned enable_delay(unsigned x)
     return x == 0 ? 1 : 0;
 }
 
+/*
+ * Reads one byte (0 low, 1 high) of the sprite's row on this line, with the
+ * sprite size (LCDC bit 2) as it is at `dot`, when the fetch reads that byte.
+ * A size change between the two reads mixes rows, or tiles, of the sprite.
+ */
+static uint8_t sprite_row_byte(
+    const Ppu *ppu,
+    const LineSprite *sprite,
+    unsigned dot,
+    unsigned byte
+)
+{
+    unsigned height =
+        (ppu_register_at(ppu, PPU_LOGGED_LCDC, dot) & PPU_LCDC_OBJ_TALL) != 0
+            ? 16 : 8;
+    unsigned row = sprite->row;
+    uint8_t tile_number = sprite->tile;
+
+    if ((sprite->flags & SPRITE_Y_FLIP) != 0) {
+        row = (height - 1 - row) & (height - 1);
+    }
+
+    row &= height - 1;
+
+    if (height == 16) {
+        /* A tall sprite is two consecutive tiles; bit 0 is ignored. */
+        tile_number = (uint8_t)((tile_number & 0xFE) | (row >= 8 ? 1 : 0));
+    }
+
+    return ppu->vram[(size_t)tile_number * TILE_BYTES + (row % 8) * 2 + byte];
+}
+
 static void render_sprites(
     Ppu *ppu,
     const LineSprite sprites[SPRITES_PER_LINE],
     const bool fetched[SPRITES_PER_LINE],
+    const unsigned fetch_dots[SPRITES_PER_LINE],
     unsigned count,
     const unsigned dots[PPU_SCREEN_WIDTH],
     const uint8_t background_colors[PPU_SCREEN_WIDTH],
@@ -560,31 +577,10 @@ static void render_sprites(
             continue;
         }
 
-        /*
-         * The sprite's tile and row are worked out when it is fetched, with
-         * the sprite size (LCDC bit 2) as it is then.
-         */
-        unsigned fetch_dot = dots[sprite->x < 0 ? 0 : (unsigned)sprite->x] -
-                             SPRITE_FETCH_LEAD;
-        unsigned height =
-            (ppu_register_at(ppu, PPU_LOGGED_LCDC,
-                             fetch_dot + SPRITE_SIZE_DELAY) &
-             PPU_LCDC_OBJ_TALL) != 0 ? 16 : 8;
-        unsigned row = sprite->row;
-        uint8_t tile_number = sprite->tile;
-
-        if ((sprite->flags & SPRITE_Y_FLIP) != 0) {
-            row = (height - 1 - row) & (height - 1);
-        }
-
-        row &= height - 1;
-
-        if (height == 16) {
-            /* A tall sprite is two consecutive tiles; bit 0 is ignored. */
-            tile_number = (uint8_t)((tile_number & 0xFE) | (row >= 8 ? 1 : 0));
-        }
-
-        const uint8_t *tile = &ppu->vram[(size_t)tile_number * TILE_BYTES];
+        uint8_t low = sprite_row_byte(ppu, sprite,
+                                      fetch_dots[i] + SPRITE_LOW_READ_DOT, 0);
+        uint8_t high = sprite_row_byte(ppu, sprite,
+                                       fetch_dots[i] + SPRITE_HIGH_READ_DOT, 1);
 
         PpuLoggedRegister palette_register =
             (sprite->flags & SPRITE_PALETTE_1) != 0
@@ -609,7 +605,9 @@ static void render_sprites(
 
             unsigned tile_column =
                 (sprite->flags & SPRITE_X_FLIP) != 0 ? 7 - column : column;
-            uint8_t color = tile_pixel(tile, row % 8, tile_column);
+            unsigned bit = 7 - tile_column;
+            uint8_t color = (uint8_t)((((high >> bit) & 1) << 1) |
+                                      ((low >> bit) & 1));
 
             if (color == 0) {
                 continue;
@@ -632,6 +630,35 @@ static void render_sprites(
     }
 }
 
+/* One line run through the fetcher, the FIFO and the sprite fetches. */
+typedef struct LineRun {
+    LineSprite sprites[SPRITES_PER_LINE];
+    unsigned sprite_count;
+    bool fetched[SPRITES_PER_LINE];
+    unsigned fetch_dots[SPRITES_PER_LINE];
+    uint8_t colors[PPU_SCREEN_WIDTH];
+    unsigned dots[PPU_SCREEN_WIDTH];
+    unsigned window_starts;
+} LineRun;
+
+/*
+ * The line's sprites are picked at the start of drawing; the background and
+ * window tiles are read as the fetcher gets to them, and each sprite is
+ * fetched, and stops the pixels, only if the OBJ layer is on when its turn
+ * comes.
+ */
+static void run_line(const Ppu *ppu, LineRun *run)
+{
+    uint8_t lcdc = ppu_register_at(ppu, PPU_LOGGED_LCDC, DRAW_START_DOT);
+
+    *run = (LineRun){0};
+    run->sprite_count = select_sprites(ppu, lcdc, run->sprites);
+    run->window_starts = render_background(
+        ppu, lcdc, run->sprites, run->sprite_count, run->fetched,
+        run->fetch_dots, run->colors, run->dots
+    );
+}
+
 void ppu_render_scanline(Ppu *ppu)
 {
     if (ppu->ly >= PPU_SCREEN_HEIGHT) {
@@ -639,82 +666,63 @@ void ppu_render_scanline(Ppu *ppu)
     }
 
     /*
-     * The line's sprites are picked at the start of drawing; the background
-     * and window tiles are read as the fetcher gets to them, and the BG and
-     * OBJ enable bits, the palettes and what starts the window (WX, the
-     * window enable bit) are those at each pixel's own dot.
+     * The BG and OBJ enable bits, the palettes and what starts the window
+     * (WX, the window enable bit) are those at each pixel's own dot.
      */
-    uint8_t lcdc = ppu_register_at(ppu, PPU_LOGGED_LCDC, DRAW_START_DOT);
-    uint8_t background_colors[PPU_SCREEN_WIDTH];
+    LineRun run;
     uint8_t *line = &ppu->framebuffer[ppu->ly * PPU_SCREEN_WIDTH];
 
-    /* The line's sprites are picked at the start of drawing; each is fetched,
-     * and stalls the pixels, only if the OBJ layer is on when its turn comes. */
-    LineSprite sprites[SPRITES_PER_LINE] = {{0}};
-    unsigned stalls[SPRITES_PER_LINE] = {0};
-    bool fetched[SPRITES_PER_LINE] = {false};
-    unsigned count = select_sprites(ppu, lcdc, sprites);
-    unsigned dots[PPU_SCREEN_WIDTH];
-
-    sprite_stalls(ppu, sprites, count, stalls);
-
-    unsigned window_starts = render_background(
-        ppu, lcdc, sprites, stalls, count, fetched, background_colors, dots
-    );
+    run_line(ppu, &run);
 
     for (unsigned x = 0; x < PPU_SCREEN_WIDTH; x++) {
-        unsigned dot = dots[x];
+        unsigned dot = run.dots[x];
 
         line[x] = (ppu_register_at(ppu, PPU_LOGGED_LCDC,
                                    dot + enable_delay(x)) &
                    PPU_LCDC_BG_ENABLE) != 0
             ? palette_shade(
                 ppu_register_at(ppu, PPU_LOGGED_BGP, dot),
-                background_colors[x]
+                run.colors[x]
             )
             : 0;
     }
 
-    render_sprites(ppu, sprites, fetched, count, dots, background_colors, line);
+    render_sprites(ppu, run.sprites, run.fetched, run.fetch_dots,
+                   run.sprite_count, run.dots, run.colors, line);
 
-    if (window_starts > 0) {
-        ppu->window_line = (uint8_t)(ppu->window_line + window_starts);
+    if (run.window_starts > 0) {
+        ppu->window_line = (uint8_t)(ppu->window_line + run.window_starts);
     }
 }
 
 unsigned ppu_drawing_dots(const Ppu *ppu)
 {
+    /*
+     * Two fitted terms remain. Turning the OBJ layer on shortens mode 3 by 3
+     * dots even with no sprite on the line (the gbmicrotest ppu_sprite0
+     * ROMs), and a window start, which holds the pixels back 6 dots, makes it
+     * only 3 longer (the gbmicrotest win ROMs put it 2 to 4 dots later).
+     */
     enum {
-        BASE_DOTS = 172,
-        WINDOW_DOTS = 3,
-        SPRITE_OVERLAP = 3
+        OBJ_LAYER_SAVING = 3,
+        WINDOW_SAVING = 3
     };
 
-    unsigned dots = BASE_DOTS + (ppu->scx & 7);
+    LineRun run;
 
-    /*
-     * Starting the window restarts the fetcher. The gbmicrotest win ROMs put
-     * the end of mode 3 2 to 4 dots later for every WX from 0 to 15; 3 is the
-     * same 6 minus 3 a sprite costs.
-     */
-    if ((ppu->lcdc & PPU_LCDC_BG_ENABLE) != 0 &&
-        window_visible(ppu, ppu->lcdc)) {
-        dots += WINDOW_DOTS;
+    run_line(ppu, &run);
+
+    /* Drawing ends in the dot after the last pixel comes out. */
+    unsigned end = run.dots[PPU_SCREEN_WIDTH - 1] + 1;
+
+    if ((ppu_register_at(ppu, PPU_LOGGED_LCDC, DRAW_START_DOT) &
+         PPU_LCDC_OBJ_ENABLE) != 0) {
+        end -= OBJ_LAYER_SAVING;
     }
 
-    if ((ppu->lcdc & PPU_LCDC_OBJ_ENABLE) == 0) {
-        return dots;
+    if (run.window_starts > 0) {
+        end -= WINDOW_SAVING;
     }
 
-    LineSprite sprites[SPRITES_PER_LINE];
-    unsigned stalls[SPRITES_PER_LINE];
-    unsigned count = select_sprites(ppu, ppu->lcdc, sprites);
-    unsigned penalty = sprite_stalls(ppu, sprites, count, stalls);
-
-    /*
-     * Turning the OBJ layer on shortens mode 3 by 3 dots even with no sprite
-     * on the line (the gbmicrotest ppu_sprite0 ROMs); each sprite then adds
-     * its penalty.
-     */
-    return dots + penalty - SPRITE_OVERLAP;
+    return end - DRAW_START_DOT;
 }
