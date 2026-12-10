@@ -384,7 +384,7 @@ make mealybug    # mealybug tearoom PPU tests: 17 of 24 pass
 make blargg      # halt_bug, instr_timing, mem_timing-2, oam_bug: 3 of 4 pass
 ```
 
-`microtest` runs the gbmicrotest ROMs, which leave a verdict in high RAM (`FF82`, with the value measured and the value expected in `FF80` and `FF81`; `rom_test --microtest` prints them next to a failure). 31 of the 38 failures are visual ROMs that never write a verdict. `mealybug` and `blargg` run `screen_test`, which runs a ROM until it executes `LD B,B` (or for a number of frames) and compares the LCD picture with the screenshot of a real DMG, pixel for pixel; `--dump` saves the picture it got. The mealybug tests that fail are within a tile column or a few pixels of the right picture (SCX high bits, SCY, the window's map and tile data, WX); `oam_bug` needs the OAM bug.
+`microtest` runs the gbmicrotest ROMs, which leave a verdict in high RAM (`FF82`, with the value measured and the value expected in `FF80` and `FF81`; `rom_test --microtest` prints them next to a failure). 31 of the 38 failures are visual ROMs that never write a verdict, and `halt_op_dupe_delay` expects a placeholder (`DIV = 0x55`) that no DMG can produce. `mealybug` and `blargg` run `screen_test`, which runs a ROM until it executes `LD B,B` (or for a number of frames) and compares the LCD picture with the screenshot of a real DMG, pixel for pixel; `--dump` saves the picture it got. The mealybug tests that fail are within a tile column or a few pixels of the right picture (SCX high bits, SCY, the window's map and tile data, WX); `oam_bug` needs the OAM bug.
 
 ## Coverage and Limitations
 

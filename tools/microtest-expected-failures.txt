@@ -6,7 +6,9 @@
 # Baseline when the runner was added: 329 of 513 pass.
 
 # Visual ROMs: they show their result on screen and never write a verdict to
-# FF82, so rom_test times out. They are not failures to fix.
+# FF82, so rom_test times out. They are not failures to fix. Two of them still
+# leave a checkable byte: 004-tima_boot_phase and 004-tima_cycle_timer store
+# their pass value $55 at $8000, which this emulator matches.
 gbmicrotest/000-oam_lock.gb
 gbmicrotest/000-write_to_x8000.gb
 gbmicrotest/001-vram_unlocked.gb
@@ -39,8 +41,12 @@ gbmicrotest/temp.gb
 gbmicrotest/toggle_lcdc.gb
 gbmicrotest/wave_write_to_0xC003.gb
 
-# Failing: the emulator disagrees with the hardware.
+# Cannot pass on hardware: the source expects DIV = $55, a placeholder (its
+# siblings expect 0 or 1). DIV is read about 64 M-cycles after it is cleared,
+# so a DMG reads 0 or 1; this emulator reads 1.
 gbmicrotest/halt_op_dupe_delay.gb
+
+# Failing: the emulator disagrees with the hardware.
 gbmicrotest/hblank_int_scx1.gb
 gbmicrotest/hblank_int_scx2.gb
 gbmicrotest/hblank_int_scx5.gb
