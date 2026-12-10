@@ -328,6 +328,31 @@ static void set_title(SDL_Window *window, const char *rom)
     SDL_SetWindowTitle(window, title);
 }
 
+#define PAUSED_MARK " (paused)"
+
+/* Shows the pause in the title and holds the sound queue where it is, so it
+ * neither drains into an underrun nor plays out while the machine stands. */
+static void show_paused(SDL_Window *window, SDL_AudioDeviceID device,
+                        bool paused)
+{
+    char title[256];
+    snprintf(title, sizeof(title), "%s", SDL_GetWindowTitle(window));
+
+    char *mark = strstr(title, PAUSED_MARK);
+    if (mark != NULL) {
+        *mark = '\0';
+    }
+    if (paused) {
+        size_t length = strlen(title);
+        snprintf(title + length, sizeof(title) - length, PAUSED_MARK);
+    }
+    SDL_SetWindowTitle(window, title);
+
+    if (device != 0) {
+        SDL_PauseAudioDevice(device, paused);
+    }
+}
+
 /* A ROM dropped on the window. The old game's battery is written first, so
  * its progress is kept whether or not the new ROM loads. */
 static void change_game(Emulator *emulator, Game *game, const char *rom,
@@ -511,6 +536,8 @@ static int run(
     uint8_t pressed = 0;
     int exit_code = 0;
     int running = 1;
+    bool paused = false;
+    bool paused_by_focus = false;   /* resumes when the window is back */
     unsigned long frame = 0;
     uint64_t frame_ticks =
         SDL_GetPerformanceFrequency() * FRAME_NANOSECONDS / 1000000000ull;
@@ -531,9 +558,33 @@ static int run(
             } else if (event.type == SDL_DROPFILE) {
                 change_game(emulator, game, event.drop.file, options, window);
                 SDL_free(event.drop.file);
+                show_paused(window, audio->device, paused);
+            } else if (event.type == SDL_WINDOWEVENT && game->loaded) {
+                if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST &&
+                    !paused) {
+                    /* Key releases go elsewhere while unfocused. */
+                    pressed = 0;
+                    paused = paused_by_focus = true;
+                    show_paused(window, audio->device, paused);
+                } else if (event.window.event ==
+                               SDL_WINDOWEVENT_FOCUS_GAINED &&
+                           paused_by_focus) {
+                    paused = paused_by_focus = false;
+                    show_paused(window, audio->device, paused);
+                }
             } else if (event.type == SDL_KEYDOWN || event.type == SDL_KEYUP) {
                 if (event.key.keysym.sym == SDLK_ESCAPE) {
                     running = 0;
+                    continue;
+                }
+
+                if (event.key.keysym.sym == SDLK_p) {
+                    if (event.type == SDL_KEYDOWN && !event.key.repeat &&
+                        game->loaded) {
+                        paused = !paused;
+                        paused_by_focus = false;
+                        show_paused(window, audio->device, paused);
+                    }
                     continue;
                 }
 
@@ -555,7 +606,8 @@ static int run(
 
         emulator_set_buttons(emulator, pressed);
 
-        EmulatorStatus status = emulator_run_frame(emulator);
+        EmulatorStatus status =
+            paused ? EMULATOR_OK : emulator_run_frame(emulator);
 
         /* A CPU waiting in HALT forever just leaves the picture as it is. */
         if (status != EMULATOR_OK && status != EMULATOR_STALLED) {
@@ -580,7 +632,7 @@ static int run(
             last_save = SDL_GetTicks();
         }
 
-        if (audio->device != 0 && !audio_queue(audio, emulator)) {
+        if (audio->device != 0 && !paused && !audio_queue(audio, emulator)) {
             audio_close(audio);
             emulator_set_audio_sample_rate(emulator, 0);
         }
@@ -592,13 +644,16 @@ static int run(
         SDL_RenderCopy(renderer, texture, NULL, NULL);
         SDL_RenderPresent(renderer);
 
-        frame++;
+        if (!paused) {
+            frame++;
+        }
 
         if (options->frames != 0 && frame >= options->frames) {
             break;
         }
 
-        if (audio->device != 0) {
+        /* A paused device does not drain, so a pause paces by the clock. */
+        if (audio->device != 0 && !paused) {
             if (audio_wait(audio)) {
                 next_frame = SDL_GetPerformanceCounter();
                 continue;
