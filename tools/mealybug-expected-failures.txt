@@ -2,18 +2,12 @@
 # per line relative to the release. tools/testroms.sh mealybug exits 1 only for
 # a failure that is not listed here, and reports listed ROMs that now pass.
 #
-# 12 of 24 DMG tests pass. Palettes, the BG and OBJ enable bits, the sprite
-# stalls and the background tile fetches (scroll, map and tile data selection)
-# follow the pixel they apply to. The scroll, map and tile data tests are
-# close but not exact (a tile column is off), as are the window map and tile
-# data, sprite size and sprite enable tests and the last pixels of the WX tests.
-# Window enable changes mid-line and a WX match inside a running window are
-# modelled.
-mealybug-tearoom-tests/ppu/m3_lcdc_bg_map_change.gb
-mealybug-tearoom-tests/ppu/m3_lcdc_obj_en_change_variant.gb
-mealybug-tearoom-tests/ppu/m3_lcdc_obj_size_change.gb
-mealybug-tearoom-tests/ppu/m3_lcdc_obj_size_change_scx.gb
-mealybug-tearoom-tests/ppu/m3_lcdc_tile_sel_change.gb
+# 17 of 24 DMG tests pass. Palettes, the BG and OBJ enable bits, the sprite
+# fetches and the background tile fetches (scroll, map and tile data selection)
+# follow the pixel they apply to. The SCX high bits and SCY tests are close but
+# not exact, as are the window map and tile data tests, the last pixels of the
+# WX tests and two pixels of the WX test with sprites. Window enable changes
+# mid-line and a WX match inside a running window are modelled.
 mealybug-tearoom-tests/ppu/m3_lcdc_tile_sel_win_change.gb
 mealybug-tearoom-tests/ppu/m3_lcdc_win_en_change_multiple_wx.gb
 mealybug-tearoom-tests/ppu/m3_lcdc_win_map_change.gb

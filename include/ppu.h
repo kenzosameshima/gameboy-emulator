@@ -147,10 +147,11 @@ typedef struct Ppu {
  * writes made during the line, and so are WX and the window enable bit that
  * start the window, which delays its pixels by 6 dots; its tiles are read at
  * their own dots like the background's. The line's sprites are picked at the
- * start of drawing; each is fetched only if OBJ is on when its turn comes, and
- * its size is read at the fetch. Drawing lasts
- * 172 dots plus SCX mod 8 plus a penalty for the window and sprites on the
- * line (see ppu_render.c), which moves when HBlank starts. VRAM is unreadable
+ * start of drawing and fetched through the FIFO: reaching one stops the
+ * pixels until the fetcher has its next tile, then for the 6 dots of the
+ * sprite's own fetch, which reads the sprite size for each byte of the row.
+ * Drawing lasts until the last pixel is out (see ppu_render.c), which moves
+ * when HBlank starts. VRAM is unreadable
  * while drawing and OAM while scanning or drawing, as on hardware: reads give
  * 0xFF and writes are dropped, unless the LCD is off.
  *

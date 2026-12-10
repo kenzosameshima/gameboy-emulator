@@ -1021,8 +1021,12 @@ static void test_mode3_length(void)
     assert(hblank_start(OBJ, 0, apart_4, 10) == 320);
     assert(hblank_start(OBJ, 0, two_apart, 2) == 272);
 
-    /* The alignment uses X + SCX. */
-    assert(hblank_start(OBJ, 3, x0, 1) == 260);
+    /* The alignment uses X + SCX, except at X = 0, which always costs 11
+     * (the gbmicrotest ppu_spritex_vs_scx table). */
+    static const uint8_t x1[] = { 1 };
+
+    assert(hblank_start(OBJ, 3, x1, 1) == 260);
+    assert(hblank_start(OBJ, 3, x0, 1) == 264);
 
     /* Sprites past the right edge cost nothing, and a disabled OBJ layer
      * none either. */
@@ -1044,7 +1048,8 @@ static void test_mode3_length(void)
  * with the OBJ layer on, minus 3 plus the stall of each of the first ten
  * sprites on the line, taken in drawing order (lower X first, then OAM
  * order): 6 for X below 168, and max(0, 5 - (X + SCX) mod 8) more for the
- * first sprite over each 8-pixel column of the picture.
+ * first sprite over each 8-pixel column of the picture, where X = 0 counts as
+ * X + SCX mod 8 = 0 (the gbmicrotest ppu_spritex_vs_scx table).
  */
 static unsigned mode3_length_rule(uint8_t scx, bool obj, bool window,
                                   const uint8_t *xs, size_t count)
@@ -1076,7 +1081,8 @@ static unsigned mode3_length_rule(uint8_t scx, bool obj, bool window,
             continue;
         }
 
-        unsigned offset = sorted[i] + (unsigned)scx;
+        /* X = 0 is reached before the SCX pixels are dropped. */
+        unsigned offset = sorted[i] == 0 ? (scx & ~7u) : sorted[i] + (unsigned)scx;
 
         dots += 6;
 

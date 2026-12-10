@@ -15,12 +15,13 @@ uint8_t ppu_register_at(const Ppu *ppu, PpuLoggedRegister reg, unsigned dot);
 void ppu_render_scanline(Ppu *ppu);
 
 /*
- * How many dots mode 3 lasts on line `ppu->ly`: 172, plus SCX mod 8, plus 3
- * when the window starts on the line, plus, with sprites on the line, the sum
- * of their penalties minus 3. A sprite with X
- * below 168 costs 6 dots, and the first one in each 8-pixel column of the
- * picture costs another max(0, 5 - (X + SCX) mod 8). Only the first ten
- * sprites of the line count, and none do while the OBJ layer is off.
+ * How many dots mode 3 lasts on line `ppu->ly`, from running the fetcher, the
+ * FIFO and the sprite fetches over the line with the registers logged so far:
+ * until the dot after the last pixel, less two fitted terms (see
+ * ppu_render.c). With no writes during the line that comes to 172, plus
+ * SCX mod 8, plus 3 when the window starts, minus 3 with the OBJ layer on,
+ * plus 6 per sprite reached and max(0, 5 - (X + SCX) mod 8) more for the
+ * first sprite over each background tile (11 in all for a sprite at X 0).
  */
 unsigned ppu_drawing_dots(const Ppu *ppu);
 
