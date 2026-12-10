@@ -195,6 +195,32 @@ void ppu_write(Ppu *ppu, uint16_t address, uint8_t value);
 /* Writes an OAM byte regardless of the mode, as OAM DMA does. */
 void ppu_oam_dma_write(Ppu *ppu, uint8_t index, uint8_t value);
 
+/*
+ * The DMG OAM bug. OAM is 20 rows of 8 bytes (four 16-bit words), and the
+ * OAM scan reads one row per M-cycle. When the CPU puts an address in
+ * FE00-FEFF on the bus during the scan (an OAM read or write, blocked or
+ * not, or a 16-bit increment or decrement of a register holding one), the
+ * row the scan reads in the next M-cycle is corrupted from the row before
+ * it: an access in the scan's first M-cycle hits row 1, one in its last
+ * hits nothing. Outside the scan this does nothing.
+ *
+ *   WRITE          word 0 = ((a ^ c) & (b ^ c)) ^ c, words 1-3 copied
+ *   READ           word 0 = b | (a & c), words 1-3 copied
+ *   READ_INCREASE  a read and an increment in the same M-cycle: the row
+ *                  before is mixed with the two around it and copied over
+ *                  both, then a READ follows
+ *
+ * a is word 0 of the row hit, b and c words 0 and 2 of the row before it.
+ * READ_INCREASE mixes rows only when the row hit is 4 to 18.
+ */
+typedef enum PpuOamBug {
+    PPU_OAM_BUG_WRITE,
+    PPU_OAM_BUG_READ,
+    PPU_OAM_BUG_READ_INCREASE
+} PpuOamBug;
+
+void ppu_oam_bug(Ppu *ppu, PpuOamBug kind);
+
 void ppu_step(Ppu *ppu, CpuCycles cycles);
 
 #endif

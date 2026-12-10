@@ -555,6 +555,66 @@ void ppu_oam_dma_write(Ppu *ppu, uint8_t index, uint8_t value)
     }
 }
 
+/*
+ * The OAM bug works on 16-bit words, but every rule is bitwise, so it is
+ * applied to the low and the high byte of each word alike.
+ */
+void ppu_oam_bug(Ppu *ppu, PpuOamBug kind)
+{
+    enum { ROW = 8, ROWS = PPU_OAM_SIZE / ROW };
+
+    if (ppu->mode != PPU_MODE_OAM_SCAN) {
+        return;
+    }
+
+    /*
+     * The row hit is the one the scan reads in the next M-cycle: an access
+     * in the scan's first M-cycle corrupts row 1, and one in its last (row
+     * 20, past the end) corrupts nothing (Blargg's 4-scanline_timing).
+     */
+    unsigned row = ppu->line_dot / CYCLES_PER_MCYCLE + 1;
+
+    if (row >= ROWS) {
+        return;
+    }
+
+    uint8_t *current = ppu->oam + row * ROW;
+    uint8_t *previous = current - ROW;
+
+    if (kind == PPU_OAM_BUG_READ_INCREASE) {
+        /* Not when reading one of the first four rows or the last one. */
+        if (row >= 4 && row < ROWS - 1) {
+            uint8_t *two_before = previous - ROW;
+
+            for (unsigned i = 0; i < 2; i++) {
+                uint8_t a = two_before[i];
+                uint8_t b = previous[i];
+                uint8_t c = current[i];
+                uint8_t d = previous[4 + i];
+
+                previous[i] = (uint8_t)((b & (a | c | d)) | (a & c & d));
+            }
+
+            memcpy(two_before, previous, ROW);
+            memcpy(current, previous, ROW);
+        }
+
+        kind = PPU_OAM_BUG_READ;
+    }
+
+    for (unsigned i = 0; i < 2; i++) {
+        uint8_t a = current[i];
+        uint8_t b = previous[i];
+        uint8_t c = previous[4 + i];
+
+        current[i] = kind == PPU_OAM_BUG_WRITE
+            ? (uint8_t)(((a ^ c) & (b ^ c)) ^ c)
+            : (uint8_t)(b | (a & c));
+    }
+
+    memcpy(current + 2, previous + 2, ROW - 2);
+}
+
 /* Moves to the next line (or the next frame), picking the new mode. */
 static void ppu_finish_line(Ppu *ppu)
 {

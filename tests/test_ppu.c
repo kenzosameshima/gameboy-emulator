@@ -8,6 +8,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 
 #include <interrupts.h>
 #include <ppu.h>
@@ -1172,6 +1173,202 @@ static void test_mode3_length_rule(void)
     }
 }
 
+/*
+ * The OAM bug. OAM is 20 rows of four 16-bit words and the OAM scan reads
+ * one row per M-cycle; the expected words are worked out bit by bit from
+ * the hardware description, not from the code.
+ */
+static void set_oam_word(unsigned row, unsigned word, uint16_t value)
+{
+    unsigned index = row * 8 + word * 2;
+
+    ppu_oam_dma_write(&ppu, (uint8_t)index, (uint8_t)(value & 0xFF));
+    ppu_oam_dma_write(&ppu, (uint8_t)(index + 1), (uint8_t)(value >> 8));
+}
+
+static uint16_t oam_word(unsigned row, unsigned word)
+{
+    unsigned index = row * 8 + word * 2;
+
+    return (uint16_t)(ppu.oam[index] | (ppu.oam[index + 1] << 8));
+}
+
+/*
+ * Fills OAM with distinct bytes and stops at the M-cycle of line 1's OAM
+ * scan in which an access corrupts `row` (1-19). That is the M-cycle before
+ * the one that reads it: Blargg's 4-scanline_timing corrupts from the
+ * scan's first M-cycle to its 19th and not in its last.
+ */
+static void stop_at_scan_row(unsigned row)
+{
+    assert(row >= 1 && row <= 19);
+    setup_quiet();
+    ppu_write(&ppu, PPU_LCDC_ADDRESS, 0x00);
+
+    for (unsigned i = 0; i < PPU_OAM_SIZE; i++) {
+        ppu_oam_dma_write(&ppu, (uint8_t)i, (uint8_t)(i * 7 + 3));
+    }
+
+    ppu_write(&ppu, PPU_LCDC_ADDRESS, 0x91);
+
+    while (ppu.ly != 1 || ppu.line_dot != 0) {
+        ppu_step(&ppu, 1);
+    }
+
+    assert(ppu.mode == PPU_MODE_OAM_SCAN);
+    run((row - 1) * 4);
+}
+
+/* True when every OAM byte outside rows first..last is as in `before`. */
+static bool oam_unchanged_outside(const uint8_t *before, unsigned first,
+                                  unsigned last)
+{
+    for (unsigned i = 0; i < PPU_OAM_SIZE; i++) {
+        if ((i / 8 < first || i / 8 > last) && ppu.oam[i] != before[i]) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+/*
+ * A write corrupts the row being read: word 0 becomes, bit by bit, a | b
+ * where c is 1 and a & b where c is 0 (a = its word 0, b and c = words 0
+ * and 2 of the row before), and words 1-3 are copied from the row before.
+ */
+static void test_oam_bug_write(void)
+{
+    uint8_t before[PPU_OAM_SIZE];
+
+    stop_at_scan_row(5);
+    set_oam_word(4, 0, 0xAAAA);
+    set_oam_word(4, 1, 0x1111);
+    set_oam_word(4, 2, 0xF0F0);
+    set_oam_word(4, 3, 0x2222);
+    set_oam_word(5, 0, 0xCCCC);
+    memcpy(before, ppu.oam, sizeof(before));
+
+    ppu_oam_bug(&ppu, PPU_OAM_BUG_WRITE);
+
+    assert(oam_word(5, 0) == 0xE8E8);
+    assert(oam_word(5, 1) == 0x1111);
+    assert(oam_word(5, 2) == 0xF0F0);
+    assert(oam_word(5, 3) == 0x2222);
+    assert(oam_unchanged_outside(before, 5, 5));
+}
+
+/* A read is the same with word 0 = b | (a & c). */
+static void test_oam_bug_read(void)
+{
+    uint8_t before[PPU_OAM_SIZE];
+
+    stop_at_scan_row(5);
+    set_oam_word(4, 0, 0xAAAA);
+    set_oam_word(4, 1, 0x1111);
+    set_oam_word(4, 2, 0xF0F0);
+    set_oam_word(4, 3, 0x2222);
+    set_oam_word(5, 0, 0xCCCC);
+    memcpy(before, ppu.oam, sizeof(before));
+
+    ppu_oam_bug(&ppu, PPU_OAM_BUG_READ);
+
+    assert(oam_word(5, 0) == 0xEAEA);
+    assert(oam_word(5, 1) == 0x1111);
+    assert(oam_word(5, 2) == 0xF0F0);
+    assert(oam_word(5, 3) == 0x2222);
+    assert(oam_unchanged_outside(before, 5, 5));
+}
+
+/*
+ * A read and an increment in the same M-cycle, reading row 6: word 0 of
+ * row 5 becomes, bit by bit, a | c | d where b is 1 and a & c & d where b
+ * is 0 (a = word 0 of row 4, b = word 0 of row 5, c = word 0 of row 6,
+ * d = word 2 of row 5), and row 5 is copied over rows 4 and 6. The read
+ * that follows then leaves row 6 as it is.
+ */
+static void test_oam_bug_read_increase(void)
+{
+    uint8_t before[PPU_OAM_SIZE];
+
+    stop_at_scan_row(6);
+    set_oam_word(4, 0, 0x8C8C);
+    set_oam_word(5, 0, 0x5555);
+    set_oam_word(5, 1, 0x1111);
+    set_oam_word(5, 2, 0x8383);
+    set_oam_word(5, 3, 0x2222);
+    set_oam_word(6, 0, 0xB0B0);
+    memcpy(before, ppu.oam, sizeof(before));
+
+    ppu_oam_bug(&ppu, PPU_OAM_BUG_READ_INCREASE);
+
+    for (unsigned row = 4; row <= 6; row++) {
+        assert(oam_word(row, 0) == 0x9595);
+        assert(oam_word(row, 1) == 0x1111);
+        assert(oam_word(row, 2) == 0x8383);
+        assert(oam_word(row, 3) == 0x2222);
+    }
+
+    assert(oam_unchanged_outside(before, 4, 6));
+}
+
+/*
+ * The scan's last M-cycle corrupts nothing, nor does anything outside the
+ * OAM scan. A read and increment while reading row 3 or the last row is a
+ * plain read.
+ */
+static void test_oam_bug_limits(void)
+{
+    uint8_t before[PPU_OAM_SIZE];
+
+    stop_at_scan_row(19);
+    run(4);     /* dot 76, the scan's last M-cycle */
+    assert(ppu.mode == PPU_MODE_OAM_SCAN);
+    memcpy(before, ppu.oam, sizeof(before));
+    ppu_oam_bug(&ppu, PPU_OAM_BUG_WRITE);
+    assert(memcmp(before, ppu.oam, sizeof(before)) == 0);
+
+    run(80);    /* drawing */
+    ppu_oam_bug(&ppu, PPU_OAM_BUG_WRITE);
+    assert(memcmp(before, ppu.oam, sizeof(before)) == 0);
+
+    run(LINE - 156 - 4);    /* HBlank, the line's last M-cycle */
+    assert(ppu.mode == PPU_MODE_HBLANK);
+    ppu_oam_bug(&ppu, PPU_OAM_BUG_WRITE);
+    assert(memcmp(before, ppu.oam, sizeof(before)) == 0);
+
+    /* VBlank, at the dot that would read row 5 on a visible line. */
+    while (ppu.ly != 144 || ppu.line_dot != 20) {
+        ppu_step(&ppu, 1);
+    }
+
+    assert(ppu.mode == PPU_MODE_VBLANK);
+    ppu_oam_bug(&ppu, PPU_OAM_BUG_WRITE);
+    assert(memcmp(before, ppu.oam, sizeof(before)) == 0);
+
+    ppu_write(&ppu, PPU_LCDC_ADDRESS, 0x00);
+    ppu_oam_bug(&ppu, PPU_OAM_BUG_WRITE);
+    assert(memcmp(before, ppu.oam, sizeof(before)) == 0);
+
+    static const unsigned plain_rows[] = { 3, 19 };
+
+    for (size_t i = 0; i < sizeof(plain_rows) / sizeof(plain_rows[0]); i++) {
+        unsigned row = plain_rows[i];
+
+        stop_at_scan_row(row);
+        set_oam_word(row - 1, 0, 0xAAAA);
+        set_oam_word(row - 1, 2, 0xF0F0);
+        set_oam_word(row, 0, 0xCCCC);
+        memcpy(before, ppu.oam, sizeof(before));
+
+        ppu_oam_bug(&ppu, PPU_OAM_BUG_READ_INCREASE);
+
+        assert(oam_word(row, 0) == 0xEAEA);
+        assert(oam_word(row, 2) == 0xF0F0);
+        assert(oam_unchanged_outside(before, row, row));
+    }
+}
+
 static void test_register_access(void)
 {
     setup();
@@ -1221,6 +1418,10 @@ int main(void)
     test_late_requests();
     test_mode3_length();
     test_mode3_length_rule();
+    test_oam_bug_write();
+    test_oam_bug_read();
+    test_oam_bug_read_increase();
+    test_oam_bug_limits();
     test_register_access();
 
     printf("PPU timing tests passed!\n");
