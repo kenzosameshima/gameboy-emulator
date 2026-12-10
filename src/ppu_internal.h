@@ -19,9 +19,10 @@ void ppu_render_scanline(Ppu *ppu);
  * FIFO and the sprite fetches over the line with the registers logged so far:
  * until the dot after the last pixel, less two fitted terms (see
  * ppu_render.c). With no writes during the line that comes to 172, plus
- * SCX mod 8, plus 3 when the window starts, minus 3 with the OBJ layer on,
- * plus 6 per sprite reached and max(0, 5 - (X + SCX) mod 8) more for the
- * first sprite over each background tile (11 in all for a sprite at X 0).
+ * SCX mod 8, plus 3 when the window starts (4 for WX 0 with SCX mod 8
+ * above 0), minus 3 with the OBJ layer on, plus 6 per sprite reached and
+ * max(0, 5 - (X + SCX) mod 8) more for the first sprite over each
+ * background tile (11 in all for a sprite at X 0).
  */
 unsigned ppu_drawing_dots(const Ppu *ppu);
 

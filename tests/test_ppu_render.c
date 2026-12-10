@@ -1193,6 +1193,76 @@ static void test_wx_match_at_a_window_tile_boundary(void)
 }
 
 /*
+ * WX below 7 is compared while the pixels before pixel 0 are shifted out, at
+ * their own dots, not counted back from pixel 0. A sprite at screen column 0
+ * holds pixel 0 back from dot 92 to 103, but WX 4 still matches at dot 89
+ * (position 5), so a WX write that takes hold at dot 90 comes too late.
+ */
+static void test_wx_below_seven_matches_before_a_sprite_stall(void)
+{
+    window_setup(4);
+    put_sprite(0, 17, 8, 0, 0);                 /* transparent, at column 0 */
+    ppu_write(&ppu, PPU_LCDC_ADDRESS,
+              (uint8_t)(LCD_ON | BG_ON | OBJ_ON | TILES_UNSIGNED | WINDOW_ON |
+                        WINDOW_MAP_HIGH));
+
+    run_to(1, 88);
+    ppu_write(&ppu, PPU_WX_ADDRESS, 100);       /* from dot 90 */
+    finish_frame();
+
+    assert(pixel(0, 1) == 2);
+    assert(pixel(92, 1) == 2);
+}
+
+/*
+ * The window enable is read at the dot of the WX match and at the next one.
+ * WX 16 matches pixel 9 at dot 101. Turned on at dot 102, only the second
+ * read sees it, and the window starts one pixel late, at pixel 10.
+ */
+static void test_window_enabled_one_dot_after_the_match_starts_late(void)
+{
+    window_setup(16);
+    ppu_write(&ppu, PPU_LCDC_ADDRESS,
+              (uint8_t)(LCD_ON | BG_ON | TILES_UNSIGNED | WINDOW_MAP_HIGH));
+
+    run_to(1, 100);
+    ppu_write(&ppu, PPU_LCDC_ADDRESS,
+              (uint8_t)(LCD_ON | BG_ON | TILES_UNSIGNED | WINDOW_ON |
+                        WINDOW_MAP_HIGH));          /* from dot 102 */
+    finish_frame();
+
+    assert(pixel(9, 1) == 1);
+    assert(pixel(10, 1) == 2);
+    assert(pixel(159, 1) == 2);
+}
+
+/*
+ * WX matching with the window off puts a blank pixel in when it falls on the
+ * dot the fetcher pushes a background tile: WX 15 matches pixel 8, the first
+ * of tile 1. Anywhere else (WX 16, pixel 9) nothing shows.
+ */
+static void window_off_with_wx(uint8_t wx)
+{
+    window_setup(wx);
+    draw((uint8_t)(BG_ON | TILES_UNSIGNED | WINDOW_MAP_HIGH));
+}
+
+static void test_wx_match_with_the_window_off_at_a_tile_boundary(void)
+{
+    window_off_with_wx(15);
+
+    assert(pixel(7, 1) == 1);
+    assert(pixel(8, 1) == 0);
+    assert(pixel(9, 1) == 1);
+
+    window_off_with_wx(16);
+
+    assert(pixel(8, 1) == 1);
+    assert(pixel(9, 1) == 1);
+    assert(pixel(10, 1) == 1);
+}
+
+/*
  * The boot ROM leaves the logo from the cartridge header in tiles 1 to 24,
  * with only the low bit plane set and each row twice, the (R) symbol in tile
  * 25, and the tile map rows that show them. The bytes are the well known
@@ -1269,6 +1339,9 @@ int main(void)
     test_window_line_counts_window_starts();
     test_first_pixel_reads_bg_enable_a_dot_late();
     test_wx_match_at_a_window_tile_boundary();
+    test_wx_below_seven_matches_before_a_sprite_stall();
+    test_window_enabled_one_dot_after_the_match_starts_late();
+    test_wx_match_with_the_window_off_at_a_tile_boundary();
     test_sprite_size_written_during_a_line();
     test_obj_enabled_during_a_line_before_a_sprite_is_fetched();
     test_obj_disabled_while_a_sprite_waits_drops_it();

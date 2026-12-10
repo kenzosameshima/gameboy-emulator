@@ -175,11 +175,10 @@ enum {
     SPRITE_HIGH_READ_DOT = 6,
 
     /*
-     * Whether the window is enabled is read 1 dot after the pixel the match
-     * is made at, and for each later window tile 7 dots before its first
-     * pixel. Fitted to the mealybug m3_lcdc_win_en_change_multiple* pictures.
+     * Whether the window is enabled is read, for each later window tile, 7
+     * dots before its first pixel. Fitted to the mealybug
+     * m3_lcdc_win_en_change_multiple* pictures.
      */
-    WINDOW_TRIGGER_DELAY = 1,
     WINDOW_ENABLE_LEAD = 7,
 
     WINDOW_START_DOTS = 6,
@@ -273,6 +272,46 @@ static void fetch_window_row(
         number, row % 8, 1)];
 }
 
+typedef enum WindowMatch {
+    WINDOW_NO_MATCH,
+    WINDOW_MATCH_START,      /* the window starts at this pixel */
+    WINDOW_MATCH_DEFERRED,   /* the window starts at the next pixel */
+    WINDOW_MATCH_DISABLED    /* WX matched with the window off */
+} WindowMatch;
+
+static bool window_enabled(const Ppu *ppu, unsigned dot)
+{
+    return (ppu_register_at(ppu, PPU_LOGGED_LCDC, dot) &
+            PPU_LCDC_WINDOW_ENABLE) != 0;
+}
+
+/*
+ * The WX comparison for the pixel shifted out at `dot` with `position` (in
+ * OAM X units, the screen column plus 8; 1 to 7 for the pixels shifted out
+ * before pixel 0): WX matches when it equals the position minus 1, the
+ * screen column plus 7. The window enable is read at that dot and the next:
+ * on at both, the window starts at this pixel; on only from the next dot, it
+ * starts one pixel later; off at the next dot, it does not start.
+ */
+static WindowMatch window_match(
+    const Ppu *ppu,
+    unsigned position,
+    unsigned dot
+)
+{
+    unsigned wx = ppu_register_at(ppu, PPU_LOGGED_WX, dot - WX_COMPARE_LAG);
+
+    if (wx + 1 != position) {
+        return WINDOW_NO_MATCH;
+    }
+
+    if (!window_enabled(ppu, dot + 1)) {
+        return WINDOW_MATCH_DISABLED;
+    }
+
+    return window_enabled(ppu, dot) ? WINDOW_MATCH_START : WINDOW_MATCH_DEFERRED;
+}
+
 /*
  * Runs the fetcher and the FIFO over the line. Fills `colors` with the
  * background (or window) color number of each pixel and `dots` with the dot
@@ -304,7 +343,10 @@ static unsigned render_background(
     unsigned next_sprite = 0;
     unsigned stall = 0;
     unsigned x = 0;
-    bool bg_on = (lcdc & PPU_LCDC_BG_ENABLE) != 0;
+    const unsigned fine_scroll = held;
+    bool window_line =
+        (lcdc & PPU_LCDC_BG_ENABLE) != 0 && ppu->ly >= ppu->wy;
+    bool window_deferred = false;
     bool window_started = false;
     unsigned window_starts = 0;
     int window_start = 0;
@@ -380,6 +422,35 @@ static unsigned render_background(
             continue;
         }
 
+        /*
+         * WX is compared at every pixel shifted out, the ones before pixel 0
+         * included, at the dot it goes out. A start holds the pixels back:
+         * this one is the window's first.
+         */
+        bool running = window_started;
+        bool tile_start = size == FIFO_PIXELS;
+        WindowMatch match = WINDOW_NO_MATCH;
+
+        if (window_line && !running) {
+            match = window_deferred ? WINDOW_MATCH_START
+                                    : window_match(ppu, position, dot);
+            window_deferred = match == WINDOW_MATCH_DEFERRED;
+        }
+
+        if (match == WINDOW_MATCH_START) {
+            window_started = true;
+            window_starts++;
+            window_tile = (unsigned)-1;
+            window_start = (int)position - SPRITE_X_OFFSET;
+            stall = WINDOW_START_DOTS;
+
+            /* With WX 0, SCX mod 8 above 0 makes it start 1 dot later (the
+             * source of mealybug m3_window_timing_wx_0 says so). */
+            if (window_start == -WINDOW_X_OFFSET && fine_scroll != 0) {
+                stall++;
+            }
+        }
+
         if (position < SPRITE_X_OFFSET) {
             /* Not on the screen: the position stays at 0 for the first
              * SCX mod 8 pixels. */
@@ -402,7 +473,7 @@ static unsigned render_background(
          * starts over with a fresh tile whose first pixel is this one. Only a
          * new match of WX with the pixel counter starts the window again.
          */
-        if (window_started && x > 0) {
+        if (running && x > 0) {
             unsigned window_column = (unsigned)((int)x - window_start);
 
             if (window_column % 8 == 0 &&
@@ -421,38 +492,23 @@ static unsigned render_background(
             }
         }
 
-        dots[x] = dot;
+        dots[x] = window_started && !running ? dot + stall : dot;
         colors[x] = fifo[head++];
         size--;
         position++;
 
-        if (bg_on && ppu->ly >= ppu->wy) {
-            /*
-             * The window starts when WX equals the pixel counter plus 7, the
-             * counter being 0 at the first pixel. WX below 7 matches in the
-             * dots before it, so the comparison runs over those too.
-             */
-            unsigned first = x == 0 ? WINDOW_X_OFFSET : 0;
-            bool running = window_started;
+        /*
+         * WX matching with the window off, on the dot the next tile's number
+         * is read, puts a blank pixel in and pushes the rest 1 pixel right.
+         */
+        if (match == WINDOW_MATCH_DISABLED && tile_start) {
+            colors[x] = 0;
+            head--;
+            size++;
+        }
+
+        if (window_line) {
             bool blank_pixel = false;
-
-            for (unsigned back = first + 1; back-- > 0 && !window_started;) {
-                unsigned at = dot - back;
-                unsigned wx =
-                    ppu_register_at(ppu, PPU_LOGGED_WX, at - WX_COMPARE_LAG);
-
-                if ((ppu_register_at(ppu, PPU_LOGGED_LCDC,
-                                     at + WINDOW_TRIGGER_DELAY) &
-                     PPU_LCDC_WINDOW_ENABLE) != 0 &&
-                    wx == x + WINDOW_X_OFFSET - back) {
-                    window_started = true;
-                    window_starts++;
-                    window_tile = (unsigned)-1;
-                    window_start = (int)wx - WINDOW_X_OFFSET;
-                    dots[x] = dot + WINDOW_START_DOTS;
-                    stall = WINDOW_START_DOTS;
-                }
-            }
 
             /*
              * WX matching the pixel counter while the window is already

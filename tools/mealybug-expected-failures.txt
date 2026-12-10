@@ -9,9 +9,6 @@
 # WX tests and two pixels of the WX test with sprites. Window enable changes
 # mid-line and a WX match inside a running window are modelled.
 mealybug-tearoom-tests/ppu/m3_lcdc_tile_sel_win_change.gb
-mealybug-tearoom-tests/ppu/m3_lcdc_win_en_change_multiple_wx.gb
 mealybug-tearoom-tests/ppu/m3_lcdc_win_map_change.gb
 mealybug-tearoom-tests/ppu/m3_scx_high_5_bits.gb
 mealybug-tearoom-tests/ppu/m3_scy_change.gb
-mealybug-tearoom-tests/ppu/m3_window_timing_wx_0.gb
-mealybug-tearoom-tests/ppu/m3_wx_4_change_sprites.gb
