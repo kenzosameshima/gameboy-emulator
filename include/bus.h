@@ -73,8 +73,19 @@ void bus_init(
     Apu *apu
 );
 
+/* A read or write of FE00-FEFF during the OAM scan corrupts OAM (the OAM
+ * bug, see ppu_oam_bug()). */
 uint8_t bus_read(Bus *bus, uint16_t address);
 void bus_write(Bus *bus, uint16_t address, uint8_t value);
+
+/*
+ * The CPU's 16-bit incrementer drove `address` onto the bus: on its own
+ * (INC rr, DEC rr, SP before a push) or in the same M-cycle as a read of it
+ * (LD A,[HL+], LD A,[HL-], the first read of a pop). In FE00-FEFF this is
+ * an OAM bug write, or a read with increment.
+ */
+void bus_increment(Bus *bus, uint16_t address);
+uint8_t bus_read_increment(Bus *bus, uint16_t address);
 
 /*
  * A read for the OAM DMA: not blocked by the transfer itself. Addresses from
