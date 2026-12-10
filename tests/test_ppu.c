@@ -1021,8 +1021,12 @@ static void test_mode3_length(void)
     assert(hblank_start(OBJ, 0, apart_4, 10) == 320);
     assert(hblank_start(OBJ, 0, two_apart, 2) == 272);
 
-    /* The alignment uses X + SCX. */
-    assert(hblank_start(OBJ, 3, x0, 1) == 260);
+    /* The alignment uses X + SCX, except at X = 0, which always costs 11
+     * (the gbmicrotest ppu_spritex_vs_scx table). */
+    static const uint8_t x1[] = { 1 };
+
+    assert(hblank_start(OBJ, 3, x1, 1) == 260);
+    assert(hblank_start(OBJ, 3, x0, 1) == 264);
 
     /* Sprites past the right edge cost nothing, and a disabled OBJ layer
      * none either. */
@@ -1035,6 +1039,131 @@ static void test_mode3_length(void)
     static const uint8_t eleven[11] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
 
     assert(hblank_start(OBJ, 0, eleven, 11) == 316);
+}
+
+/*
+ * The mode 3 length rule, as hardware measured it (Mooneye
+ * intr_2_mode0_timing_sprites, the gbmicrotest win and ppu_sprite0 ROMs):
+ * 172 dots, plus SCX mod 8, plus 3 when the window starts on the line, and
+ * with the OBJ layer on, minus 3 plus the stall of each of the first ten
+ * sprites on the line, taken in drawing order (lower X first, then OAM
+ * order): 6 for X below 168, and max(0, 5 - (X + SCX) mod 8) more for the
+ * first sprite over each 8-pixel column of the picture, where X = 0 counts as
+ * X + SCX mod 8 = 0 (the gbmicrotest ppu_spritex_vs_scx table).
+ */
+static unsigned mode3_length_rule(uint8_t scx, bool obj, bool window,
+                                  const uint8_t *xs, size_t count)
+{
+    unsigned dots = 172 + (scx & 7u) + (window ? 3u : 0u);
+
+    if (!obj) {
+        return dots;
+    }
+
+    uint8_t sorted[10];
+    size_t n = count < 10 ? count : 10;
+
+    for (size_t i = 0; i < n; i++) {
+        size_t j = i;
+
+        while (j > 0 && sorted[j - 1] > xs[i]) {
+            sorted[j] = sorted[j - 1];
+            j--;
+        }
+
+        sorted[j] = xs[i];
+    }
+
+    unsigned previous_column = UINT32_MAX;
+
+    for (size_t i = 0; i < n; i++) {
+        if (sorted[i] >= 168) {
+            continue;
+        }
+
+        /* X = 0 is reached before the SCX pixels are dropped. */
+        unsigned offset = sorted[i] == 0 ? (scx & ~7u) : sorted[i] + (unsigned)scx;
+
+        dots += 6;
+
+        if (offset / 8 != previous_column) {
+            previous_column = offset / 8;
+            dots += offset % 8 < 5 ? 5 - offset % 8 : 0;
+        }
+    }
+
+    return dots - 3;
+}
+
+/* Steps one dot at a time until line `ly` is in HBlank after drawing, and
+ * returns the exact dot of the line where drawing ended. */
+static unsigned drawing_end_on_line(uint8_t ly)
+{
+    while (ppu.ly != ly || mode() != PPU_MODE_DRAWING) {
+        ppu_step(&ppu, 1);
+    }
+
+    while (mode() == PPU_MODE_DRAWING) {
+        ppu_step(&ppu, 1);
+    }
+
+    return ppu.line_dot;
+}
+
+/*
+ * Sweeps SCX, the OBJ layer, the window and many sprite layouts, and checks
+ * the exact dot drawing ends on the first line after the LCD is switched on
+ * and on the normal line after it. The layouts come from a fixed generator
+ * and include X 0 to 7, X past the right edge, sprites sharing a column and
+ * more than ten on the line.
+ */
+static void test_mode3_length_rule(void)
+{
+    enum { LAYOUTS = 48 };
+    static const uint8_t window_xs[] = { 0, 7, 50, 166, 167 };
+    uint32_t seed = 12345;
+
+    for (unsigned layout = 0; layout < LAYOUTS; layout++) {
+        uint8_t xs[12];
+        size_t count = layout % 13;
+
+        for (size_t i = 0; i < count; i++) {
+            seed = seed * 1103515245u + 12345u;
+
+            /* Half the layouts crowd the left edge and share columns. */
+            xs[i] = (uint8_t)(layout % 2 == 0 ? (seed >> 16) % 176
+                                              : (seed >> 16) % 24);
+        }
+
+        for (uint8_t scx = 0; scx < 16; scx++) {
+            for (unsigned obj = 0; obj < 2; obj++) {
+                for (size_t w = 0; w <= sizeof(window_xs); w++) {
+                    bool window_on = w < sizeof(window_xs);
+                    uint8_t wx = window_on ? window_xs[w] : 0;
+                    uint8_t lcdc = (uint8_t)(0x91 | (obj ? 0x02 : 0) |
+                                             (window_on ? 0x20 : 0));
+                    unsigned expected = 80 + mode3_length_rule(
+                        scx, obj != 0, window_on && wx <= 166, xs, count);
+
+                    setup_quiet();
+                    ppu_write(&ppu, PPU_LCDC_ADDRESS, 0x00);
+                    ppu_write(&ppu, PPU_SCX_ADDRESS, scx);
+                    ppu_write(&ppu, PPU_WY_ADDRESS, 0);
+                    ppu_write(&ppu, PPU_WX_ADDRESS, wx);
+
+                    /* Y 16 covers lines 0 to 7. */
+                    for (size_t i = 0; i < count; i++) {
+                        put_oam_sprite((unsigned)i, xs[i]);
+                    }
+
+                    ppu_write(&ppu, PPU_LCDC_ADDRESS, lcdc);
+
+                    assert(drawing_end_on_line(0) == expected);
+                    assert(drawing_end_on_line(1) == expected);
+                }
+            }
+        }
+    }
 }
 
 static void test_register_access(void)
@@ -1085,6 +1214,7 @@ int main(void)
     test_window_lengthens_mode3();
     test_late_requests();
     test_mode3_length();
+    test_mode3_length_rule();
     test_register_access();
 
     printf("PPU timing tests passed!\n");

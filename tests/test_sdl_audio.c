@@ -187,11 +187,34 @@ static void test_dropped_rom_replaces_the_game(void)
     assert(remove("test_sdl_drop_b.gb") == 0);
 }
 
+/* The pause shows in the title once, and leaving it restores the title. */
+static void test_pause_marks_the_title(void)
+{
+    SDL_setenv("SDL_VIDEODRIVER", "dummy", 1);
+    assert(SDL_Init(SDL_INIT_VIDEO) == 0);
+    SDL_Window *window = SDL_CreateWindow("", 0, 0, 160, 144, 0);
+    assert(window != NULL);
+
+    set_title(window, "roms/tetris.gb");
+    show_paused(window, 0, true);
+    assert(strcmp(SDL_GetWindowTitle(window),
+                  "Game Boy - tetris.gb (paused)") == 0);
+    show_paused(window, 0, true);
+    assert(strcmp(SDL_GetWindowTitle(window),
+                  "Game Boy - tetris.gb (paused)") == 0);
+    show_paused(window, 0, false);
+    assert(strcmp(SDL_GetWindowTitle(window), "Game Boy - tetris.gb") == 0);
+
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+}
+
 int main(void)
 {
     test_stalled_cpu_produces_audio();
     test_audio_wait_is_bounded();
     test_dropped_rom_replaces_the_game();
+    test_pause_marks_the_title();
     puts("SDL audio pacing tests passed!");
     return 0;
 }
