@@ -2,16 +2,7 @@
 # per line relative to the release. tools/testroms.sh mealybug exits 1 only for
 # a failure that is not listed here, and reports listed ROMs that now pass.
 #
-# 17 of 24 DMG tests pass. Palettes, the BG and OBJ enable bits, the sprite
-# fetches and the background tile fetches (scroll, map and tile data selection)
-# follow the pixel they apply to. The SCX high bits and SCY tests are close but
-# not exact, as are the window map and tile data tests, the last pixels of the
-# WX tests and two pixels of the WX test with sprites. Window enable changes
-# mid-line and a WX match inside a running window are modelled.
-mealybug-tearoom-tests/ppu/m3_lcdc_tile_sel_win_change.gb
-mealybug-tearoom-tests/ppu/m3_lcdc_win_en_change_multiple_wx.gb
-mealybug-tearoom-tests/ppu/m3_lcdc_win_map_change.gb
-mealybug-tearoom-tests/ppu/m3_scx_high_5_bits.gb
-mealybug-tearoom-tests/ppu/m3_scy_change.gb
-mealybug-tearoom-tests/ppu/m3_window_timing_wx_0.gb
-mealybug-tearoom-tests/ppu/m3_wx_4_change_sprites.gb
+# All 24 DMG tests pass. Palettes, the BG and OBJ enable bits, the sprite
+# fetches and the background and window tile fetches (scroll, map and tile
+# data selection) follow the fetcher step or pixel they apply to, and the
+# window starts from WX compared at every pixel shifted out.

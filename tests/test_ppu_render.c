@@ -700,12 +700,12 @@ static void test_lcdc_written_during_a_line(void)
 
 /*
  * The background fetcher reads each tile with the registers as they are then.
- * Tile k's fetch begins at dot 84 + 8k (tile 0 at 86); its number is read at the
- * step's second dot, its low byte 2 dots after that and its high byte 2 after
- * that. A register write takes hold 2 dots into its M-cycle. The tests write in
- * the M-cycle starting at dot 96 (SCX at 92, which reaches the tile column 3
- * dots before the step): after tile 1's fetch has begun and before tile 2's,
- * so tile 1 must still look the old way and tile 2 the new one.
+ * Tile k's fetch begins at dot 84 + 8k; its number is read at the step's
+ * second dot, its low byte 2 dots after that and its high byte 2 after that.
+ * A register write takes hold 2 dots into its M-cycle. The tests write in the
+ * M-cycle starting at dot 96, taking hold at 98: after tile 1's number is read
+ * (dot 93) and before tile 2's (dot 101), so tile 1 must still look the old
+ * way and tile 2 the new one.
  */
 static void fill_row(size_t map, unsigned row, uint8_t tile_of_column(unsigned))
 {
@@ -742,7 +742,7 @@ static void test_scx_written_during_a_line(void)
     fill_row(MAP_LOW, 0, cycling_tile);
     ppu_write(&ppu, PPU_LCDC_ADDRESS, (uint8_t)(LCD_ON | BG_ON | TILES_UNSIGNED));
 
-    run_to(1, 92);
+    run_to(1, 96);
     ppu_write(&ppu, PPU_SCX_ADDRESS, 8);        /* one tile column to the right */
     finish_frame();
 
@@ -767,6 +767,28 @@ static void test_scy_written_during_a_line(void)
 
     assert(pixel(8, 1) == 1);
     assert(pixel(16, 1) == 2);
+}
+
+/*
+ * Tile 0 is fetched from dot 84, when the shifter starts: its number is read
+ * at dot 85 and its bytes at 87 and 89. An SCY write that takes hold at dot
+ * 86 comes after the number and before the bytes.
+ */
+static void test_scy_written_during_tile_0s_fetch(void)
+{
+    begin();
+    put_solid_tile(1, 1);
+    put_solid_tile(2, 2);
+    fill_row(MAP_LOW, 0, tile_one);
+    fill_row(MAP_LOW, 1, tile_two);
+    ppu_write(&ppu, PPU_LCDC_ADDRESS, (uint8_t)(LCD_ON | BG_ON | TILES_UNSIGNED));
+
+    run_to(1, 84);
+    ppu_write(&ppu, PPU_SCY_ADDRESS, 8);        /* one tile row down */
+    finish_frame();
+
+    assert(pixel(0, 1) == 1);
+    assert(pixel(8, 1) == 2);
 }
 
 static void test_map_select_written_during_a_line(void)
@@ -883,24 +905,90 @@ static void test_window_pixels_start_6_dots_late(void)
 }
 
 /*
- * The window's tile number is read 6 dots before the tile's first pixel with
- * the map select as it is 1 dot after that. WX 7 puts tile 0's first pixel at
- * dot 98 (read at 93) and tile 1's at dot 106 (read at 101); an LCDC write in
- * the M-cycle starting at dot 96 takes hold at dot 98, between the two.
+ * Window tiles are read in the fetcher's 2-dot steps, each reading LCDC 1 dot
+ * in: tile 0 from the dot the window starts, tile 1 from when tile 0 is pushed
+ * 6 dots later, and each later tile from the dot after the last pixel of the
+ * tile two before it. WX 7 starts the window at dot 92, so tile 0's number is
+ * read at 93 and tile 1's at 99; an LCDC write in the M-cycle starting at dot
+ * 96 takes hold at dot 98, between the two.
+ *
+ * A sprite at the window's first pixel is fetched after the window's tile 0
+ * and holds pixel 0 back, but no fetch moves: the picture is the same.
  */
-static void test_window_map_select_written_during_a_line(void)
+static void window_map_select_written_at_96(bool sprite_at_column_0)
 {
     window_setup(7);
 
+    if (sprite_at_column_0) {
+        put_sprite(0, 17, 8, 0, 0);             /* transparent */
+        ppu_write(&ppu, PPU_LCDC_ADDRESS,
+                  (uint8_t)(LCD_ON | BG_ON | OBJ_ON | TILES_UNSIGNED |
+                            WINDOW_ON | WINDOW_MAP_HIGH));
+    }
+
     run_to(1, 96);
     ppu_write(&ppu, PPU_LCDC_ADDRESS,
-              (uint8_t)(LCD_ON | BG_ON | TILES_UNSIGNED | WINDOW_ON));
+              (uint8_t)(LCD_ON | BG_ON | OBJ_ON | TILES_UNSIGNED | WINDOW_ON));
     finish_frame();
 
     assert(pixel(0, 1) == 2);                   /* window map 9C00, tile 2 */
     assert(pixel(7, 1) == 2);
     assert(pixel(8, 1) == 1);                   /* window map 9800, tile 1 */
     assert(pixel(16, 1) == 1);
+}
+
+static void test_window_map_select_written_during_a_line(void)
+{
+    window_map_select_written_at_96(false);
+    window_map_select_written_at_96(true);
+}
+
+/*
+ * Tile 1's fetch begins when tile 0 is pushed, at dot 98, even when a sprite
+ * over tile 0 then holds tile 0's pixels back. With a sprite at column 4, an
+ * LCDC write that takes hold at dot 102 still comes after tile 1's number is
+ * read (dot 99) and before tile 2's.
+ */
+static void test_window_tile_fetch_not_moved_by_a_sprite_stall(void)
+{
+    window_setup(7);
+    put_sprite(0, 17, 12, 0, 0);                /* transparent, at column 4 */
+    ppu_write(&ppu, PPU_LCDC_ADDRESS,
+              (uint8_t)(LCD_ON | BG_ON | OBJ_ON | TILES_UNSIGNED | WINDOW_ON |
+                        WINDOW_MAP_HIGH));
+
+    run_to(1, 100);
+    ppu_write(&ppu, PPU_LCDC_ADDRESS,
+              (uint8_t)(LCD_ON | BG_ON | OBJ_ON | TILES_UNSIGNED | WINDOW_ON));
+    finish_frame();
+
+    assert(pixel(8, 1) == 2);                   /* tile 1 from map 9C00 */
+    assert(pixel(15, 1) == 2);
+    assert(pixel(16, 1) == 1);                  /* tile 2 from map 9800 */
+}
+
+/*
+ * Window tile 0's bytes are read at dots 95 and 97 for WX 7, both after a
+ * tile data select write that takes hold at dot 94; its number, at 93, is
+ * read before it. Tile 1 in the unsigned area is color 1, in the signed one
+ * color 2.
+ */
+static void test_window_tile_data_select_written_during_tile_0s_fetch(void)
+{
+    uint8_t signed_tile[16];
+
+    window_setup(7);
+    solid_tile(2, signed_tile);
+    put_tile_at(0x1010, signed_tile);           /* 9010, the signed tile 1 */
+    fill_row(MAP_HIGH, 0, tile_one);
+
+    run_to(1, 92);
+    ppu_write(&ppu, PPU_LCDC_ADDRESS,
+              (uint8_t)(LCD_ON | BG_ON | WINDOW_ON | WINDOW_MAP_HIGH));
+    finish_frame();
+
+    assert(pixel(0, 1) == 2);
+    assert(pixel(7, 1) == 2);
 }
 
 /*
@@ -1193,6 +1281,76 @@ static void test_wx_match_at_a_window_tile_boundary(void)
 }
 
 /*
+ * WX below 7 is compared while the pixels before pixel 0 are shifted out, at
+ * their own dots, not counted back from pixel 0. A sprite at screen column 0
+ * holds pixel 0 back from dot 92 to 103, but WX 4 still matches at dot 89
+ * (position 5), so a WX write that takes hold at dot 90 comes too late.
+ */
+static void test_wx_below_seven_matches_before_a_sprite_stall(void)
+{
+    window_setup(4);
+    put_sprite(0, 17, 8, 0, 0);                 /* transparent, at column 0 */
+    ppu_write(&ppu, PPU_LCDC_ADDRESS,
+              (uint8_t)(LCD_ON | BG_ON | OBJ_ON | TILES_UNSIGNED | WINDOW_ON |
+                        WINDOW_MAP_HIGH));
+
+    run_to(1, 88);
+    ppu_write(&ppu, PPU_WX_ADDRESS, 100);       /* from dot 90 */
+    finish_frame();
+
+    assert(pixel(0, 1) == 2);
+    assert(pixel(92, 1) == 2);
+}
+
+/*
+ * The window enable is read at the dot of the WX match and at the next one.
+ * WX 16 matches pixel 9 at dot 101. Turned on at dot 102, only the second
+ * read sees it, and the window starts one pixel late, at pixel 10.
+ */
+static void test_window_enabled_one_dot_after_the_match_starts_late(void)
+{
+    window_setup(16);
+    ppu_write(&ppu, PPU_LCDC_ADDRESS,
+              (uint8_t)(LCD_ON | BG_ON | TILES_UNSIGNED | WINDOW_MAP_HIGH));
+
+    run_to(1, 100);
+    ppu_write(&ppu, PPU_LCDC_ADDRESS,
+              (uint8_t)(LCD_ON | BG_ON | TILES_UNSIGNED | WINDOW_ON |
+                        WINDOW_MAP_HIGH));          /* from dot 102 */
+    finish_frame();
+
+    assert(pixel(9, 1) == 1);
+    assert(pixel(10, 1) == 2);
+    assert(pixel(159, 1) == 2);
+}
+
+/*
+ * WX matching with the window off puts a blank pixel in when it falls on the
+ * dot the fetcher pushes a background tile: WX 15 matches pixel 8, the first
+ * of tile 1. Anywhere else (WX 16, pixel 9) nothing shows.
+ */
+static void window_off_with_wx(uint8_t wx)
+{
+    window_setup(wx);
+    draw((uint8_t)(BG_ON | TILES_UNSIGNED | WINDOW_MAP_HIGH));
+}
+
+static void test_wx_match_with_the_window_off_at_a_tile_boundary(void)
+{
+    window_off_with_wx(15);
+
+    assert(pixel(7, 1) == 1);
+    assert(pixel(8, 1) == 0);
+    assert(pixel(9, 1) == 1);
+
+    window_off_with_wx(16);
+
+    assert(pixel(8, 1) == 1);
+    assert(pixel(9, 1) == 1);
+    assert(pixel(10, 1) == 1);
+}
+
+/*
  * The boot ROM leaves the logo from the cartridge header in tiles 1 to 24,
  * with only the low bit plane set and each row twice, the (R) symbol in tile
  * 25, and the tile map rows that show them. The bytes are the well known
@@ -1259,16 +1417,22 @@ int main(void)
     test_lcdc_written_during_a_line();
     test_scx_written_during_a_line();
     test_scy_written_during_a_line();
+    test_scy_written_during_tile_0s_fetch();
     test_map_select_written_during_a_line();
     test_tile_data_select_written_during_a_line();
     test_wx_written_before_the_window_starts();
     test_wx_below_seven_matches_before_the_first_pixel();
     test_window_pixels_start_6_dots_late();
     test_window_map_select_written_during_a_line();
+    test_window_tile_fetch_not_moved_by_a_sprite_stall();
+    test_window_tile_data_select_written_during_tile_0s_fetch();
     test_window_ends_at_a_tile_boundary();
     test_window_line_counts_window_starts();
     test_first_pixel_reads_bg_enable_a_dot_late();
     test_wx_match_at_a_window_tile_boundary();
+    test_wx_below_seven_matches_before_a_sprite_stall();
+    test_window_enabled_one_dot_after_the_match_starts_late();
+    test_wx_match_with_the_window_off_at_a_tile_boundary();
     test_sprite_size_written_during_a_line();
     test_obj_enabled_during_a_line_before_a_sprite_is_fetched();
     test_obj_disabled_while_a_sprite_waits_drops_it();

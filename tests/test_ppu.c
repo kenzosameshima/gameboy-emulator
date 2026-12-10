@@ -1145,6 +1145,12 @@ static void test_mode3_length_rule(void)
                     unsigned expected = 80 + mode3_length_rule(
                         scx, obj != 0, window_on && wx <= 166, xs, count);
 
+                    /* WX 0 with a fine scroll starts the window 1 dot
+                     * later (mealybug m3_window_timing_wx_0). */
+                    if (window_on && wx == 0 && (scx & 7) != 0) {
+                        expected++;
+                    }
+
                     setup_quiet();
                     ppu_write(&ppu, PPU_LCDC_ADDRESS, 0x00);
                     ppu_write(&ppu, PPU_SCX_ADDRESS, scx);

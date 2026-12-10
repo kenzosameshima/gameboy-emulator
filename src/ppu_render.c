@@ -103,10 +103,10 @@ static unsigned select_sprites(
  * Drawing starts at dot 80. The fetcher reads a background tile in three
  * steps of 2 dots: the tile number, then the low and the high byte of the
  * tile's row. It can push the 8 pixels into the FIFO 2 dots after that, when
- * the FIFO is empty. The first fetch of the line is thrown away and repeated,
- * so tile 0 is pushed at dot 92; every later tile is fetched while the
- * previous one is shifted out, and pushed in the dot after the last of its 8
- * pixels.
+ * the FIFO is empty. Tile 0 is fetched from dot 84, when the shifter starts,
+ * and pushed at dot 92, once the 8 pixels before it are out; every later tile
+ * is fetched while the previous one is shifted out, and pushed in the dot
+ * after the last of its 8 pixels.
  *
  * The shifter starts at dot 84 on 8 pixels that are never shown, so 8 plus
  * SCX mod 8 pixels go out before pixel 0. A position counter, in the units of
@@ -124,7 +124,9 @@ static unsigned select_sprites(
  *
  * Each step reads the registers as they are at its own dot: the map select
  * (LCDC bit 3), SCX and SCY for the tile number, the tile data select
- * (LCDC bit 4) and SCY for each byte.
+ * (LCDC bit 4) and SCY for each byte. SCY is read again for each byte, so a
+ * change between the number and the bytes, or between the two bytes, mixes
+ * rows (the mealybug m3_scy_change picture, tile 0 included).
  */
 enum {
     FETCH_DOTS = 6,
@@ -135,30 +137,20 @@ enum {
 
     /*
      * A fetch step takes 2 dots and reads in the second: LCDC (the map select
-     * for the number, the tile data select for the bytes) and SCY are read
-     * 1 dot into their step. Registers take hold 2 dots into the write's
-     * M-cycle, so a write in the M-cycle starting at dot D is seen by the steps
-     * that begin at D + 1 or later. SCX (for the tile column, and for the
-     * pixels thrown away at the start of the line) is read one dot later than
-     * that. SCX, WX and the discarded pixels are read at fitted dots instead:
-     * the tile column from SCX 3 dots before its step (as if the fetcher's
-     * column were settled when the previous tile was pushed), the number of
-     * pixels to throw away from SCX 3 dots after the start of drawing, and WX
-     * is compared one dot earlier than the pixel's own dot. Each sits in the
-     * middle of the range of values that fit the mealybug m3_scx_* and
-     * m3_wx_*_change pictures equally well.
+     * for the number, the tile data select for the bytes), SCX (the tile
+     * column) and SCY are read 1 dot into their step. Registers take hold 2
+     * dots into the write's M-cycle, so a write in the M-cycle starting at dot
+     * D is seen by the steps that begin at D + 1 or later (exactly that, for
+     * SCX and SCY: the mealybug m3_scx_high_5_bits and m3_scy_change
+     * pictures). The number of pixels to throw away and WX are read at fitted
+     * dots instead: the first from SCX 3 dots after the start of drawing (82
+     * to 85 fit m3_scx_low_3_bits), and WX is compared one dot earlier than
+     * the pixel's own dot (the m3_wx_*_change pictures).
      */
     STEP_READ_DOT = 1,
-    SCX_COLUMN_LEAD = 3,
     SCX_DISCARD_READ_DOT = 3,
     WX_COMPARE_LAG = 1,
 
-    /*
-     * Starting the window restarts the fetcher: its first pixel and all the
-     * ones after come out this many dots later. The window's tile number and
-     * bytes are read this many dots before the tile's first pixel. Fitted to
-     * the mealybug m3_window_timing and m3_lcdc_*_win_change pictures.
-     */
     /*
      * The shifter starts 4 dots after drawing does. While a sprite waits for
      * the fetcher, LCDC is read 1 dot ahead of each dot, as the fetcher's
@@ -175,17 +167,17 @@ enum {
     SPRITE_HIGH_READ_DOT = 6,
 
     /*
-     * Whether the window is enabled is read 1 dot after the pixel the match
-     * is made at, and for each later window tile 7 dots before its first
-     * pixel. Fitted to the mealybug m3_lcdc_win_en_change_multiple* pictures.
+     * Whether the window is enabled is read, for each later window tile, 7
+     * dots before its first pixel. Fitted to the mealybug
+     * m3_lcdc_win_en_change_multiple* pictures.
      */
-    WINDOW_TRIGGER_DELAY = 1,
     WINDOW_ENABLE_LEAD = 7,
 
-    WINDOW_START_DOTS = 6,
-    WINDOW_NUMBER_LEAD = 6,
-    WINDOW_LOW_LEAD = 6,
-    WINDOW_HIGH_LEAD = 4
+    /*
+     * Starting the window restarts the fetcher on window tile 0: its first
+     * pixel and all the ones after come out this many dots later.
+     */
+    WINDOW_START_DOTS = 6
 };
 
 typedef struct Fetcher {
@@ -225,7 +217,7 @@ static void fetch_step(const Ppu *ppu, Fetcher *fetcher, unsigned dot)
             (lcdc & PPU_LCDC_BG_MAP_HIGH) != 0
                 ? TILEMAP_HIGH_OFFSET
                 : TILEMAP_LOW_OFFSET;
-        unsigned scx = ppu_register_at(ppu, PPU_LOGGED_SCX, dot - SCX_COLUMN_LEAD);
+        unsigned scx = ppu_register_at(ppu, PPU_LOGGED_SCX, dot + STEP_READ_DOT);
         unsigned column = ((scx >> 3) + fetcher->tile) & (TILEMAP_COLUMNS - 1);
 
         fetcher->number = ppu->vram[map + (y / 8) * TILEMAP_COLUMNS + column];
@@ -243,9 +235,10 @@ static void fetch_step(const Ppu *ppu, Fetcher *fetcher, unsigned dot)
 }
 
 /*
- * Reads one row of window tile `tile`, whose first pixel comes out at `dot`:
- * the number, the low byte and the high byte at their leads before it, each
- * with the registers as they are then.
+ * Reads one row of window tile `tile` in the three steps of a fetch that
+ * begins at `dot`, each with LCDC as it is at that step's read dot, as the
+ * background's steps read it: the window map select for the number, the tile
+ * data select for each byte.
  */
 static void fetch_window_row(
     const Ppu *ppu,
@@ -257,7 +250,7 @@ static void fetch_window_row(
 )
 {
     uint8_t number_lcdc = ppu_register_at(
-        ppu, PPU_LOGGED_LCDC, dot - WINDOW_NUMBER_LEAD + STEP_READ_DOT);
+        ppu, PPU_LOGGED_LCDC, dot + FETCH_NUMBER_AGE + STEP_READ_DOT);
     size_t map =
         (number_lcdc & PPU_LCDC_WINDOW_MAP_HIGH) != 0
             ? TILEMAP_HIGH_OFFSET
@@ -266,11 +259,51 @@ static void fetch_window_row(
         ppu->vram[map + (row / 8) * TILEMAP_COLUMNS + (tile & (TILEMAP_COLUMNS - 1))];
 
     *low = ppu->vram[background_row_address(
-        ppu_register_at(ppu, PPU_LOGGED_LCDC, dot - WINDOW_LOW_LEAD + STEP_READ_DOT),
+        ppu_register_at(ppu, PPU_LOGGED_LCDC, dot + FETCH_LOW_AGE + STEP_READ_DOT),
         number, row % 8, 0)];
     *high = ppu->vram[background_row_address(
-        ppu_register_at(ppu, PPU_LOGGED_LCDC, dot - WINDOW_HIGH_LEAD + STEP_READ_DOT),
+        ppu_register_at(ppu, PPU_LOGGED_LCDC, dot + FETCH_HIGH_AGE + STEP_READ_DOT),
         number, row % 8, 1)];
+}
+
+typedef enum WindowMatch {
+    WINDOW_NO_MATCH,
+    WINDOW_MATCH_START,      /* the window starts at this pixel */
+    WINDOW_MATCH_DEFERRED,   /* the window starts at the next pixel */
+    WINDOW_MATCH_DISABLED    /* WX matched with the window off */
+} WindowMatch;
+
+static bool window_enabled(const Ppu *ppu, unsigned dot)
+{
+    return (ppu_register_at(ppu, PPU_LOGGED_LCDC, dot) &
+            PPU_LCDC_WINDOW_ENABLE) != 0;
+}
+
+/*
+ * The WX comparison for the pixel shifted out at `dot` with `position` (in
+ * OAM X units, the screen column plus 8; 1 to 7 for the pixels shifted out
+ * before pixel 0): WX matches when it equals the position minus 1, the
+ * screen column plus 7. The window enable is read at that dot and the next:
+ * on at both, the window starts at this pixel; on only from the next dot, it
+ * starts one pixel later; off at the next dot, it does not start.
+ */
+static WindowMatch window_match(
+    const Ppu *ppu,
+    unsigned position,
+    unsigned dot
+)
+{
+    unsigned wx = ppu_register_at(ppu, PPU_LOGGED_WX, dot - WX_COMPARE_LAG);
+
+    if (wx + 1 != position) {
+        return WINDOW_NO_MATCH;
+    }
+
+    if (!window_enabled(ppu, dot + 1)) {
+        return WINDOW_MATCH_DISABLED;
+    }
+
+    return window_enabled(ppu, dot) ? WINDOW_MATCH_START : WINDOW_MATCH_DEFERRED;
 }
 
 /*
@@ -304,13 +337,19 @@ static unsigned render_background(
     unsigned next_sprite = 0;
     unsigned stall = 0;
     unsigned x = 0;
-    bool bg_on = (lcdc & PPU_LCDC_BG_ENABLE) != 0;
+    const unsigned fine_scroll = held;
+    bool window_line =
+        (lcdc & PPU_LCDC_BG_ENABLE) != 0 && ppu->ly >= ppu->wy;
+    bool window_deferred = false;
     bool window_started = false;
     unsigned window_starts = 0;
     int window_start = 0;
     unsigned window_tile = (unsigned)-1;
     uint8_t window_low = 0;
     uint8_t window_high = 0;
+    unsigned window_fetch_start = 0;
+    unsigned reached = 0;   /* the dot the next pixel got to the FIFO's head */
+    bool pending = false;   /* that pixel has not gone out yet */
 
     for (unsigned dot = SHIFT_START_DOT;; dot++) {
         if (stall > 0) {
@@ -333,10 +372,7 @@ static unsigned render_background(
             since_push = 0;
         }
 
-        if (dot >= DRAW_START_DOT + FETCH_DOTS) {
-            fetch_step(ppu, &fetcher, dot);
-        }
-
+        fetch_step(ppu, &fetcher, dot);
         since_push++;
 
         if (size == 0) {
@@ -348,7 +384,13 @@ static unsigned render_background(
          * to have the next tile, then takes this dot and 5 more with
          * everything frozen. If the OBJ layer is off at any dot before the
          * fetch begins, the sprite is dropped and the pixels go on at once.
+         * The window's fetch counts from before the sprite's (`reached`).
          */
+        if (!pending) {
+            pending = true;
+            reached = dot;
+        }
+
         for (;;) {
             if (!sprite_waiting) {
                 if (next_sprite == sprite_count ||
@@ -380,11 +422,45 @@ static unsigned render_background(
             continue;
         }
 
+        /*
+         * WX is compared at every pixel shifted out, the ones before pixel 0
+         * included, at the dot it goes out. A start holds the pixels back:
+         * this one is the window's first.
+         */
+        bool running = window_started;
+        bool tile_start = size == FIFO_PIXELS;
+        WindowMatch match = WINDOW_NO_MATCH;
+
+        if (window_line && !running) {
+            match = window_deferred ? WINDOW_MATCH_START
+                                    : window_match(ppu, position, dot);
+            window_deferred = match == WINDOW_MATCH_DEFERRED;
+        }
+
+        if (match == WINDOW_MATCH_START) {
+            window_started = true;
+            window_starts++;
+            window_tile = (unsigned)-1;
+            window_start = (int)position - SPRITE_X_OFFSET;
+            stall = WINDOW_START_DOTS;
+
+            /* With WX 0, SCX mod 8 above 0 makes it start 1 dot later (the
+             * source of mealybug m3_window_timing_wx_0 says so). */
+            if (window_start == -WINDOW_X_OFFSET && fine_scroll != 0) {
+                stall++;
+            }
+
+            /* Its fetch takes the last 6 dots of the hold, counted from
+             * before a sprite at this pixel was fetched. */
+            window_fetch_start = reached + stall - WINDOW_START_DOTS;
+        }
+
         if (position < SPRITE_X_OFFSET) {
             /* Not on the screen: the position stays at 0 for the first
              * SCX mod 8 pixels. */
             head++;
             size--;
+            pending = false;
 
             if (held > 0) {
                 held--;
@@ -402,7 +478,7 @@ static unsigned render_background(
          * starts over with a fresh tile whose first pixel is this one. Only a
          * new match of WX with the pixel counter starts the window again.
          */
-        if (window_started && x > 0) {
+        if (running && x > 0) {
             unsigned window_column = (unsigned)((int)x - window_start);
 
             if (window_column % 8 == 0 &&
@@ -411,48 +487,35 @@ static unsigned render_background(
                      dot - WINDOW_ENABLE_LEAD) &
                  PPU_LCDC_WINDOW_ENABLE) == 0) {
                 unsigned scx = ppu_register_at(ppu, PPU_LOGGED_SCX,
-                                               dot - SCX_COLUMN_LEAD);
+                                               dot + STEP_READ_DOT);
 
                 window_started = false;
                 fetcher.tile = (x + scx) / 8 - scx / 8;
                 fetcher.age = 0;
                 size = 0;
+                pending = false;
                 continue;
             }
         }
 
-        dots[x] = dot;
+        dots[x] = window_started && !running ? dot + stall : dot;
         colors[x] = fifo[head++];
         size--;
         position++;
+        pending = false;
 
-        if (bg_on && ppu->ly >= ppu->wy) {
-            /*
-             * The window starts when WX equals the pixel counter plus 7, the
-             * counter being 0 at the first pixel. WX below 7 matches in the
-             * dots before it, so the comparison runs over those too.
-             */
-            unsigned first = x == 0 ? WINDOW_X_OFFSET : 0;
-            bool running = window_started;
+        /*
+         * WX matching with the window off, on the dot the next tile's number
+         * is read, puts a blank pixel in and pushes the rest 1 pixel right.
+         */
+        if (match == WINDOW_MATCH_DISABLED && tile_start) {
+            colors[x] = 0;
+            head--;
+            size++;
+        }
+
+        if (window_line) {
             bool blank_pixel = false;
-
-            for (unsigned back = first + 1; back-- > 0 && !window_started;) {
-                unsigned at = dot - back;
-                unsigned wx =
-                    ppu_register_at(ppu, PPU_LOGGED_WX, at - WX_COMPARE_LAG);
-
-                if ((ppu_register_at(ppu, PPU_LOGGED_LCDC,
-                                     at + WINDOW_TRIGGER_DELAY) &
-                     PPU_LCDC_WINDOW_ENABLE) != 0 &&
-                    wx == x + WINDOW_X_OFFSET - back) {
-                    window_started = true;
-                    window_starts++;
-                    window_tile = (unsigned)-1;
-                    window_start = (int)wx - WINDOW_X_OFFSET;
-                    dots[x] = dot + WINDOW_START_DOTS;
-                    stall = WINDOW_START_DOTS;
-                }
-            }
 
             /*
              * WX matching the pixel counter while the window is already
@@ -476,10 +539,21 @@ static unsigned render_background(
                  * shown whole. Clearing it ends the window at the next tile,
                  * and only a new match of WX with the pixel counter starts it
                  * again.
+                 *
+                 * Tile 0 is fetched where the window starts, tile 1 from when
+                 * tile 0 is pushed 6 dots later, and each later tile from when
+                 * the one before it is pushed, the dot after the last pixel of
+                 * the tile before that.
                  */
                 if (column / 8 != window_tile) {
                     window_tile = column / 8;
-                    fetch_window_row(ppu, window_tile, dots[x],
+
+                    unsigned fetch_start =
+                        window_tile == 0 ? window_fetch_start
+                        : window_tile == 1 ? window_fetch_start + FETCH_DOTS
+                        : dots[window_start + 8 * (int)window_tile - 9] + 1;
+
+                    fetch_window_row(ppu, window_tile, fetch_start,
                                      ppu->window_line + window_starts - 1,
                                      &window_low,
                                      &window_high);
