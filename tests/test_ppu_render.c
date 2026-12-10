@@ -905,24 +905,90 @@ static void test_window_pixels_start_6_dots_late(void)
 }
 
 /*
- * The window's tile number is read 6 dots before the tile's first pixel with
- * the map select as it is 1 dot after that. WX 7 puts tile 0's first pixel at
- * dot 98 (read at 93) and tile 1's at dot 106 (read at 101); an LCDC write in
- * the M-cycle starting at dot 96 takes hold at dot 98, between the two.
+ * Window tiles are read in the fetcher's 2-dot steps, each reading LCDC 1 dot
+ * in: tile 0 from the dot the window starts, tile 1 from when tile 0 is pushed
+ * 6 dots later, and each later tile from the dot after the last pixel of the
+ * tile two before it. WX 7 starts the window at dot 92, so tile 0's number is
+ * read at 93 and tile 1's at 99; an LCDC write in the M-cycle starting at dot
+ * 96 takes hold at dot 98, between the two.
+ *
+ * A sprite at the window's first pixel is fetched after the window's tile 0
+ * and holds pixel 0 back, but no fetch moves: the picture is the same.
  */
-static void test_window_map_select_written_during_a_line(void)
+static void window_map_select_written_at_96(bool sprite_at_column_0)
 {
     window_setup(7);
 
+    if (sprite_at_column_0) {
+        put_sprite(0, 17, 8, 0, 0);             /* transparent */
+        ppu_write(&ppu, PPU_LCDC_ADDRESS,
+                  (uint8_t)(LCD_ON | BG_ON | OBJ_ON | TILES_UNSIGNED |
+                            WINDOW_ON | WINDOW_MAP_HIGH));
+    }
+
     run_to(1, 96);
     ppu_write(&ppu, PPU_LCDC_ADDRESS,
-              (uint8_t)(LCD_ON | BG_ON | TILES_UNSIGNED | WINDOW_ON));
+              (uint8_t)(LCD_ON | BG_ON | OBJ_ON | TILES_UNSIGNED | WINDOW_ON));
     finish_frame();
 
     assert(pixel(0, 1) == 2);                   /* window map 9C00, tile 2 */
     assert(pixel(7, 1) == 2);
     assert(pixel(8, 1) == 1);                   /* window map 9800, tile 1 */
     assert(pixel(16, 1) == 1);
+}
+
+static void test_window_map_select_written_during_a_line(void)
+{
+    window_map_select_written_at_96(false);
+    window_map_select_written_at_96(true);
+}
+
+/*
+ * Tile 1's fetch begins when tile 0 is pushed, at dot 98, even when a sprite
+ * over tile 0 then holds tile 0's pixels back. With a sprite at column 4, an
+ * LCDC write that takes hold at dot 102 still comes after tile 1's number is
+ * read (dot 99) and before tile 2's.
+ */
+static void test_window_tile_fetch_not_moved_by_a_sprite_stall(void)
+{
+    window_setup(7);
+    put_sprite(0, 17, 12, 0, 0);                /* transparent, at column 4 */
+    ppu_write(&ppu, PPU_LCDC_ADDRESS,
+              (uint8_t)(LCD_ON | BG_ON | OBJ_ON | TILES_UNSIGNED | WINDOW_ON |
+                        WINDOW_MAP_HIGH));
+
+    run_to(1, 100);
+    ppu_write(&ppu, PPU_LCDC_ADDRESS,
+              (uint8_t)(LCD_ON | BG_ON | OBJ_ON | TILES_UNSIGNED | WINDOW_ON));
+    finish_frame();
+
+    assert(pixel(8, 1) == 2);                   /* tile 1 from map 9C00 */
+    assert(pixel(15, 1) == 2);
+    assert(pixel(16, 1) == 1);                  /* tile 2 from map 9800 */
+}
+
+/*
+ * Window tile 0's bytes are read at dots 95 and 97 for WX 7, both after a
+ * tile data select write that takes hold at dot 94; its number, at 93, is
+ * read before it. Tile 1 in the unsigned area is color 1, in the signed one
+ * color 2.
+ */
+static void test_window_tile_data_select_written_during_tile_0s_fetch(void)
+{
+    uint8_t signed_tile[16];
+
+    window_setup(7);
+    solid_tile(2, signed_tile);
+    put_tile_at(0x1010, signed_tile);           /* 9010, the signed tile 1 */
+    fill_row(MAP_HIGH, 0, tile_one);
+
+    run_to(1, 92);
+    ppu_write(&ppu, PPU_LCDC_ADDRESS,
+              (uint8_t)(LCD_ON | BG_ON | WINDOW_ON | WINDOW_MAP_HIGH));
+    finish_frame();
+
+    assert(pixel(0, 1) == 2);
+    assert(pixel(7, 1) == 2);
 }
 
 /*
@@ -1358,6 +1424,8 @@ int main(void)
     test_wx_below_seven_matches_before_the_first_pixel();
     test_window_pixels_start_6_dots_late();
     test_window_map_select_written_during_a_line();
+    test_window_tile_fetch_not_moved_by_a_sprite_stall();
+    test_window_tile_data_select_written_during_tile_0s_fetch();
     test_window_ends_at_a_tile_boundary();
     test_window_line_counts_window_starts();
     test_first_pixel_reads_bg_enable_a_dot_late();

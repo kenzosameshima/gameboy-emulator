@@ -8,5 +8,3 @@
 # not exact, as are the window map and tile data tests, the last pixels of the
 # WX tests and two pixels of the WX test with sprites. Window enable changes
 # mid-line and a WX match inside a running window are modelled.
-mealybug-tearoom-tests/ppu/m3_lcdc_tile_sel_win_change.gb
-mealybug-tearoom-tests/ppu/m3_lcdc_win_map_change.gb
