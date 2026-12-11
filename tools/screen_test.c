@@ -12,7 +12,8 @@
  * frames first, for ROMs that just stay on a final screen.
  *
  * The reference is a 160 x 144 PNG using the four DMG shades #000000,
- * #555555, #AAAAAA and #FFFFFF. --dump saves the picture the ROM produced as
+ * #555555, #AAAAAA and #FFFFFF; each of its pixels is taken as the nearest
+ * shade, which absorbs capture noise. --dump saves the picture the ROM produced as
  * 160 x 144 raw shades (0 lightest to 3 darkest), for looking at a failure.
  *
  * Exit code: 0 if the picture matches, 1 if it differs or the run fails.
@@ -38,6 +39,16 @@ enum {
 static unsigned shade_to_gray(uint8_t shade)
 {
     return 255u - (unsigned)shade * 85u;
+}
+
+/*
+ * A reference gray rounded to the nearest of the four shades. Some
+ * screenshots carry a little capture noise: oam_bug-dmg.png has FD and FE
+ * on its last line. The shades are 85 apart, so this hides no real error.
+ */
+static unsigned nearest_shade_gray(uint8_t gray)
+{
+    return shade_to_gray((uint8_t)((255u - gray + 42u) / 85u));
 }
 
 static int parse_number(const char *text, uint64_t *value)
@@ -167,7 +178,9 @@ int main(int argc, char **argv)
             for (unsigned x = 0; x < width; x++) {
                 const uint8_t *pixel = expected + ((size_t)y * width + x) * 3;
                 unsigned want = shade_to_gray(picture[y * width + x]);
-                int same = pixel[0] == want && pixel[1] == want && pixel[2] == want;
+                int same = nearest_shade_gray(pixel[0]) == want &&
+                           nearest_shade_gray(pixel[1]) == want &&
+                           nearest_shade_gray(pixel[2]) == want;
 
                 if (!same && differing++ == 0) {
                     first_x = x;

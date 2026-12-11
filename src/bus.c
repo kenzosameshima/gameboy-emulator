@@ -214,7 +214,12 @@ static uint8_t bus_read_region(Bus *bus, BusRegion region, uint16_t address)
     return 0xFF;
 }
 
-uint8_t bus_read(Bus *bus, uint16_t address)
+static bool bus_on_oam(uint16_t address)
+{
+    return (address & 0xFF00) == PPU_OAM_START;
+}
+
+static uint8_t bus_read_value(Bus *bus, uint16_t address)
 {
     BusRegion region = bus_decode(address);
 
@@ -223,6 +228,31 @@ uint8_t bus_read(Bus *bus, uint16_t address)
     }
 
     return bus_read_region(bus, region, address);
+}
+
+uint8_t bus_read(Bus *bus, uint16_t address)
+{
+    if (bus_on_oam(address)) {
+        ppu_oam_bug(bus->ppu, PPU_OAM_BUG_READ);
+    }
+
+    return bus_read_value(bus, address);
+}
+
+void bus_increment(Bus *bus, uint16_t address)
+{
+    if (bus_on_oam(address)) {
+        ppu_oam_bug(bus->ppu, PPU_OAM_BUG_WRITE);
+    }
+}
+
+uint8_t bus_read_increment(Bus *bus, uint16_t address)
+{
+    if (bus_on_oam(address)) {
+        ppu_oam_bug(bus->ppu, PPU_OAM_BUG_READ_INCREASE);
+    }
+
+    return bus_read_value(bus, address);
 }
 
 uint8_t bus_dma_read(Bus *bus, uint16_t address)
@@ -237,6 +267,10 @@ uint8_t bus_dma_read(Bus *bus, uint16_t address)
 void bus_write(Bus *bus, uint16_t address, uint8_t value)
 {
     BusRegion region = bus_decode(address);
+
+    if (bus_on_oam(address)) {
+        ppu_oam_bug(bus->ppu, PPU_OAM_BUG_WRITE);
+    }
 
     if (bus_blocked_by_dma(bus, region)) {
         return;

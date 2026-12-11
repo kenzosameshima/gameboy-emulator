@@ -68,7 +68,6 @@ static void cpu_call(CPU *cpu, bool condition)
     uint16_t address = cpu_fetch16(cpu);
 
     if (condition) {
-        cpu_idle(cpu);
         cpu_push16(cpu, cpu->registers.pc);
         cpu->registers.pc = address;
     }
@@ -102,7 +101,9 @@ static void cpu_load_indirect(CPU *cpu, uint8_t y)
     }
 
     if (load) {
-        cpu->registers.a = cpu_read8(cpu, address);
+        /* A store through [HL+] or [HL-] is a single write for the OAM bug. */
+        cpu->registers.a = p >= 2 ? cpu_read8_increment(cpu, address)
+                                  : cpu_read8(cpu, address);
     } else {
         cpu_write8(cpu, address, cpu->registers.a);
     }
@@ -207,14 +208,13 @@ static void cpu_execute_block0(CPU *cpu, uint8_t y, uint8_t z)
             cpu_load_indirect(cpu, y);
             break;
 
-        case 3: /* INC r16, DEC r16 */
-            cpu_write_r16(
-                cpu,
-                p,
-                (uint16_t)(cpu_read_r16(cpu, p) + (q ? -1 : 1))
-            );
-            cpu_idle(cpu);
+        case 3: { /* INC r16, DEC r16 */
+            uint16_t value = cpu_read_r16(cpu, p);
+
+            cpu_write_r16(cpu, p, (uint16_t)(value + (q ? -1 : 1)));
+            cpu_idle_increment(cpu, value);
             break;
+        }
 
         case 4: /* INC r8 */
             cpu_write_r8(cpu, y, cpu_inc8(cpu, cpu_read_r8(cpu, y)));
@@ -384,10 +384,7 @@ static void cpu_execute_block3(CPU *cpu, uint8_t y, uint8_t z)
 
         default: /* z = 5 */
             if (!q) { /* PUSH r16 */
-                uint16_t value = cpu_read_r16_stack(cpu, p);
-
-                cpu_idle(cpu);
-                cpu_push16(cpu, value);
+                cpu_push16(cpu, cpu_read_r16_stack(cpu, p));
             } else { /* CALL a16 */
                 cpu_call(cpu, true);
             }
@@ -422,7 +419,6 @@ void cpu_execute_opcode(CPU *cpu, uint8_t opcode)
             if (z == 6) { /* ALU A,n8 */
                 cpu_alu_a(cpu, y, cpu_fetch8(cpu));
             } else if (z == 7) { /* RST */
-                cpu_idle(cpu);
                 cpu_push16(cpu, cpu->registers.pc);
                 cpu->registers.pc = (uint16_t)(y * 8);
             } else {

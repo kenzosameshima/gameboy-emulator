@@ -84,9 +84,24 @@ void cpu_idle(CPU *cpu)
     cpu_tick(cpu, CYCLES_PER_MCYCLE);
 }
 
+void cpu_idle_increment(CPU *cpu, uint16_t address)
+{
+    bus_increment(cpu->bus, address);
+    cpu_tick(cpu, CYCLES_PER_MCYCLE);
+}
+
 uint8_t cpu_read8(CPU *cpu, uint16_t address)
 {
     uint8_t value = bus_read(cpu->bus, address);
+
+    cpu_tick(cpu, CYCLES_PER_MCYCLE);
+
+    return value;
+}
+
+uint8_t cpu_read8_increment(CPU *cpu, uint16_t address)
+{
+    uint8_t value = bus_read_increment(cpu->bus, address);
 
     cpu_tick(cpu, CYCLES_PER_MCYCLE);
 
@@ -119,6 +134,8 @@ uint16_t cpu_fetch16(CPU *cpu)
 
 void cpu_push16(CPU *cpu, uint16_t value)
 {
+    cpu_idle_increment(cpu, cpu->registers.sp);
+
     cpu->registers.sp--;
     cpu_write8(cpu, cpu->registers.sp, (uint8_t)(value >> 8));
 
@@ -128,7 +145,7 @@ void cpu_push16(CPU *cpu, uint16_t value)
 
 uint16_t cpu_pop16(CPU *cpu)
 {
-    uint8_t low = cpu_read8(cpu, cpu->registers.sp);
+    uint8_t low = cpu_read8_increment(cpu, cpu->registers.sp);
     cpu->registers.sp++;
 
     uint8_t high = cpu_read8(cpu, cpu->registers.sp);
@@ -277,7 +294,7 @@ static void cpu_service_interrupt(CPU *cpu)
     cpu->halted = false;
 
     cpu_idle(cpu);
-    cpu_idle(cpu);
+    cpu_idle_increment(cpu, cpu->registers.sp);
 
     cpu->registers.sp--;
     cpu_write8(cpu, cpu->registers.sp, (uint8_t)(cpu->registers.pc >> 8));

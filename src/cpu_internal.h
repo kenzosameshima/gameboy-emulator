@@ -14,11 +14,26 @@
  */
 void cpu_tick(CPU *cpu, CpuCycles cycles);
 void cpu_idle(CPU *cpu);
+
+/*
+ * M-cycles in which the 16-bit incrementer drives `address` onto the bus:
+ * an internal one (INC rr, DEC rr) and a read whose address register is
+ * incremented or decremented in the same M-cycle. These can cause the OAM
+ * bug.
+ */
+void cpu_idle_increment(CPU *cpu, uint16_t address);
+uint8_t cpu_read8_increment(CPU *cpu, uint16_t address);
+
 uint8_t cpu_read8(CPU *cpu, uint16_t address);
 void cpu_write8(CPU *cpu, uint16_t address, uint8_t value);
 uint8_t cpu_fetch8(CPU *cpu);
 uint16_t cpu_fetch16(CPU *cpu);
+
+/* 3 M-cycles: SP is decremented with its old value on the bus, then the
+ * high and the low byte are written. */
 void cpu_push16(CPU *cpu, uint16_t value);
+
+/* 2 M-cycles: the low byte is read as SP is incremented, then the high. */
 uint16_t cpu_pop16(CPU *cpu);
 
 /* Registers and flags (cpu.c). */
