@@ -19,6 +19,7 @@ enum {
     CARTRIDGE_ROM_BANK_SIZE = 0x4000,
     CARTRIDGE_RAM_BANK_SIZE = 0x2000,
 
+    CARTRIDGE_HEADER_CGB_FLAG = 0x0143,
     CARTRIDGE_HEADER_TYPE = 0x0147,
     CARTRIDGE_HEADER_RAM_SIZE = 0x0149
 };
@@ -85,6 +86,7 @@ typedef struct Cartridge {
     uint8_t *ram;
     size_t ram_size;
     bool has_battery;    /* the RAM (and clock) survive power off */
+    bool requires_cgb;   /* the header says it does not run on a DMG */
 
     union {
         Mbc1State mbc1;

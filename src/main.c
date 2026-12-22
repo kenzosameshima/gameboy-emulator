@@ -79,6 +79,11 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    if (emulator_requires_cgb(emulator)) {
+        fprintf(stderr, "Warning: %s needs a Game Boy Color and may not work\n",
+                argv[1]);
+    }
+
     status = emulator_run_cycles(emulator, max_cycles);
 
     int exit_code = 0;

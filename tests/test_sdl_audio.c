@@ -195,7 +195,14 @@ static void test_pause_marks_the_title(void)
     SDL_Window *window = SDL_CreateWindow("", 0, 0, 160, 144, 0);
     assert(window != NULL);
 
-    set_title(window, "roms/tetris.gb");
+    /* The Game Boy Color note stays through a pause. */
+    set_title(window, "roms/color.gbc", true);
+    show_paused(window, 0, true);
+    assert(strcmp(SDL_GetWindowTitle(window),
+                  "Game Boy - color.gbc (needs Game Boy Color) (paused)") == 0);
+    show_paused(window, 0, false);
+
+    set_title(window, "roms/tetris.gb", false);
     show_paused(window, 0, true);
     assert(strcmp(SDL_GetWindowTitle(window),
                   "Game Boy - tetris.gb (paused)") == 0);

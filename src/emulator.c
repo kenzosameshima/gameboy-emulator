@@ -392,6 +392,12 @@ static EmulatorStatus emulator_save_status(CartridgeSaveStatus status)
 }
 
 
+bool emulator_requires_cgb(const Emulator *emulator)
+{
+    return emulator != NULL && emulator->cartridge.rom != NULL &&
+           emulator->cartridge.requires_cgb;
+}
+
 bool emulator_has_battery(const Emulator *emulator)
 {
     return emulator != NULL && emulator->cartridge.rom != NULL &&

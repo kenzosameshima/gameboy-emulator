@@ -28,6 +28,9 @@ enum {
     CARTRIDGE_TYPE_MBC5_RUMBLE_RAM = 0x1D,
     CARTRIDGE_TYPE_MBC5_RUMBLE_RAM_BATTERY = 0x1E,
 
+    /* The CGB flag of a game that only runs on a Game Boy Color. */
+    CGB_FLAG_CGB_ONLY = 0xC0,
+
     /* MBC2 has 512 half-bytes of RAM inside the chip, whatever the header says. */
     MBC2_RAM_SIZE = 0x200
 };
@@ -208,6 +211,7 @@ void cartridge_init(Cartridge *cartridge)
     cartridge->ram = NULL;
     cartridge->ram_size = 0;
     cartridge->has_battery = false;
+    cartridge->requires_cgb = false;
     memset(&cartridge->state, 0, sizeof(cartridge->state));
 }
 
@@ -302,6 +306,8 @@ CartridgeLoadStatus cartridge_load(
     cartridge->ram = ram;
     cartridge->ram_size = ram_size;
     cartridge->has_battery = has_battery;
+    cartridge->requires_cgb = rom_size > CARTRIDGE_HEADER_CGB_FLAG &&
+                              rom[CARTRIDGE_HEADER_CGB_FLAG] == CGB_FLAG_CGB_ONLY;
     cartridge_mapper_ops(mapper)->reset(cartridge);
 
     return CARTRIDGE_LOAD_OK;
@@ -322,6 +328,7 @@ void cartridge_destroy(Cartridge *cartridge)
     cartridge->ram = NULL;
     cartridge->ram_size = 0;
     cartridge->has_battery = false;
+    cartridge->requires_cgb = false;
 }
 
 uint8_t cartridge_read(

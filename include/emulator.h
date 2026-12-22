@@ -251,6 +251,15 @@ void emulator_set_buttons(Emulator *emulator, uint8_t pressed);
 bool emulator_has_battery(const Emulator *emulator);
 
 
+/*
+ * Whether the loaded ROM's header says it runs only on a Game Boy Color
+ * (byte 0x143 is 0xC0). It still loads and runs as on a DMG, where it may
+ * not work, so a front end should say so. False for a ROM that also
+ * supports the DMG and for one too short to have the byte.
+ */
+bool emulator_requires_cgb(const Emulator *emulator);
+
+
 /**
  * Saves the cartridge RAM (and the MBC3 clock) to `path`: a raw dump of the
  * RAM, which other emulators read too, with the 48-byte clock footer BGB and

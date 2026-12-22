@@ -66,7 +66,8 @@ A bus access therefore sees the machine as it is after all the earlier M-cycles 
 ### Cartridge
 
 - ROM file loading with transactional replacement.
-- Header parsing for the cartridge type and RAM size.
+- Header parsing for the cartridge type, RAM size and CGB flag.
+- A ROM marked as Game Boy Color only (`0x143` = `0xC0`) still loads and runs as on a DMG. `emulator_requires_cgb()` reports it, and both programs warn on stderr that it may not work; the SDL front end also says so in the window title. A colour-enhanced ROM that supports the DMG (`0x80`) gets no warning.
 - A mapper seam (`MapperOps` in `src/mapper.h`): `Cartridge` keeps loading, header parsing and the ROM and RAM buffers, and each mapper (ROM-only, MBC1, MBC2, MBC3, MBC5) is an adapter in its own file that decides how addresses map into them and holds its own registers. A new mapper is one new file plus a header-type entry.
 - ROM-only and MBC1 (`0x00`-`0x03`): ROM bank switching (5 + 2 bits, bank 0 remapped to 1), banking mode, RAM enable, and RAM banking. Bank numbers wrap to the ROM size. A 1 MiB ROM with the Nintendo logo at the start of at least two of its 256 KiB sections is treated as a multicart: 4 bank bits inside a game and the game picker shifted by 4.
 - MBC3 (`0x0F`-`0x13`): 7-bit ROM banking (bank 0 remapped to 1), RAM banking, and the real-time clock on the timer variants (`0x0F`, `0x10`). The clock registers (seconds, minutes, hours, 9-bit day, halt, day carry) are read through the latch (write 0 then 1 to `6000-7FFF`), writing the seconds restarts the current second, and the clock runs off the CPU clock (4194304 T-cycles per second), so it is deterministic. Pokémon Red/Blue (`0x13`) loads and runs. The clock is part of the battery save.
@@ -337,6 +338,8 @@ The test suite includes:
 - `test_cartridge_mbc2`: the ROM bank and RAM enable registers selected by address bit 8, and the 4-bit built-in RAM with its echo.
 - `test_cartridge_mbc5`: 9-bit ROM banking up to 512 banks including bank 0, wrapping to the ROM size, and RAM banking up to 128 KiB.
 - `test_cartridge_save`: which cartridges have a battery, the RAM dump and the clock footer byte for byte, failed loads that change nothing, a save that waits out a brief lock on the old file (Windows), and the clock catching up for the time the console was off (including the day counter wrapping and a halted clock).
+- `test_cartridge_types`: the mapper, RAM size, battery flag or rejection for each of the 256 header type bytes.
+- `test_emulator_cgb`: which ROMs `emulator_requires_cgb()` reports, including one too short to have the flag, and that a failed load keeps the previous answer.
 - `test_emulator_battery`: a program writes cartridge RAM, the emulator saves it, and a fresh emulator loads it and a second program reads it back.
 - `test_utf8_paths`: a ROM and a battery save named with characters outside the Windows ANSI code pages load and save through UTF-8 paths. The files are made and checked by their real names, through the UTF-16 API on Windows.
 - `test_cartridge_mbc3`: MBC3 ROM and RAM banking up to 2 MiB, and the clock latch, halt, rollover, day carry and seconds-write behaviour.
