@@ -91,10 +91,11 @@ SDL_FRONTEND = $(BUILD)/gameboy-sdl$(EXE)
 SDL_CFLAGS := $(shell pkg-config --cflags sdl2 2>/dev/null | sed "s/-I/-isystem /g")
 SDL_LIBS := $(shell pkg-config --libs sdl2 2>/dev/null)
 
-# The deterministic front-end audio test requires SDL headers and linking.
-TEST_SRC = $(filter-out tests/test_sdl_audio.c,$(wildcard tests/test_*.c))
+# The front-end tests require SDL headers and linking.
+SDL_TEST_SRC = tests/test_sdl_audio.c tests/test_sdl_input.c
+TEST_SRC = $(filter-out $(SDL_TEST_SRC),$(wildcard tests/test_*.c))
 ifneq ($(SDL_LIBS),)
-TEST_SRC += tests/test_sdl_audio.c
+TEST_SRC += $(SDL_TEST_SRC)
 endif
 TEST_BIN = $(TEST_SRC:tests/%.c=$(BUILD)/tests/%$(EXE))
 
@@ -138,8 +139,8 @@ $(SCREEN_TEST): $(BUILD)/tools/screen_test.o $(BUILD)/tools/png_read.o $(CORE_LI
 	$(CC) $(LDFLAGS) $^ -o $@
 
 
-$(BUILD)/tests/test_sdl_audio.o: CPPFLAGS += $(SDL_CFLAGS)
-$(BUILD)/tests/test_sdl_audio$(EXE): $(BUILD)/tests/test_sdl_audio.o $(CORE_LIB) $(WIN_RES)
+$(SDL_TEST_SRC:%.c=$(BUILD)/%.o): CPPFLAGS += $(SDL_CFLAGS)
+$(SDL_TEST_SRC:%.c=$(BUILD)/%$(EXE)): $(BUILD)/%$(EXE): $(BUILD)/%.o $(CORE_LIB) $(WIN_RES)
 	$(CC) $(LDFLAGS) $^ $(SDL_LIBS) -o $@
 
 # SDL include flags apply to the front end only.

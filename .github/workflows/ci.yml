@@ -53,6 +53,9 @@ jobs:
       - name: Front-end audio pacing test
         run: make -j"$(nproc)" build/tests/test_sdl_audio && build/tests/test_sdl_audio
 
+      - name: Front-end input test
+        run: make -j"$(nproc)" build/tests/test_sdl_input && build/tests/test_sdl_input
+
   # The Mooneye acceptance ROMs for the DMG. Known failures are listed in
   # tools/mooneye-expected-failures.txt; a new failure fails the job.
   mooneye:
