@@ -25,13 +25,13 @@ enum {
 
     /* The registers of every component but the cartridge come first, then the
      * PPU's memories; see "Save states" in README.md. */
-    REGISTERS_SIZE = 342,
+    REGISTERS_SIZE = 345,
 
     /* SVBK and FF72-FF75, ahead of the work RAM. */
-    MEMORY_AT = 62966,
+    MEMORY_AT = 63097,
     MEMORY_REGISTERS_SIZE = 5,
 
-    CARTRIDGE_OFFSET = 95866,
+    CARTRIDGE_OFFSET = 95997,
     CARTRIDGE_REGISTERS_SIZE = 22,      /* the most: the MBC3 and its clock */
 
     ROM_SIZE = 0x200,
@@ -276,8 +276,11 @@ enum {
     CHANNEL_SIZE = 19,
     PPU_AT = 171,
     VBK_AT = 205,
-    LOG_AT = 213,
-    FRAMEBUFFER_AT = 16886,
+    BCPS_AT = 206,
+    OCPS_AT = 207,
+    OPRI_AT = 208,
+    LOG_AT = 216,
+    FRAMEBUFFER_AT = 17017,
     PIXELS = EMULATOR_SCREEN_WIDTH * EMULATOR_SCREEN_HEIGHT,
     LAST_PIXEL_AT = FRAMEBUFFER_AT + 2 * (PIXELS - 1)
 };
@@ -373,6 +376,9 @@ static void test_every_limit(void)
         { "ly153_stage", PPU_AT + 25, 3, 0, 0 },
         /* A DMG has one bank of each, and none of the CGB's registers. */
         { "vbk on a DMG", VBK_AT, 1, 0, 0 },
+        { "bcps on a DMG", BCPS_AT, 1, 0, 0 },
+        { "ocps on a DMG", OCPS_AT, 1, 0, 0 },
+        { "opri on a DMG", OPRI_AT, 1, 0, 0 },
         { "svbk on a DMG", MEMORY_AT, 1, 0, 0 },
         { "ff75", MEMORY_AT + 4, 0x01, 0, 0 },
         { "write_count", LOG_AT, 33, 0, 0 },
@@ -491,18 +497,20 @@ static void test_pixel_limits(void)
 }
 
 /* A bank number is loaded only up to the banks the machine can select, and
- * FF75 holds only the bits that can be written. */
-static void test_bank_limits(void)
+ * the other registers hold only the bits that can be written. */
+static void test_register_limits(void)
 {
     static const struct {
         EmulatorModel model;
         uint8_t cgb_flag;
         uint8_t vbk;                /* the highest that each may hold */
         uint8_t svbk;
+        uint8_t palette_index;
+        uint8_t opri;
     } consoles[] = {
-        { EMULATOR_MODEL_DMG, 0x80, 0, 0 },
-        { EMULATOR_MODEL_CGB, 0x00, 0, 0 },
-        { EMULATOR_MODEL_CGB, 0x80, 1, 7 }
+        { EMULATOR_MODEL_DMG, 0x80, 0, 0, 0x00, 0 },
+        { EMULATOR_MODEL_CGB, 0x00, 0, 0, 0xBF, 0 },
+        { EMULATOR_MODEL_CGB, 0x80, 1, 7, 0xBF, 1 }
     };
 
     for (size_t i = 0; i < sizeof(consoles) / sizeof(consoles[0]); i++) {
@@ -512,6 +520,9 @@ static void test_bank_limits(void)
             uint8_t highest;
         } fields[] = {
             { VBK_AT, consoles[i].vbk },
+            { BCPS_AT, consoles[i].palette_index },
+            { OCPS_AT, consoles[i].palette_index },
+            { OPRI_AT, consoles[i].opri },
             { MEMORY_AT, consoles[i].svbk },
             { MEMORY_AT + 4, 0x70 }
         };
@@ -535,6 +546,13 @@ static void test_bank_limits(void)
             assert(load_bad(emulator) == EMULATOR_ERROR_STATE_INVALID);
             bad[HEADER_SIZE + fields[f].at] = fields[f].highest;
             assert(load_bad(emulator) == EMULATOR_OK);
+        }
+
+        /* Bit 6 of an index is not one: it always reads 1. */
+        for (size_t at = BCPS_AT; at <= OCPS_AT; at++) {
+            memcpy(bad, good, state_size);
+            bad[HEADER_SIZE + at] = 0x40;
+            assert(load_bad(emulator) == EMULATOR_ERROR_STATE_INVALID);
         }
 
         emulator_destroy(emulator);
@@ -586,7 +604,7 @@ int main(void)
     test_every_model();
     test_every_limit();
     test_pixel_limits();
-    test_bank_limits();
+    test_register_limits();
     test_extreme_registers();
     test_random_damage(0x00);
     test_random_damage(0x03);

@@ -3,6 +3,9 @@
  * ROM gets, and what a program finds at its entry point after the CGB boot
  * ROM, in CGB mode and in DMG compatibility mode. src/emulator_boot_cgb.c says
  * where each expected value comes from.
+ *
+ * emulator_internal.h is used only for palette memory, which a program cannot
+ * read in compatibility mode.
  */
 
 #include <assert.h>
@@ -12,6 +15,7 @@
 
 #include <emulator.h>
 
+#include "../src/emulator_internal.h"
 #include "test_util.h"
 
 enum {
@@ -375,6 +379,9 @@ static void test_io_registers(void)
         { 0x00, 0xFF, 0xCF },                           /* P1 */
         { 0x46, 0x00, 0x00 },                           /* DMA */
         { 0x4F, 0xFE, 0xFE },                           /* VBK */
+        { 0x68, 0xC8, 0xC0 }, { 0x69, 0xFF, 0xFF },     /* BCPS, BCPD */
+        { 0x6A, 0xD0, 0xC1 }, { 0x6B, 0xFF, 0x00 },     /* OCPS, OCPD */
+        { 0x6C, 0xFF, 0xFE },                           /* OPRI */
         { 0x70, 0xFF, 0xF8 },                           /* SVBK */
         { 0x72, 0x00, 0x00 }, { 0x73, 0x00, 0x00 },     /* undocumented */
         { 0x74, 0xFF, 0x00 }, { 0x75, 0x8F, 0x8F },
@@ -406,6 +413,51 @@ static void test_io_registers(void)
     }
 }
 
+/* The colours of `count` palettes from `first` on are these four. */
+static void assert_palettes(const uint8_t *memory, size_t first, size_t count,
+                            const uint16_t colors[4])
+{
+    for (size_t i = first * 4; i < (first + count) * 4; i++) {
+        unsigned got = memory[2 * i] | (unsigned)memory[2 * i + 1] << 8;
+
+        if (got != colors[i % 4]) {
+            fprintf(stderr, "palette %zu, color %zu: got %04X, want %04X\n",
+                    i / 4, i % 4, got, colors[i % 4]);
+        }
+
+        assert(got == colors[i % 4]);
+    }
+}
+
+/* CGB mode starts with a white background. In compatibility mode the first
+ * palettes have the colours of a game the boot ROM does not know. */
+static void test_palette_memory(void)
+{
+    static const uint16_t white[4] = { 0x7FFF, 0x7FFF, 0x7FFF, 0x7FFF };
+    static const uint16_t unset[4] = { 0, 0, 0, 0 };
+
+    /* FFFFFF, 7BFF31, 0063C6 and 000000, then FFFFFF, FF8484, 943939 and
+     * 000000, in 5 bits a channel with red lowest. */
+    static const uint16_t background[4] = { 0x7FFF, 0x1BEF, 0x6180, 0x0000 };
+    static const uint16_t sprites[4] = { 0x7FFF, 0x421F, 0x1CF2, 0x0000 };
+    Emulator *emulator = emulator_create();
+
+    assert(emulator != NULL);
+    emulator_set_model(emulator, EMULATOR_MODEL_CGB);
+
+    load(emulator, CGB_FLAG_ONLY);
+    assert_palettes(emulator->ppu.bg_palettes, 0, 8, white);
+    assert_palettes(emulator->ppu.obj_palettes, 0, 8, unset);
+
+    load(emulator, CGB_FLAG_NONE);
+    assert_palettes(emulator->ppu.bg_palettes, 0, 1, background);
+    assert_palettes(emulator->ppu.bg_palettes, 1, 7, white);
+    assert_palettes(emulator->ppu.obj_palettes, 0, 2, sprites);
+    assert_palettes(emulator->ppu.obj_palettes, 2, 6, unset);
+
+    emulator_destroy(emulator);
+}
+
 /* Mooneye's boot_div-cgbABCDE: DIV turns 27 right before a read that comes 27
  * NOPs after the jump, and a read one M-cycle earlier still gives 26. */
 static void test_div(void)
@@ -425,6 +477,7 @@ int main(void)
     test_cpu_registers_in_compatibility_mode();
     test_logo_is_seldom_on_the_map();
     test_io_registers();
+    test_palette_memory();
     test_div();
 
     assert(remove(rom_path) == 0);

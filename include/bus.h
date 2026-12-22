@@ -46,6 +46,8 @@ typedef struct Bus {
  * FF46      OAM DMA
  * FF47-FF4B LCD registers
  * FF4F      VBK, the video RAM bank (CGB)
+ * FF68-FF6B palette memory (CGB)
+ * FF6C      OPRI, the sprite priority mode (CGB)
  * FF70      SVBK, the work RAM bank (CGB)
  * FF72-FF75 undocumented registers (CGB)
  * FF80-FFFE high RAM

@@ -100,7 +100,7 @@ Emulator *emulator_create(void);
  * runs now does not change. The choice stays for every later load.
  *
  * The default is EMULATOR_MODEL_DMG, because CGB support is incomplete: a CGB
- * starts as the real one does and has its extra memory, but no colours or
+ * starts as the real one does and has its extra memory and its colours, but no
  * double speed yet.
  */
 void emulator_set_model(Emulator *emulator, EmulatorModel model);
@@ -246,8 +246,8 @@ bool emulator_get_unsupported_cartridge_type(
  *   registers;
  * - on a CGB, in either mode, a colour as its palette memory has it, RGB555:
  *   red in bits 0-4, green in 5-9, blue in 10-14 and bit 15 zero.
- *   emulator_rgb555_channel() widens one channel to 8 bits. The CGB's colour
- *   palettes are not there yet, so the picture is in four greys.
+ *   emulator_rgb555_channel() widens one channel to 8 bits. A DMG game gets
+ *   the colours the boot ROM gives a game it does not know.
  *
  * It is drawn line by line as the machine runs, so a complete picture is
  * there once emulator_frame_count() has gone up. A new machine, or one with

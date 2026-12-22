@@ -634,10 +634,16 @@ static void expect_screen(uint16_t value)
     expect_blank(0, 0, PPU_SCREEN_WIDTH, PPU_SCREEN_HEIGHT, value);
 }
 
-/* Four background tiles and four sprites, one of each shade, side by side. */
+/* Four background tiles, one of each color, and two sprites, side by side. */
 static void draw_every_shade(void)
 {
     begin();
+
+    /* What a CGB shows: a colour that names its palette and its number. */
+    for (uint8_t i = 0; i < PPU_PALETTE_MEMORY_SIZE; i += 2) {
+        ppu.bg_palettes[i] = (uint8_t)(0x10 + i / 2);
+        ppu.obj_palettes[i] = (uint8_t)(0x40 + i / 2);
+    }
 
     for (uint8_t color = 0; color < 4; color++) {
         put_solid_tile(color + 1u, color);
@@ -653,33 +659,41 @@ static void draw_every_shade(void)
     draw(BG_ON | TILES_UNSIGNED | OBJ_ON);
 }
 
-static void expect_every_shade(const uint16_t values[4])
+static void expect_every_shade(const uint16_t values[4],
+                               const uint16_t sprites[2])
 {
     for (unsigned color = 0; color < 4; color++) {
         expect_blank(color * 8, 0, 8, 8, values[color]);
     }
 
-    expect_blank(0, 16, 8, 8, values[1]);       /* the sprites */
-    expect_blank(8, 16, 8, 8, values[2]);
+    expect_blank(0, 16, 8, 8, sprites[0]);
+    expect_blank(8, 16, 8, 8, sprites[1]);
     expect_blank(16, 16, 8, 8, values[0]);      /* the background */
 }
 
 static void test_pixels_on_each_console(void)
 {
     static const uint16_t shades[4] = { 0, 1, 2, 3 };
-    /* RGB555 greys: FF, AD, 52 and 00 a channel once widened to 8 bits. */
-    static const uint16_t greys[4] = { 0x7FFF, 0x56B5, 0x294A, 0x0000 };
+    static const uint16_t shades_of_sprites[2] = { 1, 2 };
+
+    /* Background palette 0. */
+    static const uint16_t colors[4] = { 0x10, 0x11, 0x12, 0x13 };
+
+    /* Color 1 of palette 0 and color 2 of palette 1, which OBP0 and OBP1 give
+     * for color 3; in CGB mode color 3 itself, of palette 0 for both. */
+    static const uint16_t compatibility_sprites[2] = { 0x41, 0x46 };
+    static const uint16_t cgb_sprites[2] = { 0x43, 0x43 };
 
     draw_every_shade();
-    expect_every_shade(shades);
+    expect_every_shade(shades, shades_of_sprites);
 
     hardware = HARDWARE_CGB;
     draw_every_shade();
-    expect_every_shade(greys);
+    expect_every_shade(colors, cgb_sprites);
 
     hardware = HARDWARE_CGB_COMPATIBILITY;
     draw_every_shade();
-    expect_every_shade(greys);
+    expect_every_shade(colors, compatibility_sprites);
 
     hardware = HARDWARE_DMG;
 }

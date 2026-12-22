@@ -121,7 +121,8 @@ ROM_TESTS = roms/[0-9]*.gb roms/cpu_instrs.gb roms/mem_timing.gb \
 	    roms/dmg_sound/*.gb
 
 
-.PHONY: all clean test rom-test check sdl mooneye mooneye-cgb microtest mealybug blargg
+.PHONY: all clean test rom-test check sdl mooneye mooneye-cgb microtest mealybug blargg \
+	cgb-acid2
 
 # Keep object files between runs so unchanged tests are not rebuilt.
 .SECONDARY:
@@ -239,6 +240,12 @@ mealybug: $(SCREEN_TEST)
 
 blargg: $(SCREEN_TEST)
 	tools/testroms.sh blargg $(SCREEN_TEST)
+
+
+# The acid2 ROMs on a Game Boy Color, in CGB mode and in compatibility mode,
+# compared with the collection's pictures, every colour exactly.
+cgb-acid2: $(SCREEN_TEST)
+	tools/testroms.sh cgb-acid2 $(SCREEN_TEST)
 
 
 -include $(ALL_OBJ:.o=.d)

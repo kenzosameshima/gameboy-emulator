@@ -5,14 +5,13 @@
 #
 # Baseline when the CGB model was added: 83 of 86 ROMs pass.
 
-# Reads registers only the CGB has. FF68, FF6A (palettes), FF76 and FF77 (PCM12,
-# PCM34) are not implemented and read FF. Every other register it checks is
-# right.
+# Reads registers only the CGB has. FF76 and FF77 (PCM12, PCM34) are not
+# implemented: they read FF and must read 00. Every other register it checks is
+# right, and with those two read as 00 the ROM passes.
 misc/boot_hwio-C.gb
 
-# Writes such registers and reads them back. It stops at FF76: FF76 and FF77
-# read FF here and must read 00. FF68 and FF6A pass, as only their bit 6, which
-# reads 1, is checked.
+# Writes such registers and reads them back. It stops at FF76, for the same
+# reason, and passes with those two read as 00.
 misc/bits/unused_hwio-C.gb
 
 # On a CGB the mode 2 STAT interrupt of line 144 comes one M-cycle before the

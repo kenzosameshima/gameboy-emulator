@@ -33,10 +33,12 @@ enum {
 
     HEADER_SIZE = 29,
     MODEL_OFFSET = 24,
-    ROM_ONLY_PAYLOAD_SIZE = 95866,
+    ROM_ONLY_PAYLOAD_SIZE = 95997,
     VBK_AT = 205,               /* all of these are in the payload */
-    FRAMEBUFFER_AT = 16886,     /* two bytes a pixel */
-    MEMORY_AT = 62966,
+    BCPS_AT = 206,              /* then ocps and opri */
+    PALETTES_AT = 16889,        /* the background's, then the sprites' */
+    FRAMEBUFFER_AT = 17017,     /* two bytes a pixel */
+    MEMORY_AT = 63097,
     MAX_STATE_SIZE = 0x40000,
 
     ROM_SIZE = 0x10000,
@@ -672,6 +674,69 @@ static void test_selected_banks_are_saved(void)
     rom_cgb_flag = 0x00;
 }
 
+/*
+ * Sets palette memory, its index registers and OPRI, each byte of the palettes
+ * to another value, then draws with them for ever.
+ */
+static const uint8_t palette_program[] = {
+    0xAF, 0xE0, 0x40,                       /* LCD off */
+    0x3E, 0x80, 0xE0, 0x68, 0xE0, 0x6A,     /* both from 0, moving on */
+    0x06, 0x40,                             /* B = 64 */
+    0x78, 0xE0, 0x69,                       /* BCPD = B */
+    0xC6, 0x50, 0xE0, 0x6B,                 /* OCPD = B + 50 */
+    0x05, 0x20, 0xF6,                       /* down to 1 */
+    0x3E, 0x93, 0xE0, 0x68,
+    0x3E, 0x2A, 0xE0, 0x6A,
+    0x3E, 0x01, 0xE0, 0x6C,
+    0x3E, 0x91, 0xE0, 0x40,                 /* LCD on */
+    0x18, 0xFE
+};
+
+/* A state brings back palette memory, its registers and the colours drawn. */
+static void test_palettes_are_saved(void)
+{
+    static const struct {
+        uint8_t cgb_flag;
+        uint8_t registers[3];       /* bcps, ocps and opri */
+        uint8_t palettes[4];        /* the first and last of each memory */
+        uint16_t pixel;             /* the background's color 0 */
+    } machines[] = {
+        /* Compatibility mode keeps the boot ROM's palettes. */
+        { 0x00, { 0x93, 0x2A, 0x00 }, { 0xFF, 0x7F, 0xFF, 0x00 }, 0x7FFF },
+        { 0x80, { 0x93, 0x2A, 0x01 }, { 0x40, 0x01, 0x90, 0x51 }, 0x3F40 }
+    };
+
+    model = EMULATOR_MODEL_CGB;
+
+    for (size_t i = 0; i < sizeof(machines) / sizeof(machines[0]); i++) {
+        static File state;
+
+        rom_cgb_flag = machines[i].cgb_flag;
+        write_rom(TYPE_ROM_ONLY, palette_program, sizeof(palette_program));
+
+        Emulator *emulator = boot(rom_path);
+
+        /* Into the second picture, in the middle of a line. */
+        assert(emulator_run_cycles(emulator, 100001) == EMULATOR_OK);
+        capture(emulator, &state);
+
+        const uint8_t *payload = state.data + HEADER_SIZE;
+        const uint8_t *palettes = payload + PALETTES_AT;
+
+        assert(memcmp(payload + BCPS_AT, machines[i].registers, 3) == 0);
+        assert(palettes[0] == machines[i].palettes[0]);
+        assert(palettes[63] == machines[i].palettes[1]);
+        assert(palettes[64] == machines[i].palettes[2]);
+        assert(palettes[127] == machines[i].palettes[3]);
+        assert(emulator_framebuffer(emulator)[0] == machines[i].pixel);
+        assert_round_trip(emulator, rom_path, 3);
+        emulator_destroy(emulator);
+    }
+
+    model = EMULATOR_MODEL_DMG;
+    rom_cgb_flag = 0x00;
+}
+
 /* The MBC3 clock goes on from the saved second and part of a second. */
 static void test_clock(void)
 {
@@ -851,8 +916,8 @@ static void test_format(void)
     assert(state.size == HEADER_SIZE + ROM_ONLY_PAYLOAD_SIZE);
     assert(memcmp(state.data, "GBSTATE\x1A", 8) == 0);
 
-    /* Version 4, then the ROM's size, 0x200. */
-    static const uint8_t numbers[12] = { 4, 0, 0, 0, 0, 2 };
+    /* Version 5, then the ROM's size, 0x200. */
+    static const uint8_t numbers[12] = { 5, 0, 0, 0, 0, 2 };
 
     assert(memcmp(state.data + 8, numbers, sizeof(numbers)) == 0);
     assert(state.data[MODEL_OFFSET] == 0);
@@ -947,7 +1012,9 @@ static void test_refusals(void)
     assert_refused(emulator, &bad, EMULATOR_ERROR_STATE_INVALID);
     bad.data[8] = 3;
     assert_refused(emulator, &bad, EMULATOR_ERROR_STATE_INVALID);
-    bad.data[8] = 5;
+    bad.data[8] = 4;
+    assert_refused(emulator, &bad, EMULATOR_ERROR_STATE_INVALID);
+    bad.data[8] = 6;
     assert_refused(emulator, &bad, EMULATOR_ERROR_STATE_INVALID);
     bad = good;
     bad.data[good.size / 2] ^= 1;
@@ -1143,6 +1210,7 @@ int main(void)
     test_fault();
     test_mappers();
     test_selected_banks_are_saved();
+    test_palettes_are_saved();
     test_clock();
     test_held_buttons_belong_to_the_host();
     test_queued_sound_is_dropped();
