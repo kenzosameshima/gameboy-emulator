@@ -33,12 +33,14 @@ enum {
 
     HEADER_SIZE = 29,
     MODEL_OFFSET = 24,
-    ROM_ONLY_PAYLOAD_SIZE = 95997,
-    VBK_AT = 205,               /* all of these are in the payload */
-    BCPS_AT = 206,              /* then ocps and opri */
-    PALETTES_AT = 16889,        /* the background's, then the sprites' */
-    FRAMEBUFFER_AT = 17017,     /* two bytes a pixel */
-    MEMORY_AT = 63097,
+    ROM_ONLY_PAYLOAD_SIZE = 96793,
+    SPEED_WAIT_AT = 29,         /* the last of the CPU, two bytes */
+    VBK_AT = 207,               /* all of these are in the payload */
+    BCPS_AT = 208,              /* then ocps and opri */
+    PALETTES_AT = 17683,        /* the background's, then the sprites' */
+    FRAMEBUFFER_AT = 17811,     /* two bytes a pixel */
+    MEMORY_AT = 63891,
+    SPEED_AT = 96791,           /* doubled, then armed */
     MAX_STATE_SIZE = 0x40000,
 
     ROM_SIZE = 0x10000,
@@ -916,8 +918,8 @@ static void test_format(void)
     assert(state.size == HEADER_SIZE + ROM_ONLY_PAYLOAD_SIZE);
     assert(memcmp(state.data, "GBSTATE\x1A", 8) == 0);
 
-    /* Version 5, then the ROM's size, 0x200. */
-    static const uint8_t numbers[12] = { 5, 0, 0, 0, 0, 2 };
+    /* Version 6, then the ROM's size, 0x200. */
+    static const uint8_t numbers[12] = { 6, 0, 0, 0, 0, 2 };
 
     assert(memcmp(state.data + 8, numbers, sizeof(numbers)) == 0);
     assert(state.data[MODEL_OFFSET] == 0);
@@ -1014,7 +1016,9 @@ static void test_refusals(void)
     assert_refused(emulator, &bad, EMULATOR_ERROR_STATE_INVALID);
     bad.data[8] = 4;
     assert_refused(emulator, &bad, EMULATOR_ERROR_STATE_INVALID);
-    bad.data[8] = 6;
+    bad.data[8] = 5;
+    assert_refused(emulator, &bad, EMULATOR_ERROR_STATE_INVALID);
+    bad.data[8] = 7;
     assert_refused(emulator, &bad, EMULATOR_ERROR_STATE_INVALID);
     bad = good;
     bad.data[good.size / 2] ^= 1;
@@ -1107,6 +1111,66 @@ static void test_other_model_is_refused(void)
 
     emulator_destroy(on_dmg);
     emulator_destroy(on_cgb);
+}
+
+/* A speed switch is saved with the switch armed, in the middle of its pause
+ * and in double speed. */
+static void test_speed_switch_is_saved(void)
+{
+    static const uint8_t code[] = {
+        0x3E, 0x30, 0xE0, 0x00,
+        /* loop: */
+        0x3E, 0x01, 0xE0, 0x4D,     /* arm */
+        0x00,
+        0x10, 0x00,                 /* STOP */
+        0x04, 0x78, 0xE0, 0x43,     /* SCX = INC B */
+        0x3E, 0x81, 0xE0, 0x02,     /* a transfer */
+        0x0E, 0x00,
+        0x0D, 0x20, 0xFD,           /* 256 times DEC C */
+        0x18, 0xEA
+    };
+    static File state;
+
+    model = EMULATOR_MODEL_CGB;
+    rom_cgb_flag = 0x80;
+    write_rom(TYPE_ROM_ONLY, code, sizeof(code));
+
+    Emulator *emulator = boot(rom_path);
+    const uint8_t *payload = state.data + HEADER_SIZE;
+
+    emulator->interrupts.interrupt_enable = 0;
+
+    /* Armed at normal speed: the two loads, then the write. */
+    while (emulator->cpu.registers.pc != 0x0158) {
+        assert(emulator_step(emulator) == EMULATOR_OK);
+    }
+
+    capture(emulator, &state);
+    assert(payload[SPEED_AT] == 0 && payload[SPEED_AT + 1] == 1);
+    assert_round_trip(emulator, rom_path, 1);
+
+    /* 1000 M-cycles into a pause that leads to double speed. */
+    while (!emulator->speed.doubled ||
+           emulator->cpu.speed_switch_wait != 31769) {
+        assert(emulator_step(emulator) == EMULATOR_OK);
+    }
+
+    capture(emulator, &state);
+    assert(payload[SPEED_AT] == 1 && payload[SPEED_AT + 1] == 0);
+    assert(payload[SPEED_WAIT_AT] == (31769 & 0xFF));
+    assert(payload[SPEED_WAIT_AT + 1] == 31769 >> 8);
+    assert_round_trip(emulator, rom_path, 5);
+
+    /* In double speed, in the loop. */
+    while (emulator->cpu.halted || !emulator->speed.doubled ||
+           emulator->cpu.registers.c != 0x80) {
+        assert(emulator_step(emulator) == EMULATOR_OK);
+    }
+
+    assert_round_trip(emulator, rom_path, 5);
+    emulator_destroy(emulator);
+    rom_cgb_flag = 0x00;
+    model = EMULATOR_MODEL_DMG;
 }
 
 /* A CGB goes on as exactly as a DMG, in both modes. */
@@ -1219,6 +1283,7 @@ int main(void)
     test_refusals();
     test_other_model_is_refused();
     test_cgb_goes_on_alike();
+    test_speed_switch_is_saved();
     test_truncation_at_every_length();
     test_failed_save_keeps_the_old_file();
     test_status_strings();

@@ -5,15 +5,37 @@
 
 
 /*
- * Advances every machine component that runs off the CPU clock. Called by
- * the CPU after each M-cycle it consumes, so new components (PPU, DMA,
- * APU) only need to be added here.
+ * Going back to normal speed costs the PPU a dot: from then on it is one dot
+ * later against the CPU than the time that has passed gives. AGE's spsw-mode0,
+ * verified on CGB B, C and E, needs it, and so do 14 of gambatte's speedchange
+ * ROMs; gambatte moves its PPU by a cycle in the same place. That happens in
+ * the first M-cycle of the pause. A switch without a pause does not lose it,
+ * which is assumed.
  */
-static void emulator_tick(void *context, CpuCycles cycles)
+static CpuCycles emulator_dots_lost(const Emulator *emulator)
 {
-    Emulator *emulator = context;
+    return !emulator->speed.doubled &&
+           emulator->cpu.speed_switch_wait == CPU_SPEED_SWITCH_MCYCLES;
+}
 
-    emulator->cycles += cycles;
+/*
+ * Advances every machine component that runs off the CPU clock, so new
+ * components only need to be added here.
+ *
+ * `cycles` are of the CPU's clock. The timer, serial and the DMA count those;
+ * the others, and emulator_cycles(), go by real time, which is half as much in
+ * double speed. `switching` is true in the pause a speed switch makes.
+ */
+static inline void emulator_advance(
+    Emulator *emulator,
+    CpuCycles cycles,
+    bool doubled,
+    bool switching
+)
+{
+    CpuCycles real = speed_real_cycles(doubled, cycles);
+
+    emulator->cycles += real;
 
     /* The counter bits that fell this M-cycle, by counting or by a DIV write
      * the CPU made just before the tick, clock serial and the APU. */
@@ -23,11 +45,36 @@ static void emulator_tick(void *context, CpuCycles cycles)
 
     /* A channel that moves on at the end of the M-cycle is heard from the
      * next one, so the output takes the mix before the APU steps. */
-    audio_output_step(&emulator->audio_output, cycles);
-    apu_step(&emulator->apu, cycles, fell);
-    dma_step(&emulator->dma, cycles);
-    ppu_step(&emulator->ppu, cycles);
-    cartridge_step(&emulator->cartridge, cycles);
+    audio_output_step(&emulator->audio_output, real);
+    apu_step(&emulator->apu, real, speed_apu_edges(doubled, fell));
+
+    /* OAM DMA stands still while the speed changes (TCAGBD 3.8; SameBoy). They
+     * say the same of HALT, which this does not model. */
+    if (!switching) {
+        dma_step(&emulator->dma, cycles);
+    }
+
+    ppu_step(&emulator->ppu,
+             switching ? real - emulator_dots_lost(emulator) : real);
+    cartridge_step(&emulator->cartridge, real);
+}
+
+/*
+ * Called by the CPU after each M-cycle it consumes. Only CGB mode has a speed
+ * switch; the others have a handler of their own without it, since this runs a
+ * million times a second.
+ */
+static void emulator_tick(void *context, CpuCycles cycles)
+{
+    emulator_advance(context, cycles, false, false);
+}
+
+static void emulator_tick_cgb(void *context, CpuCycles cycles)
+{
+    Emulator *emulator = context;
+
+    emulator_advance(emulator, cycles, emulator->speed.doubled,
+                     emulator->cpu.speed_switch_wait != 0);
 }
 
 
@@ -72,7 +119,12 @@ static void emulator_reset(Emulator *emulator)
 
     timer_init(&emulator->timer, &emulator->interrupts);
     timer_power_on(&emulator->timer);
-    ppu_init(&emulator->ppu, &emulator->interrupts, &emulator->hardware);
+    ppu_init(
+        &emulator->ppu,
+        &emulator->interrupts,
+        &emulator->hardware,
+        &emulator->speed
+    );
     ppu_enter_boot_phase(&emulator->ppu);
     emulator_load_boot_tiles(emulator);
     dma_init(&emulator->dma, &emulator->bus, &emulator->ppu);
@@ -80,8 +132,14 @@ static void emulator_reset(Emulator *emulator)
     apu_init(&emulator->apu);
     audio_output_reset(&emulator->audio_output);
     serial_reset(&emulator->serial);
+    speed_init(&emulator->speed, &emulator->hardware);
     cpu_init(&emulator->cpu, &emulator->bus, &emulator->interrupts);
-    cpu_set_tick_handler(&emulator->cpu, emulator_tick, emulator);
+    cpu_set_tick_handler(
+        &emulator->cpu,
+        hardware_in_cgb_mode(emulator->hardware) ? emulator_tick_cgb
+                                                 : emulator_tick,
+        emulator
+    );
 
     /* The components start as the DMG's boot ROM leaves them. */
     if (hardware_is_cgb(emulator->hardware)) {
@@ -118,7 +176,8 @@ Emulator *emulator_create(void)
     emulator->hardware = HARDWARE_DMG;
     cartridge_init(&emulator->cartridge);
     interrupts_init(&emulator->interrupts);
-    serial_init(&emulator->serial, &emulator->interrupts);
+    serial_init(&emulator->serial, &emulator->interrupts,
+                &emulator->hardware);
     audio_output_init(&emulator->audio_output, &emulator->apu);
 
     bus_init(
@@ -132,6 +191,7 @@ Emulator *emulator_create(void)
         &emulator->dma,
         &emulator->joypad,
         &emulator->apu,
+        &emulator->speed,
         &emulator->hardware
     );
 

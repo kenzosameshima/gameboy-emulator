@@ -65,6 +65,7 @@ CORE_SRC = src/emulator.c \
 	       src/bus.c \
 	       src/interrupts.c \
 	       src/timer.c \
+	       src/speed.c \
 	       src/serial.c \
 	       src/ppu.c \
 	       src/ppu_render.c \
@@ -122,7 +123,7 @@ ROM_TESTS = roms/[0-9]*.gb roms/cpu_instrs.gb roms/mem_timing.gb \
 
 
 .PHONY: all clean test rom-test check sdl mooneye mooneye-cgb microtest mealybug blargg \
-	cgb-acid2
+	cgb-acid2 blargg-cgb
 
 # Keep object files between runs so unchanged tests are not rebuilt.
 .SECONDARY:
@@ -246,6 +247,10 @@ blargg: $(SCREEN_TEST)
 # compared with the collection's pictures, every colour exactly.
 cgb-acid2: $(SCREEN_TEST)
 	tools/testroms.sh cgb-acid2 $(SCREEN_TEST)
+
+# Blargg's interrupt_time on a Game Boy Color, at both CPU speeds.
+blargg-cgb: $(SCREEN_TEST)
+	tools/testroms.sh blargg-cgb $(SCREEN_TEST)
 
 
 -include $(ALL_OBJ:.o=.d)

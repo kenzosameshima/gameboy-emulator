@@ -85,9 +85,9 @@ jobs:
         run: make -j"$(nproc)" mooneye-cgb
 
   # Test ROMs checked on a real DMG: the gbmicrotest ROMs by verdict, the
-  # mealybug and Blargg ROMs against screenshots. Then the acid2 ROMs on a Game
-  # Boy Color. Known failures are listed in tools/*-expected-failures.txt; a new
-  # failure fails the job.
+  # mealybug and Blargg ROMs against screenshots. Then the acid2 ROMs and
+  # Blargg's interrupt_time on a Game Boy Color. Known failures are listed in
+  # tools/*-expected-failures.txt; a new failure fails the job.
   microtest:
     name: gbmicrotest, mealybug, Blargg and acid2 screens
     runs-on: ubuntu-latest
@@ -102,3 +102,6 @@ jobs:
 
       - name: Run the acid2 ROMs on a Game Boy Color
         run: make -j"$(nproc)" cgb-acid2
+
+      - name: Run Blargg's interrupt_time on a Game Boy Color
+        run: make -j"$(nproc)" blargg-cgb

@@ -174,9 +174,8 @@ static void cpu_execute_block0(CPU *cpu, uint8_t y, uint8_t z)
                     }
                     break;
 
-                case 2: /* STOP: the byte after the opcode is skipped. */
-                    cpu->registers.pc++;
-                    cpu->stopped = true;
+                case 2: /* STOP */
+                    cpu_stop(cpu);
                     break;
 
                 case 3: /* JR e8 */

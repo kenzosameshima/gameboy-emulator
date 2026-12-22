@@ -11,6 +11,7 @@
 #include <memory_map.h>
 #include <ppu.h>
 #include <serial.h>
+#include <speed.h>
 #include <timer.h>
 
 /* The regions of the address map; see the table in bus.h. */
@@ -28,6 +29,7 @@ typedef enum BusRegion {
     BUS_REGION_APU,
     BUS_REGION_LCD,
     BUS_REGION_DMA,
+    BUS_REGION_SPEED,
     BUS_REGION_CGB_MEMORY,
     BUS_REGION_HRAM,
     BUS_REGION_IE,
@@ -88,6 +90,9 @@ static BusRegion bus_decode(uint16_t address)
     if (address >= PPU_BGP_ADDRESS && address <= PPU_WX_ADDRESS) {
         return BUS_REGION_LCD;
     }
+    if (address == SPEED_KEY1_ADDRESS) {
+        return BUS_REGION_SPEED;
+    }
     if (address == PPU_VBK_ADDRESS) {
         return BUS_REGION_LCD;
     }
@@ -139,6 +144,7 @@ static bool bus_blocked_by_dma(const Bus *bus, BusRegion region)
         case BUS_REGION_APU:
         case BUS_REGION_LCD:
         case BUS_REGION_DMA:
+        case BUS_REGION_SPEED:
         case BUS_REGION_CGB_MEMORY:
         case BUS_REGION_HRAM:
         case BUS_REGION_IE:
@@ -161,6 +167,7 @@ void bus_init(
     Dma *dma,
     Joypad *joypad,
     Apu *apu,
+    SpeedSwitch *speed,
     const HardwareMode *hardware
 )
 {
@@ -173,6 +180,7 @@ void bus_init(
     bus->dma = dma;
     bus->joypad = joypad;
     bus->apu = apu;
+    bus->speed = speed;
     bus->hardware = hardware;
 }
 
@@ -209,6 +217,9 @@ static uint8_t bus_read_region(Bus *bus, BusRegion region, uint16_t address)
 
         case BUS_REGION_DMA:
             return dma_read(bus->dma);
+
+        case BUS_REGION_SPEED:
+            return speed_read(bus->speed);
 
         case BUS_REGION_SERIAL:
             return serial_read(bus->serial, address);
@@ -279,6 +290,27 @@ uint8_t bus_dma_read(Bus *bus, uint16_t address)
     return bus_read_region(bus, bus_decode(address), address);
 }
 
+bool bus_speed_switch_armed(const Bus *bus)
+{
+    return bus->speed->armed;
+}
+
+void bus_switch_speed(Bus *bus)
+{
+    timer_write(bus->timer, TIMER_DIV_ADDRESS, 0);
+
+    CounterEdges fell = timer_take_falling_edges(bus->timer);
+
+    /*
+     * On a CGB the reset does tick the APU's sequencer, in both directions
+     * (AGE spsw-ch2-lc-delay). That the bit is the one of the speed being left
+     * is assumed: it is the one the sequencer was watching.
+     */
+    serial_step(bus->serial, fell);
+    apu_step(bus->apu, 0, speed_apu_edges(bus->speed->doubled, fell));
+    speed_toggle(bus->speed);
+}
+
 void bus_write(Bus *bus, uint16_t address, uint8_t value)
 {
     BusRegion region = bus_decode(address);
@@ -328,6 +360,10 @@ void bus_write(Bus *bus, uint16_t address, uint8_t value)
 
         case BUS_REGION_DMA:
             dma_write(bus->dma, value);
+            break;
+
+        case BUS_REGION_SPEED:
+            speed_write(bus->speed, value);
             break;
 
         case BUS_REGION_SERIAL:

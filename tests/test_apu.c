@@ -716,6 +716,28 @@ static void test_wave_fetch_timing(void)
     }
 }
 
+/* The channels take any step: 2 T-cycles is an M-cycle of a CGB in double
+ * speed. The first fetch, at cycle 12, is met at the end of the 6th step. */
+static void test_steps_of_2(void)
+{
+    start_wave_with_period_6();
+
+    for (unsigned i = 0; i < 5; i++) {
+        apu_step(&apu, 2, 0);
+    }
+
+    assert(read(APU_WAVE_RAM_START) == 0xFF);
+    apu_step(&apu, 2, 0);
+    assert(read(APU_WAVE_RAM_START) == 0x01);
+    apu_step(&apu, 2, 0);
+    assert(read(APU_WAVE_RAM_START) == 0xFF);
+
+    /* The one at 18, which steps of 4 pass by, reads sample 2. */
+    apu_step(&apu, 2, 0);
+    apu_step(&apu, 2, 0);
+    assert(read(APU_WAVE_RAM_START) == 0x12);
+}
+
 int main(void)
 {
     test_registers_after_the_boot_rom();
@@ -739,6 +761,7 @@ int main(void)
     test_pulse_length_reload_on_trigger();
     test_power_on_restarts_the_sequencer();
     test_wave_fetch_timing();
+    test_steps_of_2();
 
     printf("APU tests passed!\n");
 

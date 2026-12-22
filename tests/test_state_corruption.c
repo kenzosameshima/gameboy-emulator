@@ -23,15 +23,19 @@ enum {
     CRC_OFFSET = 25,
     MAX_STATE_SIZE = 0x40000,
 
-    /* The registers of every component but the cartridge come first, then the
-     * PPU's memories; see "Save states" in README.md. */
-    REGISTERS_SIZE = 345,
+    /* The registers of every component but the cartridge come first, as far
+     * as the 32nd write in the PPU's log; the rest of the log is the same
+     * again, then come the PPU's memories. See "Save states" in README.md. */
+    REGISTERS_SIZE = 347,
 
     /* SVBK and FF72-FF75, ahead of the work RAM. */
-    MEMORY_AT = 63097,
+    MEMORY_AT = 63891,
     MEMORY_REGISTERS_SIZE = 5,
 
-    CARTRIDGE_OFFSET = 95997,
+    /* Double speed, and whether a switch is armed. */
+    SPEED_AT = 96791,
+
+    CARTRIDGE_OFFSET = 96793,
     CARTRIDGE_REGISTERS_SIZE = 22,      /* the most: the MBC3 and its clock */
 
     ROM_SIZE = 0x200,
@@ -266,21 +270,23 @@ static void test_extreme_registers(void)
 /* Offsets in the payload; see "File format" in README.md. */
 enum {
     CPU_AT = 8,
-    INTERRUPTS_AT = 29,
-    TIMER_AT = 32,
-    SERIAL_AT = 42,
-    JOYPAD_AT = 46,
-    DMA_AT = 48,
-    APU_AT = 54,
-    CHANNEL_AT = 95,
+    SPEED_WAIT_AT = 29,
+    INTERRUPTS_AT = 31,
+    TIMER_AT = 34,
+    SERIAL_AT = 44,
+    JOYPAD_AT = 48,
+    DMA_AT = 50,
+    APU_AT = 56,
+    CHANNEL_AT = 97,
     CHANNEL_SIZE = 19,
-    PPU_AT = 171,
-    VBK_AT = 205,
-    BCPS_AT = 206,
-    OCPS_AT = 207,
-    OPRI_AT = 208,
-    LOG_AT = 216,
-    FRAMEBUFFER_AT = 17017,
+    PPU_AT = 173,
+    VBK_AT = 207,
+    BCPS_AT = 208,
+    OCPS_AT = 209,
+    OPRI_AT = 210,
+    LOG_AT = 218,
+    LOG_ENTRIES = 230,
+    FRAMEBUFFER_AT = 17811,
     PIXELS = EMULATOR_SCREEN_WIDTH * EMULATOR_SCREEN_HEIGHT,
     LAST_PIXEL_AT = FRAMEBUFFER_AT + 2 * (PIXELS - 1)
 };
@@ -381,10 +387,14 @@ static void test_every_limit(void)
         { "opri on a DMG", OPRI_AT, 1, 0, 0 },
         { "svbk on a DMG", MEMORY_AT, 1, 0, 0 },
         { "ff75", MEMORY_AT + 4, 0x01, 0, 0 },
+        { "double speed on a DMG", SPEED_AT, 1, 0, 0 },
+        { "armed switch on a DMG", SPEED_AT + 1, 1, 0, 0 },
+        { "switch on a DMG", CPU_AT + 12, 1, SPEED_WAIT_AT, 1 },
         { "write_count", LOG_AT, 33, 0, 0 },
         { "logged dot", LOG_AT + 1, 0xC8, LOG_AT + 2, 1 },
         { "logged register", LOG_AT + 3, 7, 0, 0 },
-        { "last logged register", LOG_AT + 127, 7, 0, 0 },
+        { "last logged register", LOG_AT + 4 * LOG_ENTRIES - 1, 7, 0,
+          0 },
         { "first pixel", FRAMEBUFFER_AT, 4, 0, 0 },
         { "last pixel", LAST_PIXEL_AT, 4, 0, 0 },
         { "high byte of a pixel", LAST_PIXEL_AT + 1, 1, 0, 0 }
@@ -507,10 +517,12 @@ static void test_register_limits(void)
         uint8_t svbk;
         uint8_t palette_index;
         uint8_t opri;
+        uint8_t speed;              /* the speed, and the armed switch */
+        uint8_t sc;
     } consoles[] = {
-        { EMULATOR_MODEL_DMG, 0x80, 0, 0, 0x00, 0 },
-        { EMULATOR_MODEL_CGB, 0x00, 0, 0, 0xBF, 0 },
-        { EMULATOR_MODEL_CGB, 0x80, 1, 7, 0xBF, 1 }
+        { EMULATOR_MODEL_DMG, 0x80, 0, 0, 0x00, 0, 0, 0x81 },
+        { EMULATOR_MODEL_CGB, 0x00, 0, 0, 0xBF, 0, 0, 0x81 },
+        { EMULATOR_MODEL_CGB, 0x80, 1, 7, 0xBF, 1, 1, 0x83 }
     };
 
     for (size_t i = 0; i < sizeof(consoles) / sizeof(consoles[0]); i++) {
@@ -524,7 +536,10 @@ static void test_register_limits(void)
             { OCPS_AT, consoles[i].palette_index },
             { OPRI_AT, consoles[i].opri },
             { MEMORY_AT, consoles[i].svbk },
-            { MEMORY_AT + 4, 0x70 }
+            { MEMORY_AT + 4, 0x70 },
+            { SPEED_AT, consoles[i].speed },
+            { SPEED_AT + 1, consoles[i].speed },
+            { SERIAL_AT + 1, consoles[i].sc }
         };
 
         rom[0x0100] = 0x18;
@@ -557,6 +572,42 @@ static void test_register_limits(void)
 
         emulator_destroy(emulator);
     }
+}
+
+/* The pause of a speed switch: at most 32769 M-cycles, in a CPU that waits. */
+static void test_speed_switch_limits(void)
+{
+    static const struct {
+        uint8_t halted;
+        uint16_t wait;
+        EmulatorStatus want;
+    } pauses[] = {
+        { 0, 1, EMULATOR_ERROR_STATE_INVALID },
+        { 1, 32770, EMULATOR_ERROR_STATE_INVALID },
+        { 1, 0, EMULATOR_OK },
+        { 1, 32769, EMULATOR_OK }
+    };
+    static uint8_t rom[ROM_SIZE];
+
+    rom[0x0143] = 0x80;
+    test_write_file(rom_path, rom, sizeof(rom));
+
+    Emulator *emulator = emulator_create();
+
+    assert(emulator != NULL);
+    emulator_set_model(emulator, EMULATOR_MODEL_CGB);
+    assert(emulator_load_rom(emulator, rom_path) == EMULATOR_OK);
+    capture(emulator, good);
+
+    for (size_t i = 0; i < sizeof(pauses) / sizeof(pauses[0]); i++) {
+        memcpy(bad, good, state_size);
+        bad[HEADER_SIZE + CPU_AT + 12] = pauses[i].halted;
+        bad[HEADER_SIZE + SPEED_WAIT_AT] = (uint8_t)pauses[i].wait;
+        bad[HEADER_SIZE + SPEED_WAIT_AT + 1] = (uint8_t)(pauses[i].wait >> 8);
+        assert(load_bad(emulator) == pauses[i].want);
+    }
+
+    emulator_destroy(emulator);
 }
 
 /* The model is in the header, outside the checksum: of all values only the
@@ -605,6 +656,7 @@ int main(void)
     test_every_limit();
     test_pixel_limits();
     test_register_limits();
+    test_speed_switch_limits();
     test_extreme_registers();
     test_random_damage(0x00);
     test_random_damage(0x03);

@@ -3,9 +3,29 @@
 #include <serial.h>
 
 enum {
-    /* The internal clock shifts on each fall of this system counter bit. */
-    SERIAL_CLOCK_BIT = 0x0100
+    /*
+     * The internal clock shifts on each fall of this system counter bit. For
+     * the fast one Pan Docs gives only the rate; that it comes from the same
+     * counter follows SameBoy, whose clock is a bit of it too.
+     */
+    SERIAL_CLOCK_BIT = 0x0100,
+    SERIAL_FAST_CLOCK_BIT = 0x0008
 };
+
+/*
+ * The bits of SC that exist; the rest read 1. The clock speed bit is there in
+ * CGB mode only (Pan Docs, "Serial Data Transfer"; SameBoy, Core/memory.c). In
+ * compatibility mode SC reads 7E on a real console (Mooneye misc/boot_hwio-C),
+ * as on a DMG. In CGB mode this gives 7C after the boot ROM. Pan Docs' table of
+ * power-up values says 7F, which would have bit 0 set as well; no test ROM at
+ * hand settles it.
+ */
+static uint8_t serial_control_bits(const Serial *serial)
+{
+    return (uint8_t)(SERIAL_SC_START | SERIAL_SC_INTERNAL_CLOCK |
+                     (hardware_in_cgb_mode(*serial->hardware)
+                          ? SERIAL_SC_FAST_CLOCK : 0));
+}
 
 void serial_reset(Serial *serial)
 {
@@ -15,10 +35,15 @@ void serial_reset(Serial *serial)
     serial->bits_remaining = 0;
 }
 
-void serial_init(Serial *serial, InterruptRegisters *interrupts)
+void serial_init(
+    Serial *serial,
+    InterruptRegisters *interrupts,
+    const HardwareMode *hardware
+)
 {
     serial_reset(serial);
     serial->interrupts = interrupts;
+    serial->hardware = hardware;
     serial->output = NULL;
     serial->output_context = NULL;
 }
@@ -36,7 +61,8 @@ uint8_t serial_read(const Serial *serial, uint16_t address)
             return serial->sb;
 
         case SERIAL_SC_ADDRESS:
-            return (uint8_t)(serial->sc | SERIAL_SC_UNUSED_BITS);
+            return (uint8_t)(serial->sc |
+                             (uint8_t)~serial_control_bits(serial));
 
         default:
             return 0xFF;
@@ -51,7 +77,7 @@ void serial_write(Serial *serial, uint16_t address, uint8_t value)
             break;
 
         case SERIAL_SC_ADDRESS:
-            serial->sc = (uint8_t)(value & SERIAL_SC_WRITE_MASK);
+            serial->sc = (uint8_t)(value & serial_control_bits(serial));
 
             if ((serial->sc & SERIAL_SC_START) == 0) {
                 serial->transferring = false;
@@ -74,7 +100,15 @@ void serial_write(Serial *serial, uint16_t address, uint8_t value)
 
 void serial_step(Serial *serial, CounterEdges fell)
 {
-    if (!serial->transferring || (fell & SERIAL_CLOCK_BIT) == 0) {
+    if (!serial->transferring) {
+        return;
+    }
+
+    /* Bit 1 is never set where it does not exist. */
+    CounterEdges clock = (serial->sc & SERIAL_SC_FAST_CLOCK) != 0
+        ? SERIAL_FAST_CLOCK_BIT : SERIAL_CLOCK_BIT;
+
+    if ((fell & clock) == 0) {
         return;
     }
 
@@ -94,7 +128,7 @@ void serial_sync_state(Serial *serial, StateIo *io)
 {
     state_u8(io, &serial->sb);
     state_u8(io, &serial->sc);
-    state_require(io, (serial->sc & ~SERIAL_SC_WRITE_MASK) == 0);
+    state_require(io, (serial->sc & ~serial_control_bits(serial)) == 0);
     state_bool(io, &serial->transferring);
     state_u8(io, &serial->bits_remaining);
     state_require(io, serial->bits_remaining <= SERIAL_BITS);

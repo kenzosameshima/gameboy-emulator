@@ -30,6 +30,20 @@ typedef enum {
     CPU_STEP_UNIMPLEMENTED_OPCODE
 } CpuStepStatus;
 
+enum {
+    /*
+     * How long the CPU waits after a speed switch, in M-cycles of the new
+     * speed, once both bytes of the STOP are read. No source says it like
+     * this. It is the one number that gives what the AGE test ROMs read from
+     * DIV and TIMA on real consoles (spsw-div, spsw-tima), in both directions,
+     * and with the two bytes it comes to SameBoy's 20008 (hex) T-cycles on the
+     * way to double speed. Pan Docs' flowchart of STOP says "about 20000". Its
+     * text on KEY1 says 2050 M-cycles and that DIV stands still, marked as to
+     * be verified, which the AGE ROMs contradict.
+     */
+    CPU_SPEED_SWITCH_MCYCLES = 32769
+};
+
 typedef struct {
     uint8_t a;
     uint8_t f;
@@ -50,7 +64,8 @@ typedef struct {
 /*
  * Called after every M-cycle (4 T-cycles) the CPU consumes, right after
  * the bus access of that cycle, so the machine components advance in
- * lockstep with the instruction.
+ * lockstep with the instruction. These are cycles of the CPU's own clock,
+ * which is twice as fast in a CGB's double speed.
  */
 typedef void (*CpuTickFn)(void *context, CpuCycles cycles);
 
@@ -67,6 +82,13 @@ typedef struct {
     bool ime; /* Interrupt Master Enable. */
     uint8_t ime_enable_delay;
     CpuStepStatus step_status;
+
+    /*
+     * M-cycles left of the pause a speed switch makes, 0 for none. `halted`
+     * is set all through it: the CPU waits as in HALT, but the wait also ends
+     * by itself.
+     */
+    uint16_t speed_switch_wait;
 
     /* T-cycles consumed by the current cpu_step(). */
     CpuCycles step_cycles;
@@ -101,7 +123,8 @@ CpuCycles cpu_step(CPU *cpu);
  * can end the wait, so running further would spin forever.
  *
  * HALT ends when an enabled interrupt is requested, so it is stalled only
- * with every source masked in IE. STOP ends on a joypad request, and the
+ * with every source masked in IE, and not while a speed switch is what it
+ * waits for. STOP ends on a joypad request, and the
  * front end can press a button at any time, so STOP is never stalled. This
  * mirrors the wake rules in cpu_step().
  */

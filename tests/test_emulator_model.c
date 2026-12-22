@@ -377,7 +377,9 @@ static void test_io_registers(void)
     } expected[] = {
         /* What differs from the DMG. */
         { 0x00, 0xFF, 0xCF },                           /* P1 */
+        { 0x02, 0x7E, 0x7C },                           /* SC */
         { 0x46, 0x00, 0x00 },                           /* DMA */
+        { 0x4D, 0xFF, 0x7E },                           /* KEY1 */
         { 0x4F, 0xFE, 0xFE },                           /* VBK */
         { 0x68, 0xC8, 0xC0 }, { 0x69, 0xFF, 0xFF },     /* BCPS, BCPD */
         { 0x6A, 0xD0, 0xC1 }, { 0x6B, 0xFF, 0x00 },     /* OCPS, OCPD */

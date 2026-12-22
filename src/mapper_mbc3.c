@@ -22,8 +22,9 @@
  * Clock registers: 08 seconds, 09 minutes, 0A hours, 0B day (low 8 bits),
  * 0C bit 0 day (bit 8), bit 6 halt, bit 7 day carry.
  *
- * The clock runs off the CPU clock, so one second is 4194304 T-cycles and
- * it is deterministic.
+ * The clock runs off the emulated time, so one second is 4194304 T-cycles and
+ * it is deterministic. A real one has a crystal of its own, so a CGB's double
+ * speed does not change it: the step gets real time (see cycles.h).
  */
 
 enum {

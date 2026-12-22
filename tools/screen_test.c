@@ -6,7 +6,8 @@
  * Usage: screen_test <rom> <reference.png> [--frames N] [--max-cycles N]
  *                    [--dump file] [--model auto|dmg|cgb]
  *
- * The model is the console to run the ROM on, a DMG unless given.
+ * The model is the console to run the ROM on, a DMG unless given. Frames and
+ * cycles are real time, also for a CGB in double speed.
  *
  * Without --frames the ROM is run until it executes LD B,B (opcode 0x40),
  * which the mealybug tests do when they are finished, and the picture is

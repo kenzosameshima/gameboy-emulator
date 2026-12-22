@@ -18,6 +18,7 @@
 #include <memory.h>
 #include <ppu.h>
 #include <serial.h>
+#include <speed.h>
 #include <timer.h>
 
 static inline void test_write_file(
@@ -49,6 +50,7 @@ typedef struct TestMachine {
     Dma dma;
     Joypad joypad;
     Apu apu;
+    SpeedSwitch speed;
     Bus bus;
     CPU cpu;
 
@@ -89,10 +91,16 @@ static inline void test_machine_init(TestMachine *machine)
     memory_init(&machine->memory, &machine->hardware);
     interrupts_init(&machine->interrupts);
     timer_init(&machine->timer, &machine->interrupts);
-    serial_init(&machine->serial, &machine->interrupts);
-    ppu_init(&machine->ppu, &machine->interrupts, &machine->hardware);
+    serial_init(&machine->serial, &machine->interrupts, &machine->hardware);
+    ppu_init(
+        &machine->ppu,
+        &machine->interrupts,
+        &machine->hardware,
+        &machine->speed
+    );
     joypad_init(&machine->joypad, &machine->interrupts);
     apu_init(&machine->apu);
+    speed_init(&machine->speed, &machine->hardware);
 
     bus_init(
         &machine->bus,
@@ -105,6 +113,7 @@ static inline void test_machine_init(TestMachine *machine)
         &machine->dma,
         &machine->joypad,
         &machine->apu,
+        &machine->speed,
         &machine->hardware
     );
     dma_init(&machine->dma, &machine->bus, &machine->ppu);

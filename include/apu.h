@@ -84,7 +84,10 @@ typedef struct Apu {
  * Time comes from apu_step() in T-cycles. The frame sequencer is clocked by
  * the falling edge of bit 12 of the system counter (the timer's divider), so
  * apu_step() is also given the counter bits that fell during the step (see
- * timer_take_falling_edges()), as serial_step() is.
+ * timer_take_falling_edges()), as serial_step() is. In a CGB's double speed the
+ * counter runs twice as fast and the APU does not: the caller then gives half
+ * the cycles and every edge one bit lower (see speed.h), so that bit 13 takes
+ * the place of bit 12.
  *
  * Registers read with their unused bits set, as on hardware. While the APU
  * is off (NR52 bit 7 clear) the registers are cleared and writes to them are

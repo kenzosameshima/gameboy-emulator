@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include <cycles.h>
+#include <hardware.h>
 #include <interrupts.h>
 #include <state_io.h>
 
@@ -13,9 +14,9 @@ enum {
     SERIAL_SC_ADDRESS = 0xFF02,
     SERIAL_SC_START = 0x80,
     SERIAL_SC_INTERNAL_CLOCK = 0x01,
-    SERIAL_SC_WRITE_MASK = 0x81,
-    SERIAL_SC_UNUSED_BITS = 0x7E,
-    /* 8 bits at the internal 8192 Hz clock. */
+    /* The CGB's fast clock, in CGB mode only. */
+    SERIAL_SC_FAST_CLOCK = 0x02,
+    /* 8 bits at the usual internal clock, 8192 Hz at normal speed. */
     SERIAL_TRANSFER_CYCLES = 4096,
     /* One bit is shifted on each falling edge of system counter bit 8. */
     SERIAL_BIT_CYCLES = 512,
@@ -33,6 +34,7 @@ typedef struct Serial {
     uint8_t bits_remaining;
 
     InterruptRegisters *interrupts;
+    const HardwareMode *hardware;
 
     SerialOutputFn output;
     void *output_context;
@@ -53,10 +55,20 @@ typedef struct Serial {
  * counter is. serial_step() is given the counter bits that fell during the
  * M-cycle (see timer_take_falling_edges()), so a DIV write that drops bit 8
  * shifts a bit too.
+ *
+ * In CGB mode SC bit 1 picks a clock 32 times as fast, 262144 Hz (Pan Docs,
+ * "Serial Data Transfer"): a bit every 16 T-cycles, on the falling edges of
+ * counter bit 3. The T-cycles are of the CPU's clock, which the counter
+ * follows, so in double speed both clocks are twice as fast without anything
+ * to do here.
  */
 
-/* Clears state and the output callback. */
-void serial_init(Serial *serial, InterruptRegisters *interrupts);
+/* Clears state and the output callback. `hardware` must outlive it. */
+void serial_init(
+    Serial *serial,
+    InterruptRegisters *interrupts,
+    const HardwareMode *hardware
+);
 
 /* Clears state and keeps the output callback. */
 void serial_reset(Serial *serial);

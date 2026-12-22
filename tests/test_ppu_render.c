@@ -71,12 +71,13 @@ static uint8_t solid_tile(uint8_t color, uint8_t out[16])
 static Ppu ppu;
 static InterruptRegisters interrupts;
 static HardwareMode hardware = HARDWARE_DMG;
+static const SpeedSwitch speed = { .hardware = &hardware };
 
 /* A blank machine with the LCD off, so VRAM and OAM can be filled freely. */
 static void begin(void)
 {
     interrupts_init(&interrupts);
-    ppu_init(&ppu, &interrupts, &hardware);
+    ppu_init(&ppu, &interrupts, &hardware, &speed);
     ppu_write(&ppu, PPU_LCDC_ADDRESS, 0x00);
     ppu_write(&ppu, PPU_BGP_ADDRESS, IDENTITY);
     ppu_write(&ppu, PPU_OBP0_ADDRESS, IDENTITY);
@@ -713,7 +714,7 @@ static void test_cleared_screen_is_white(void)
     for (size_t i = 0; i < sizeof(consoles) / sizeof(consoles[0]); i++) {
         hardware = consoles[i].hardware;
 
-        ppu_init(&ppu, &interrupts, &hardware);
+        ppu_init(&ppu, &interrupts, &hardware, &speed);
         expect_screen(consoles[i].white);
 
         /* A black picture, then the LCD off. */

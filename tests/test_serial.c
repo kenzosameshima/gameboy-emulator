@@ -25,6 +25,8 @@ static void capture_byte(void *context, uint8_t byte)
 static Timer timer;
 static InterruptRegisters timer_interrupts;
 
+static HardwareMode hardware = HARDWARE_DMG;
+
 /* Setup only: a counter at `divider` with no edges pending. */
 static void counter_at(uint16_t divider)
 {
@@ -52,7 +54,7 @@ static void test_registers(void)
     Serial serial;
 
     interrupts_init(&interrupts);
-    serial_init(&serial, &interrupts);
+    serial_init(&serial, &interrupts, &hardware);
     counter_at(0);
 
     assert(serial_read(&serial, SERIAL_SB_ADDRESS) == 0x00);
@@ -75,7 +77,7 @@ static void test_transfer_with_internal_clock(void)
     Capture capture = {0};
 
     interrupts_init(&interrupts);
-    serial_init(&serial, &interrupts);
+    serial_init(&serial, &interrupts, &hardware);
     counter_at(0);
     serial_set_output(&serial, capture_byte, &capture);
 
@@ -120,7 +122,7 @@ static unsigned cycles_to_complete(uint16_t start_divider)
     Serial serial;
 
     interrupts_init(&interrupts);
-    serial_init(&serial, &interrupts);
+    serial_init(&serial, &interrupts, &hardware);
     counter_at(start_divider);
     serial_write(&serial, SERIAL_SC_ADDRESS, 0x81);
 
@@ -165,7 +167,7 @@ static void test_restart_and_external_clock(void)
     Capture capture = {0};
 
     interrupts_init(&interrupts);
-    serial_init(&serial, &interrupts);
+    serial_init(&serial, &interrupts, &hardware);
     counter_at(0);
     serial_set_output(&serial, capture_byte, &capture);
 
@@ -207,7 +209,7 @@ static void test_reset_keeps_output(void)
     Capture capture = {0};
 
     interrupts_init(&interrupts);
-    serial_init(&serial, &interrupts);
+    serial_init(&serial, &interrupts, &hardware);
     counter_at(0);
     serial_set_output(&serial, capture_byte, &capture);
 
@@ -236,7 +238,7 @@ static void test_only_counter_bit_8_clocks_the_transfer(void)
     Serial serial;
 
     interrupts_init(&interrupts);
-    serial_init(&serial, &interrupts);
+    serial_init(&serial, &interrupts, &hardware);
     serial_write(&serial, SERIAL_SC_ADDRESS, 0x81);
 
     for (unsigned i = 0; i < 2 * SERIAL_BITS; i++) {
@@ -253,9 +255,62 @@ static void test_only_counter_bit_8_clocks_the_transfer(void)
     assert(interrupts.interrupt_flag == INTERRUPT_SERIAL);
 }
 
+/*
+ * SC's bit 1 picks the fast clock, in CGB mode only: there it is kept and read
+ * back. Elsewhere it reads 1, and the clock is the usual one.
+ */
+static void test_fast_clock(void)
+{
+    static const struct {
+        HardwareMode mode;
+        uint8_t idle;           /* SC with nothing written */
+        uint8_t slow;           /* with 01 written, then with 03 */
+        uint8_t fast;
+        unsigned fast_transfer; /* T-cycles of the counter */
+    } machines[] = {
+        { HARDWARE_DMG, 0x7E, 0x7F, 0x7F, 8 * 512 },
+        { HARDWARE_CGB_COMPATIBILITY, 0x7E, 0x7F, 0x7F, 8 * 512 },
+        { HARDWARE_CGB, 0x7C, 0x7D, 0x7F, 8 * 16 }
+    };
+
+    for (size_t i = 0; i < sizeof(machines) / sizeof(machines[0]); i++) {
+        InterruptRegisters interrupts;
+        Serial serial;
+
+        hardware = machines[i].mode;
+        interrupts_init(&interrupts);
+        serial_init(&serial, &interrupts, &hardware);
+        counter_at(0);
+        assert(serial_read(&serial, SERIAL_SC_ADDRESS) == machines[i].idle);
+        serial_write(&serial, SERIAL_SC_ADDRESS, 0x01);
+        assert(serial_read(&serial, SERIAL_SC_ADDRESS) == machines[i].slow);
+        serial_write(&serial, SERIAL_SC_ADDRESS, 0x03);
+        assert(serial_read(&serial, SERIAL_SC_ADDRESS) == machines[i].fast);
+
+        serial_write(&serial, SERIAL_SC_ADDRESS, 0x83);
+        step_cycles(&serial, machines[i].fast_transfer - 4);
+        assert(interrupts.interrupt_flag == 0);
+        step_one(&serial);
+        assert(interrupts.interrupt_flag == INTERRUPT_SERIAL);
+        assert(serial_read(&serial, SERIAL_SC_ADDRESS) == machines[i].fast);
+
+        /* The usual clock is still there. */
+        interrupts.interrupt_flag = 0;
+        counter_at(0);
+        serial_write(&serial, SERIAL_SC_ADDRESS, 0x81);
+        step_cycles(&serial, SERIAL_TRANSFER_CYCLES - 4);
+        assert(interrupts.interrupt_flag == 0);
+        step_one(&serial);
+        assert(interrupts.interrupt_flag == INTERRUPT_SERIAL);
+    }
+
+    hardware = HARDWARE_DMG;
+}
+
 int main(void)
 {
     test_registers();
+    test_fast_clock();
     test_only_counter_bit_8_clocks_the_transfer();
     test_transfer_with_internal_clock();
     test_transfer_aligns_to_the_system_counter();
