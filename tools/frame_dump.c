@@ -2,14 +2,18 @@
  * Runs a ROM headless for a number of frames and saves the LCD picture.
  *
  * Usage: frame_dump <rom> <out> [frames] [scale] [--press name@from-to]...
+ *                   [--model auto|dmg|cgb]
  *
- *   out     *.png  8-bit grayscale PNG (uncompressed), scaled by `scale`
- *           other  raw shades, one byte (0-3) per pixel, 160x144, no header
+ *   out     *.png  uncompressed PNG, 8 bits a channel, scaled by `scale`:
+ *                  grayscale on a DMG, RGB on a CGB
+ *           other  raw, 160x144, no header: on a DMG one byte (shade 0-3)
+ *                  per pixel, on a CGB three (red, green, blue)
  *   frames  frames to run before saving (default 60)
  *   scale   integer pixel scale for PNG output (default 3)
  *   --press holds a button from one frame up to, but not including, another;
  *           names are right left up down a b select start, for example
  *           --press start@300-305. May be repeated.
+ *   --model the console to run the ROM on, a DMG unless given
  *
  * Exit code: 0 on success, 1 on any error.
  */
@@ -122,11 +126,39 @@ static uint8_t *zlib_store(const uint8_t *raw, size_t raw_size,
     return out;
 }
 
-static int write_png(const char *path, const uint8_t *shades, unsigned scale)
+/*
+ * The picture as bytes: on a CGB red, green and blue for each pixel, on a DMG
+ * one byte, the shade or, for a PNG, its gray. Returns how many a pixel
+ * takes.
+ */
+static size_t picture_bytes(const Emulator *emulator, int gray, uint8_t *out)
+{
+    const uint16_t *picture = emulator_framebuffer(emulator);
+    size_t channels = emulator_is_cgb(emulator) ? 3 : 1;
+
+    for (size_t i = 0;
+         i < EMULATOR_SCREEN_WIDTH * EMULATOR_SCREEN_HEIGHT; i++) {
+        if (channels == 3) {
+            for (unsigned c = 0; c < 3; c++) {
+                out[3 * i + c] = emulator_rgb555_channel(picture[i], 5 * c);
+            }
+        } else {
+            uint8_t shade = (uint8_t)picture[i];
+
+            out[i] = gray ? shade_to_gray(shade) : shade;
+        }
+    }
+
+    return channels;
+}
+
+static int write_png(const char *path, const uint8_t *picture,
+                     size_t channels, unsigned scale)
 {
     unsigned width = EMULATOR_SCREEN_WIDTH * scale;
     unsigned height = EMULATOR_SCREEN_HEIGHT * scale;
-    size_t raw_size = (size_t)(width + 1) * height;
+    size_t row_size = width * channels + 1;
+    size_t raw_size = row_size * height;
     uint8_t *raw = malloc(raw_size);
 
     if (raw == NULL) {
@@ -134,14 +166,15 @@ static int write_png(const char *path, const uint8_t *shades, unsigned scale)
     }
 
     for (unsigned y = 0; y < height; y++) {
-        uint8_t *row = raw + (size_t)y * (width + 1);
+        uint8_t *row = raw + (size_t)y * row_size;
 
         row[0] = 0; /* no filter */
 
         for (unsigned x = 0; x < width; x++) {
-            row[1 + x] = shade_to_gray(
-                shades[(y / scale) * EMULATOR_SCREEN_WIDTH + (x / scale)]
-            );
+            size_t from = (y / scale) * EMULATOR_SCREEN_WIDTH + (x / scale);
+
+            memcpy(row + 1 + x * channels, picture + from * channels,
+                   channels);
         }
     }
 
@@ -164,7 +197,7 @@ static int write_png(const char *path, const uint8_t *shades, unsigned scale)
     put_u32(ihdr, width);
     put_u32(ihdr + 4, height);
     ihdr[8] = 8;  /* bit depth */
-    ihdr[9] = 0;  /* grayscale */
+    ihdr[9] = channels == 3 ? 2 : 0;  /* RGB or grayscale */
     ihdr[10] = 0;
     ihdr[11] = 0;
     ihdr[12] = 0;
@@ -183,16 +216,18 @@ static int write_png(const char *path, const uint8_t *shades, unsigned scale)
     return ok;
 }
 
-static int write_raw(const char *path, const uint8_t *shades)
+static int write_raw(const char *path, const uint8_t *picture,
+                     size_t channels)
 {
     FILE *file = fopen(path, "wb");
-    size_t size = (size_t)EMULATOR_SCREEN_WIDTH * EMULATOR_SCREEN_HEIGHT;
+    size_t size = (size_t)EMULATOR_SCREEN_WIDTH * EMULATOR_SCREEN_HEIGHT *
+                  channels;
 
     if (file == NULL) {
         return 0;
     }
 
-    int ok = fwrite(shades, 1, size, file) == size;
+    int ok = fwrite(picture, 1, size, file) == size;
 
     return fclose(file) == 0 && ok;
 }
@@ -279,9 +314,18 @@ int main(int argc, char **argv)
     size_t positional_count = 0;
     Press presses[MAX_PRESSES];
     size_t press_count = 0;
+    EmulatorModel model = EMULATOR_MODEL_DMG;
 
     for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "--press") == 0) {
+        if (strcmp(argv[i], "--model") == 0) {
+            if (i + 1 >= argc ||
+                !emulator_model_from_name(argv[i + 1], &model)) {
+                fprintf(stderr, "Invalid --model (use auto, dmg or cgb)\n");
+                return 1;
+            }
+
+            i++;
+        } else if (strcmp(argv[i], "--press") == 0) {
             if (i + 1 >= argc || press_count == MAX_PRESSES ||
                 !parse_press(argv[i + 1], &presses[press_count])) {
                 fprintf(stderr, "Invalid --press (use name@from-to)\n");
@@ -300,7 +344,8 @@ int main(int argc, char **argv)
     if (positional_count < 2 || positional_count > 4) {
         fprintf(stderr,
                 "Usage: %s <rom> <out.png|out.raw> [frames] [scale] "
-                "[--press name@from-to]...\n", argv[0]);
+                "[--press name@from-to]... [--model auto|dmg|cgb]\n",
+                argv[0]);
         return 1;
     }
 
@@ -319,6 +364,8 @@ int main(int argc, char **argv)
         fprintf(stderr, "Failed to create emulator\n");
         return 1;
     }
+
+    emulator_set_model(emulator, model);
 
     EmulatorStatus status = emulator_load_rom(emulator, positional[0]);
     unsigned long applied_frame = (unsigned long)-1;
@@ -347,10 +394,12 @@ int main(int argc, char **argv)
     size_t name_length = strlen(out);
     int is_png = name_length > 4 &&
                  strcmp(out + name_length - 4, ".png") == 0;
-    const uint8_t *shades = emulator_framebuffer(emulator);
+    static uint8_t picture[EMULATOR_SCREEN_WIDTH * EMULATOR_SCREEN_HEIGHT *
+                           3];
+    size_t channels = picture_bytes(emulator, is_png, picture);
     int ok = is_png
-        ? write_png(out, shades, (unsigned)scale)
-        : write_raw(out, shades);
+        ? write_png(out, picture, channels, (unsigned)scale)
+        : write_raw(out, picture, channels);
 
     if (!ok) {
         fprintf(stderr, "Could not write %s\n", out);

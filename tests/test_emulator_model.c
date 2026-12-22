@@ -148,6 +148,38 @@ static void test_auto_follows_the_header(void)
     emulator_destroy(emulator);
 }
 
+/* A loaded machine shows white before it has drawn anything: shade 0 on a
+ * DMG, RGB555 white on a CGB in either mode. */
+static void test_new_machine_shows_white(void)
+{
+    static const struct {
+        EmulatorModel model;
+        uint8_t cgb_flag;
+        uint16_t white;
+    } machines[] = {
+        { EMULATOR_MODEL_CGB, CGB_FLAG_ONLY, 0x7FFF },
+        { EMULATOR_MODEL_DMG, CGB_FLAG_ONLY, 0 },
+        { EMULATOR_MODEL_CGB, CGB_FLAG_NONE, 0x7FFF }
+    };
+    Emulator *emulator = emulator_create();
+
+    assert(emulator != NULL);
+
+    for (size_t i = 0; i < sizeof(machines) / sizeof(machines[0]); i++) {
+        emulator_set_model(emulator, machines[i].model);
+        load(emulator, machines[i].cgb_flag);
+
+        const uint16_t *picture = emulator_framebuffer(emulator);
+
+        for (size_t p = 0;
+             p < EMULATOR_SCREEN_WIDTH * EMULATOR_SCREEN_HEIGHT; p++) {
+            assert(picture[p] == machines[i].white);
+        }
+    }
+
+    emulator_destroy(emulator);
+}
+
 static void test_model_names(void)
 {
     EmulatorModel model = EMULATOR_MODEL_DMG;
@@ -384,6 +416,7 @@ int main(void)
     test_model_is_used_from_the_next_load();
     test_auto_follows_the_header();
     test_model_names();
+    test_new_machine_shows_white();
     test_cpu_registers_in_cgb_mode();
     test_cpu_registers_in_compatibility_mode();
     test_logo_is_seldom_on_the_map();

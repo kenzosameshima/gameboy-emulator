@@ -11,7 +11,8 @@
  * is written.
  *
  *   --scale N   window size as a multiple of 160x144 (default 4)
- *   --gray      grayscale instead of the classic green palette
+ *   --gray      grayscale instead of the classic green palette; no effect on
+ *               a Game Boy Color, which has its own colours
  *   --frames N  exit after N frames (for smoke tests)
  *   --no-save   do not load or write the battery save
  *   --mute      no sound
@@ -788,14 +789,26 @@ static void change_game(Emulator *emulator, Game *game, const char *rom,
     }
 }
 
+/* A CGB pixel, RGB555 with red lowest, as the texture's ARGB8888. */
+static uint32_t argb_from_rgb555(uint16_t pixel)
+{
+    return 0xFF000000u |
+           (uint32_t)emulator_rgb555_channel(pixel, 0) << 16 |
+           (uint32_t)emulator_rgb555_channel(pixel, 5) << 8 |
+           emulator_rgb555_channel(pixel, 10);
+}
+
+/* The palette is for a DMG's shades. A CGB brings its own colours. */
 static void draw_frame(const Emulator *emulator, const uint32_t *palette,
                        uint32_t *pixels)
 {
-    const uint8_t *shades = emulator_framebuffer(emulator);
+    const uint16_t *picture = emulator_framebuffer(emulator);
+    bool cgb = emulator_is_cgb(emulator);
 
     for (unsigned i = 0;
          i < EMULATOR_SCREEN_WIDTH * EMULATOR_SCREEN_HEIGHT; i++) {
-        pixels[i] = palette[shades[i] & 3];
+        pixels[i] = cgb ? argb_from_rgb555(picture[i])
+                        : palette[picture[i] & 3];
     }
 }
 

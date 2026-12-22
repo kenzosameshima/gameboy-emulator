@@ -384,9 +384,24 @@ void ppu_load_boot_map(Ppu *ppu)
     ppu->vram[0x1910] = 0x19;
 }
 
-void ppu_init(Ppu *ppu, InterruptRegisters *interrupts)
+/* A white picture. Not all zeros: that is black to a CGB. */
+static void ppu_blank_screen(Ppu *ppu)
+{
+    uint16_t white = ppu_pixel(ppu, 0);
+
+    for (size_t i = 0; i < PPU_SCREEN_WIDTH * PPU_SCREEN_HEIGHT; i++) {
+        ppu->framebuffer[i] = white;
+    }
+}
+
+void ppu_init(
+    Ppu *ppu,
+    InterruptRegisters *interrupts,
+    const HardwareMode *hardware
+)
 {
     ppu->interrupts = interrupts;
+    ppu->hardware = hardware;
     ppu_reset(ppu);
 }
 
@@ -394,7 +409,7 @@ void ppu_reset(Ppu *ppu)
 {
     memset(ppu->vram, 0, sizeof(ppu->vram));
     memset(ppu->oam, 0, sizeof(ppu->oam));
-    memset(ppu->framebuffer, 0, sizeof(ppu->framebuffer));
+    ppu_blank_screen(ppu);
 
     ppu->lcdc = 0x91;
     ppu->stat = 0;
@@ -484,7 +499,7 @@ static void ppu_write_lcdc(Ppu *ppu, uint8_t value)
 
     if (was_on && !ppu_lcd_on(ppu)) {
         /* Turning the LCD off blanks the screen and rewinds to line 0. */
-        memset(ppu->framebuffer, 0, sizeof(ppu->framebuffer));
+        ppu_blank_screen(ppu);
         ppu_start_frame(ppu);
         ppu->mode = PPU_MODE_HBLANK;
     } else if (!was_on && ppu_lcd_on(ppu)) {
@@ -861,14 +876,13 @@ void ppu_sync_state(Ppu *ppu, StateIo *io)
 
     state_bytes(io, ppu->vram, sizeof(ppu->vram));
     state_bytes(io, ppu->oam, sizeof(ppu->oam));
-    state_bytes(io, ppu->framebuffer, sizeof(ppu->framebuffer));
 
-    /* A front end looks its colours up with these. */
-    uint8_t bits = 0;
+    /* A front end looks its colours up with these: a shade on a DMG, RGB555
+     * on a CGB. */
+    uint16_t highest = hardware_is_cgb(*ppu->hardware) ? 0x7FFF : 3;
 
-    for (size_t i = 0; i < sizeof(ppu->framebuffer); i++) {
-        bits |= ppu->framebuffer[i];
+    for (size_t i = 0; i < PPU_SCREEN_WIDTH * PPU_SCREEN_HEIGHT; i++) {
+        state_u16(io, &ppu->framebuffer[i]);
+        state_require(io, ppu->framebuffer[i] <= highest);
     }
-
-    state_require(io, bits <= 3);
 }

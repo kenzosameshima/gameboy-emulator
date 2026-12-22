@@ -71,13 +71,13 @@ int main(void)
         }
     }
 
-    const uint8_t *shades = emulator_framebuffer(emulator);
+    const uint16_t *shades = emulator_framebuffer(emulator);
     unsigned differing = 0;
 
     for (unsigned y = 0; y < EMULATOR_SCREEN_HEIGHT; y++) {
         for (unsigned x = 0; x < EMULATOR_SCREEN_WIDTH; x++) {
             uint8_t want = reference[y * EMULATOR_SCREEN_WIDTH + x];
-            uint8_t got = shades[y * EMULATOR_SCREEN_WIDTH + x];
+            uint16_t got = shades[y * EMULATOR_SCREEN_WIDTH + x];
 
             if (want != got) {
                 if (differing < 10) {

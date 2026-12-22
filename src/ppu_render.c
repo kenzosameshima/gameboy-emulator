@@ -545,7 +545,7 @@ static void render_sprites(
     unsigned count,
     const unsigned dots[PPU_SCREEN_WIDTH],
     const uint8_t background_colors[PPU_SCREEN_WIDTH],
-    uint8_t *line
+    uint16_t *line
 )
 {
     bool claimed[PPU_SCREEN_WIDTH] = {false};
@@ -602,10 +602,10 @@ static void render_sprites(
                 continue;
             }
 
-            line[x] = palette_shade(
+            line[x] = ppu_pixel(ppu, palette_shade(
                 ppu_register_at(ppu, palette_register, dot),
                 color
-            );
+            ));
         }
     }
 }
@@ -650,21 +650,23 @@ void ppu_render_scanline(Ppu *ppu)
      * (WX, the window enable bit) are those at each pixel's own dot.
      */
     LineRun run;
-    uint8_t *line = &ppu->framebuffer[ppu->ly * PPU_SCREEN_WIDTH];
+    uint16_t *line = &ppu->framebuffer[ppu->ly * PPU_SCREEN_WIDTH];
 
     run_line(ppu, &run);
 
     for (unsigned x = 0; x < PPU_SCREEN_WIDTH; x++) {
         unsigned dot = run.dots[x];
 
-        line[x] = (ppu_register_at(ppu, PPU_LOGGED_LCDC,
-                                   dot + enable_delay(x)) &
-                   PPU_LCDC_BG_ENABLE) != 0
+        uint8_t shade = (ppu_register_at(ppu, PPU_LOGGED_LCDC,
+                                         dot + enable_delay(x)) &
+                         PPU_LCDC_BG_ENABLE) != 0
             ? palette_shade(
                 ppu_register_at(ppu, PPU_LOGGED_BGP, dot),
                 run.colors[x]
             )
             : 0;
+
+        line[x] = ppu_pixel(ppu, shade);
     }
 
     render_sprites(ppu, run.sprites, run.fetched, run.fetch_dots,

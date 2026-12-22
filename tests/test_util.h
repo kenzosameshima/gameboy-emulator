@@ -90,7 +90,7 @@ static inline void test_machine_init(TestMachine *machine)
     interrupts_init(&machine->interrupts);
     timer_init(&machine->timer, &machine->interrupts);
     serial_init(&machine->serial, &machine->interrupts);
-    ppu_init(&machine->ppu, &machine->interrupts);
+    ppu_init(&machine->ppu, &machine->interrupts, &machine->hardware);
     joypad_init(&machine->joypad, &machine->interrupts);
     apu_init(&machine->apu);
 

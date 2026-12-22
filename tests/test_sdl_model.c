@@ -1,12 +1,13 @@
 /* Run the whole SDL front end on a game that needs a Game Boy Color, and look
- * at its window title and what it writes to stderr on each model. */
+ * at its window title and what it writes to stderr on each model. Then check
+ * the colours it turns the picture into. */
 #include <assert.h>
 #include <SDL.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
-#include <emulator.h>
+#include "../src/emulator_internal.h"
 #include "test_util.h"
 
 #define ROM "test_sdl_model.gb"
@@ -98,6 +99,53 @@ static void assert_note(const char *model, bool expected)
     assert((strstr(output, "needs a Game Boy Color") != NULL) == expected);
 }
 
+/* The colour the front end shows for a framebuffer value. */
+static uint32_t shown(Emulator *emulator, const uint32_t *palette,
+                      uint16_t value)
+{
+    enum { PIXELS = EMULATOR_SCREEN_WIDTH * EMULATOR_SCREEN_HEIGHT };
+    static uint32_t pixels[PIXELS];
+
+    emulator->ppu.framebuffer[0] = value;
+    emulator->ppu.framebuffer[PIXELS - 1] = value;
+    draw_frame(emulator, palette, pixels);
+    assert(pixels[PIXELS - 1] == pixels[0]);
+    return pixels[0];
+}
+
+static void test_picture_colors(void)
+{
+    static const uint32_t *const palettes[] = { PALETTE_GREEN, PALETTE_GRAY };
+    Emulator *emulator = emulator_create();
+
+    assert(emulator != NULL);
+
+    for (size_t i = 0; i < 2; i++) {
+        const uint32_t *palette = palettes[i];
+
+        emulator_set_model(emulator, EMULATOR_MODEL_DMG);
+        assert(emulator_load_rom(emulator, ROM) == EMULATOR_OK);
+
+        for (uint16_t shade = 0; shade < 4; shade++) {
+            assert(shown(emulator, palette, shade) == palette[shade]);
+        }
+
+        /* A CGB has its own colours, whatever the palette: red in the low
+         * bits, 5 bits widened by repeating the top ones. */
+        emulator_set_model(emulator, EMULATOR_MODEL_CGB);
+        assert(emulator_load_rom(emulator, ROM) == EMULATOR_OK);
+        assert(shown(emulator, palette, 0x0000) == 0xFF000000);
+        assert(shown(emulator, palette, 0x001F) == 0xFFFF0000);
+        assert(shown(emulator, palette, 0x03E0) == 0xFF00FF00);
+        assert(shown(emulator, palette, 0x7C00) == 0xFF0000FF);
+        assert(shown(emulator, palette, 0x7FFF) == 0xFFFFFFFF);
+        /* Red 1, green 16, blue 21. */
+        assert(shown(emulator, palette, 0x5601) == 0xFF0884AD);
+    }
+
+    emulator_destroy(emulator);
+}
+
 int main(void)
 {
     SDL_setenv("SDL_VIDEODRIVER", "dummy", 1);
@@ -111,6 +159,8 @@ int main(void)
 
     assert(run_program("gba") == 1);
     assert(boxes == 1 && strstr(output, "Usage:") != NULL);
+
+    test_picture_colors();
 
     assert(remove(ROM) == 0);
     assert(remove(messages_path) == 0);
