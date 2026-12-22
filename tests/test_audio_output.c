@@ -457,6 +457,53 @@ static void test_dac_off_is_silent(void)
     }
 }
 
+/* The mix as the APU gives it, before any resampling: a channel at digital 0
+ * is -15, times NR50's 1-8. It is what a register write leaves, at once. */
+static void test_mix_follows_the_registers(void)
+{
+    fresh();
+    write(APU_NR22_ADDRESS, 0x08);   /* DAC on, nothing playing: digital 0 */
+    write(APU_NR50_ADDRESS, 0x70);   /* left volume 8, right volume 1 */
+    write(APU_NR51_ADDRESS, 0x22);
+
+    ApuMix mix = apu_mix(&apu);
+
+    assert(mix.left == -15 * 8);
+    assert(mix.right == -15);
+
+    write(APU_NR51_ADDRESS, 0x02);   /* right only */
+    mix = apu_mix(&apu);
+    assert(mix.left == 0);
+    assert(mix.right == -15);
+
+    /* All four DACs at the lowest level are the full scale. */
+    write(APU_NR12_ADDRESS, 0x08);
+    write(APU_NR30_ADDRESS, 0x80);
+    write(APU_NR42_ADDRESS, 0x08);
+    write(APU_NR50_ADDRESS, 0x77);
+    write(APU_NR51_ADDRESS, 0xFF);
+    mix = apu_mix(&apu);
+    assert(mix.left == -APU_MIX_FULL_SCALE);
+    assert(mix.right == -APU_MIX_FULL_SCALE);
+}
+
+/* A reset drops the queue and the frame in progress and keeps the rate. */
+static void test_reset_keeps_the_rate(void)
+{
+    int16_t out[16];
+
+    fresh();
+    audio_output_set_rate(&output, SAMPLE_RATE);
+    run(3 * CYCLES_PER_SAMPLE + 12);   /* 4 cycles short of a frame */
+    audio_output_reset(&output);
+    assert(audio_output_take(&output, out, 8) == 0);
+
+    run(CYCLES_PER_SAMPLE - 4);
+    assert(audio_output_take(&output, out, 8) == 0);
+    run(4);
+    assert(audio_output_take(&output, out, 8) == 1);
+}
+
 int main(void)
 {
     test_pulse_output();
@@ -467,6 +514,8 @@ int main(void)
     test_envelope_period_0_holds();
     test_duty_cycles();
     test_dac_off_is_silent();
+    test_mix_follows_the_registers();
+    test_reset_keeps_the_rate();
 
     printf("Audio output tests passed!\n");
 
