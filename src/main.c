@@ -2,6 +2,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include <emulator.h>
 
@@ -30,18 +31,51 @@ static int parse_cycles(const char *text, uint64_t *cycles)
     return 1;
 }
 
+typedef struct Options {
+    const char *rom;
+    uint64_t max_cycles;
+    EmulatorModel model;
+} Options;
+
+/* Says what is wrong with the options on stderr, and returns 0. */
+static int parse_options(int argc, char **argv, Options *options)
+{
+    options->rom = NULL;
+    options->max_cycles = UINT64_MAX;
+    options->model = EMULATOR_MODEL_DMG;
+
+    int valid = 1;
+
+    for (int i = 1; i < argc && valid; i++) {
+        if (strcmp(argv[i], "-c") == 0 && i + 1 < argc) {
+            if (!parse_cycles(argv[++i], &options->max_cycles)) {
+                fprintf(stderr, "Invalid cycle count: %s\n", argv[i]);
+                return 0;
+            }
+        } else if (strcmp(argv[i], "--model") == 0 && i + 1 < argc) {
+            valid = emulator_model_from_name(argv[++i], &options->model);
+        } else if (argv[i][0] != '-' && options->rom == NULL) {
+            options->rom = argv[i];
+        } else {
+            valid = 0;
+        }
+    }
+
+    if (!valid || options->rom == NULL) {
+        fprintf(stderr,
+                "Usage: %s <rom> [-c <max T-cycles>] [--model auto|dmg|cgb]\n",
+                argv[0]);
+        return 0;
+    }
+
+    return 1;
+}
+
 int main(int argc, char **argv)
 {
-    uint64_t max_cycles = UINT64_MAX;
+    Options options;
 
-    if (argc == 4 && argv[2][0] == '-' && argv[2][1] == 'c') {
-        /* <rom> -c <cycles> */
-        if (!parse_cycles(argv[3], &max_cycles)) {
-            fprintf(stderr, "Invalid cycle count: %s\n", argv[3]);
-            return 1;
-        }
-    } else if (argc != 2) {
-        fprintf(stderr, "Usage: %s <rom> [-c <max T-cycles>]\n", argv[0]);
+    if (!parse_options(argc, argv, &options)) {
         return 1;
     }
 
@@ -52,9 +86,10 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    emulator_set_model(emulator, options.model);
     emulator_set_serial_output(emulator, print_serial_byte, NULL);
 
-    EmulatorStatus status = emulator_load_rom(emulator, argv[1]);
+    EmulatorStatus status = emulator_load_rom(emulator, options.rom);
 
     if (status != EMULATOR_OK) {
         uint8_t cartridge_type;
@@ -62,7 +97,7 @@ int main(int argc, char **argv)
         fprintf(
             stderr,
             "Failed to load ROM %s: %s",
-            argv[1],
+            options.rom,
             emulator_status_string(status)
         );
 
@@ -79,12 +114,12 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    if (emulator_requires_cgb(emulator)) {
+    if (emulator_requires_cgb(emulator) && !emulator_is_cgb(emulator)) {
         fprintf(stderr, "Warning: %s needs a Game Boy Color and may not work\n",
-                argv[1]);
+                options.rom);
     }
 
-    status = emulator_run_cycles(emulator, max_cycles);
+    status = emulator_run_cycles(emulator, options.max_cycles);
 
     int exit_code = 0;
 

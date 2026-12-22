@@ -30,6 +30,10 @@ enum {
 
 static const char *rom_path = "test_emulator_oam_bug_rom.gb";
 
+/* The console the cases run on, and the ROM's CGB flag. */
+static EmulatorModel model = EMULATOR_MODEL_DMG;
+static uint8_t cgb_flag;
+
 typedef struct SerialLog {
     uint8_t bytes[OAM_SIZE];
     size_t length;
@@ -119,6 +123,7 @@ static void run_case(const uint8_t *setup, size_t setup_size,
     n += sizeof(report);
     assert(n <= TABLE_ADDRESS);
     make_table(rom + TABLE_ADDRESS);
+    rom[0x0143] = cgb_flag;
     test_write_file(rom_path, rom, ROM_SIZE);
 
     SerialLog log;
@@ -126,6 +131,7 @@ static void run_case(const uint8_t *setup, size_t setup_size,
 
     assert(emulator != NULL);
     memset(&log, 0, sizeof(log));
+    emulator_set_model(emulator, model);
     emulator_set_serial_output(emulator, log_serial, &log);
     assert(emulator_load_rom(emulator, rom_path) == EMULATOR_OK);
     assert(emulator_run_cycles(emulator, 200000) == EMULATOR_OK);
@@ -296,6 +302,31 @@ static void test_non_causes(void)
     assert(DAMAGE(de_above, dec_de).count == 0);
 }
 
+/* The CGB does not have the bug, whatever it runs. */
+static void test_not_on_a_cgb(void)
+{
+    static const uint8_t flags[] = { 0x00, 0xC0 };
+    static const uint8_t hl_oam[] = { 0x21, 0x00, 0xFE };
+    static const uint8_t de_oam[] = { 0x11, 0x00, 0xFE };
+    static const uint8_t ld_a_hl[] = { 0x7E };
+    static const uint8_t ld_a_hli[] = { 0x2A };
+    static const uint8_t ld_hl_a[] = { 0x77 };
+    static const uint8_t inc_de[] = { 0x13 };
+
+    model = EMULATOR_MODEL_CGB;
+
+    for (size_t i = 0; i < sizeof(flags); i++) {
+        cgb_flag = flags[i];
+        assert(DAMAGE(hl_oam, ld_a_hl).count == 0);
+        assert(DAMAGE(hl_oam, ld_a_hli).count == 0);
+        assert(DAMAGE(hl_oam, ld_hl_a).count == 0);
+        assert(DAMAGE(de_oam, inc_de).count == 0);
+    }
+
+    model = EMULATOR_MODEL_DMG;
+    cgb_flag = 0;
+}
+
 int main(void)
 {
     test_inc_and_dec_rr();
@@ -303,6 +334,7 @@ int main(void)
     test_read_with_increment();
     test_push();
     test_non_causes();
+    test_not_on_a_cgb();
     remove(rom_path);
 
     printf("OAM bug tests passed!\n");

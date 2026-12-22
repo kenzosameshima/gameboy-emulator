@@ -87,6 +87,7 @@ typedef struct Cartridge {
     uint8_t *ram;
     size_t ram_size;
     bool has_battery;    /* the RAM (and clock) survive power off */
+    bool supports_cgb;   /* the header has the CGB flag, 0x80 or 0xC0 */
     bool requires_cgb;   /* the header says it does not run on a DMG */
 
     union {

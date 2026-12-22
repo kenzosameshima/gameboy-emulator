@@ -185,11 +185,13 @@ enum {
 
 /*
  * Fills VRAM the way the boot ROM leaves it: the logo from the cartridge
- * header (0104-0133) expanded into tiles 1 to 24, the (R) symbol as tile 25,
- * and the tile map rows at 9904 and 9924 that show them. Games that never
- * clear VRAM, and the test ROMs that use these tiles as pictures, see it.
+ * header (0104-0133) expanded into tiles 1 to 24 and the (R) symbol as tile
+ * 25, then the tile map rows at 9904 and 9924 that show them. Games that never
+ * clear VRAM, and the test ROMs that use these tiles as pictures, see it. The
+ * CGB leaves the tiles too, but rarely the map.
  */
-void ppu_load_boot_vram(Ppu *ppu, const uint8_t logo[PPU_LOGO_SIZE]);
+void ppu_load_boot_tiles(Ppu *ppu, const uint8_t logo[PPU_LOGO_SIZE]);
+void ppu_load_boot_map(Ppu *ppu);
 
 /*
  * VRAM, OAM and the registers FF40-FF45 and FF47-FF4B. `address` must be

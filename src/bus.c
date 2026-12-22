@@ -5,6 +5,7 @@
 #include <bus.h>
 #include <cartridge.h>
 #include <dma.h>
+#include <hardware.h>
 #include <joypad.h>
 #include <memory.h>
 #include <memory_map.h>
@@ -147,7 +148,8 @@ void bus_init(
     Ppu *ppu,
     Dma *dma,
     Joypad *joypad,
-    Apu *apu
+    Apu *apu,
+    const HardwareMode *hardware
 )
 {
     bus->cartridge = cartridge;
@@ -159,6 +161,7 @@ void bus_init(
     bus->dma = dma;
     bus->joypad = joypad;
     bus->apu = apu;
+    bus->hardware = hardware;
 }
 
 static uint8_t bus_read_region(Bus *bus, BusRegion region, uint16_t address)
@@ -214,9 +217,14 @@ static uint8_t bus_read_region(Bus *bus, BusRegion region, uint16_t address)
     return 0xFF;
 }
 
-static bool bus_on_oam(uint16_t address)
+/* The CPU put `address` on the bus. The CGB has no OAM bug, whatever it runs
+ * (Pan Docs, "OAM Corruption Bug"). */
+static void bus_oam_bug(Bus *bus, uint16_t address, PpuOamBug kind)
 {
-    return (address & 0xFF00) == PPU_OAM_START;
+    if ((address & 0xFF00) == PPU_OAM_START &&
+        !hardware_is_cgb(*bus->hardware)) {
+        ppu_oam_bug(bus->ppu, kind);
+    }
 }
 
 static uint8_t bus_read_value(Bus *bus, uint16_t address)
@@ -232,25 +240,19 @@ static uint8_t bus_read_value(Bus *bus, uint16_t address)
 
 uint8_t bus_read(Bus *bus, uint16_t address)
 {
-    if (bus_on_oam(address)) {
-        ppu_oam_bug(bus->ppu, PPU_OAM_BUG_READ);
-    }
+    bus_oam_bug(bus, address, PPU_OAM_BUG_READ);
 
     return bus_read_value(bus, address);
 }
 
 void bus_increment(Bus *bus, uint16_t address)
 {
-    if (bus_on_oam(address)) {
-        ppu_oam_bug(bus->ppu, PPU_OAM_BUG_WRITE);
-    }
+    bus_oam_bug(bus, address, PPU_OAM_BUG_WRITE);
 }
 
 uint8_t bus_read_increment(Bus *bus, uint16_t address)
 {
-    if (bus_on_oam(address)) {
-        ppu_oam_bug(bus->ppu, PPU_OAM_BUG_READ_INCREASE);
-    }
+    bus_oam_bug(bus, address, PPU_OAM_BUG_READ_INCREASE);
 
     return bus_read_value(bus, address);
 }
@@ -268,9 +270,7 @@ void bus_write(Bus *bus, uint16_t address, uint8_t value)
 {
     BusRegion region = bus_decode(address);
 
-    if (bus_on_oam(address)) {
-        ppu_oam_bug(bus->ppu, PPU_OAM_BUG_WRITE);
-    }
+    bus_oam_bug(bus, address, PPU_OAM_BUG_WRITE);
 
     if (bus_blocked_by_dma(bus, region)) {
         return;

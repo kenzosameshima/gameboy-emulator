@@ -1,0 +1,18 @@
+# Mooneye ROMs that are known to fail when the machine is a Game Boy Color, one
+# path per line relative to the suite. make mooneye-cgb (tools/mooneye.sh cgb)
+# exits 1 only for a failure that is not listed here, and reports listed ROMs
+# that now pass: delete their lines.
+#
+# Baseline when the CGB model was added: 83 of 86 ROMs pass.
+
+# Reads registers only the CGB has: FF4F, FF68, FF6A, FF72, FF73, FF75, FF76 and
+# FF77. They are not implemented and read FF. Every other register it checks is
+# right.
+misc/boot_hwio-C.gb
+
+# Writes the same registers and reads them back.
+misc/bits/unused_hwio-C.gb
+
+# On a CGB the mode 2 STAT interrupt of line 144 comes one M-cycle before the
+# VBlank interrupt. The PPU still has the DMG's timing.
+misc/ppu/vblank_stat_intr-C.gb

@@ -1,4 +1,5 @@
 #include <stdlib.h>
+#include <string.h>
 
 #include "emulator_internal.h"
 
@@ -31,7 +32,7 @@ static void emulator_tick(void *context, CpuCycles cycles)
 
 
 /* The boot ROM leaves the cartridge's logo in VRAM. */
-static void emulator_load_boot_vram(Emulator *emulator)
+static void emulator_load_boot_tiles(Emulator *emulator)
 {
     uint8_t logo[PPU_LOGO_SIZE];
 
@@ -41,12 +42,25 @@ static void emulator_load_boot_vram(Emulator *emulator)
             : cartridge_read(&emulator->cartridge, (uint16_t)(0x0104 + i));
     }
 
-    ppu_load_boot_vram(&emulator->ppu, logo);
+    ppu_load_boot_tiles(&emulator->ppu, logo);
+}
+
+/* The machine the wanted model gives with the loaded ROM. */
+static HardwareMode emulator_choose_hardware(const Emulator *emulator)
+{
+    bool made_for_cgb = emulator->cartridge.supports_cgb;
+
+    if (emulator->model == EMULATOR_MODEL_DMG ||
+        (emulator->model == EMULATOR_MODEL_AUTO && !made_for_cgb)) {
+        return HARDWARE_DMG;
+    }
+
+    return made_for_cgb ? HARDWARE_CGB : HARDWARE_CGB_COMPATIBILITY;
 }
 
 /*
- * Starts a new machine execution state. Does not touch the cartridge, the
- * serial output callback or the audio sample rate.
+ * Starts a new machine execution state on the console in `hardware`. Does not
+ * touch the cartridge, the serial output callback or the audio sample rate.
  */
 static void emulator_reset(Emulator *emulator)
 {
@@ -60,7 +74,7 @@ static void emulator_reset(Emulator *emulator)
     timer_power_on(&emulator->timer);
     ppu_init(&emulator->ppu, &emulator->interrupts);
     ppu_enter_boot_phase(&emulator->ppu);
-    emulator_load_boot_vram(emulator);
+    emulator_load_boot_tiles(emulator);
     dma_init(&emulator->dma, &emulator->bus, &emulator->ppu);
     joypad_init(&emulator->joypad, &emulator->interrupts);
     apu_init(&emulator->apu);
@@ -68,6 +82,13 @@ static void emulator_reset(Emulator *emulator)
     serial_reset(&emulator->serial);
     cpu_init(&emulator->cpu, &emulator->bus, &emulator->interrupts);
     cpu_set_tick_handler(&emulator->cpu, emulator_tick, emulator);
+
+    /* The components start as the DMG's boot ROM leaves them. */
+    if (hardware_is_cgb(emulator->hardware)) {
+        emulator_apply_cgb_boot_state(emulator);
+    } else {
+        ppu_load_boot_map(&emulator->ppu);
+    }
 
     emulator->cycles = 0;
     atomic_store(&emulator->running, false);
@@ -93,6 +114,8 @@ Emulator *emulator_create(void)
     atomic_init(&emulator->stop_requested, false);
     emulator->unsupported_cartridge = false;
     emulator->unsupported_cartridge_type = 0;
+    emulator->model = EMULATOR_MODEL_DMG;
+    emulator->hardware = HARDWARE_DMG;
     cartridge_init(&emulator->cartridge);
     interrupts_init(&emulator->interrupts);
     serial_init(&emulator->serial, &emulator->interrupts);
@@ -108,7 +131,8 @@ Emulator *emulator_create(void)
         &emulator->ppu,
         &emulator->dma,
         &emulator->joypad,
-        &emulator->apu
+        &emulator->apu,
+        &emulator->hardware
     );
 
     emulator_reset(emulator);
@@ -151,6 +175,7 @@ EmulatorStatus emulator_load_rom(
     }
 
     /* Loading a ROM starts a new machine execution state. */
+    emulator->hardware = emulator_choose_hardware(emulator);
     emulator_reset(emulator);
 
     return EMULATOR_OK;
@@ -395,6 +420,48 @@ static EmulatorStatus emulator_save_status(CartridgeSaveStatus status)
 }
 
 
+void emulator_set_model(Emulator *emulator, EmulatorModel model)
+{
+    if (emulator == NULL) {
+        return;
+    }
+
+    emulator->model = model;
+}
+
+
+bool emulator_model_from_name(const char *name, EmulatorModel *model)
+{
+    static const struct {
+        const char *name;
+        EmulatorModel model;
+    } models[] = {
+        { "auto", EMULATOR_MODEL_AUTO },
+        { "dmg", EMULATOR_MODEL_DMG },
+        { "cgb", EMULATOR_MODEL_CGB }
+    };
+
+    if (name == NULL || model == NULL) {
+        return false;
+    }
+
+    for (size_t i = 0; i < sizeof(models) / sizeof(models[0]); i++) {
+        if (strcmp(name, models[i].name) == 0) {
+            *model = models[i].model;
+            return true;
+        }
+    }
+
+    return false;
+}
+
+
+bool emulator_is_cgb(const Emulator *emulator)
+{
+    return emulator != NULL && hardware_is_cgb(emulator->hardware);
+}
+
+
 bool emulator_requires_cgb(const Emulator *emulator)
 {
     return emulator != NULL && emulator->cartridge.rom != NULL &&
@@ -492,6 +559,9 @@ const char *emulator_status_string(EmulatorStatus status)
 
         case EMULATOR_ERROR_STATE_INVALID:
             return "the save state is damaged or in an unsupported version";
+
+        case EMULATOR_ERROR_STATE_WRONG_MODEL:
+            return "the save state was made on another Game Boy model";
     }
 
     return "unknown status";

@@ -4,7 +4,7 @@
  * frame rate.
  *
  * Usage: gameboy-sdl [<rom>] [--scale N] [--gray] [--frames N] [--no-save]
- *                    [--mute]
+ *                    [--mute] [--model auto|dmg|cgb]
  *
  * Without a ROM the window waits for one: drop a ROM file on it. A ROM
  * dropped while a game runs replaces it, after the old game's battery save
@@ -15,6 +15,8 @@
  *   --frames N  exit after N frames (for smoke tests)
  *   --no-save   do not load or write the battery save
  *   --mute      no sound
+ *   --model M   the console: dmg (the default), cgb for a Game Boy Color, whose
+ *               support is incomplete, or auto to go by the ROM's header
  *
  * Sound is played through SDL's audio queue, and the machine is paced by how
  * much is queued, so picture and sound stay together. Without an audio device
@@ -408,6 +410,7 @@ typedef struct Options {
     const uint32_t *palette;
     int save;               /* load and write the battery save */
     int audio;              /* play sound */
+    EmulatorModel model;
 } Options;
 
 static int parse_options(int argc, char **argv, Options *options)
@@ -418,6 +421,7 @@ static int parse_options(int argc, char **argv, Options *options)
     options->palette = PALETTE_GREEN;
     options->save = 1;
     options->audio = 1;
+    options->model = EMULATOR_MODEL_DMG;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--scale") == 0 && i + 1 < argc) {
@@ -434,6 +438,10 @@ static int parse_options(int argc, char **argv, Options *options)
             options->save = 0;
         } else if (strcmp(argv[i], "--mute") == 0) {
             options->audio = 0;
+        } else if (strcmp(argv[i], "--model") == 0 && i + 1 < argc) {
+            if (!emulator_model_from_name(argv[++i], &options->model)) {
+                return 0;
+            }
         } else if (argv[i][0] != '-' && options->rom == NULL) {
             options->rom = argv[i];
         } else {
@@ -553,6 +561,12 @@ typedef struct Game {
     bool backed_up;         /* backup_path has the save from before a load */
 } Game;
 
+/* The game is made for a Game Boy Color only, and the machine is not one. */
+static bool lacks_cgb(const Emulator *emulator)
+{
+    return emulator_requires_cgb(emulator) && !emulator_is_cgb(emulator);
+}
+
 /*
  * Puts `rom` in the machine and picks up the battery save the last session
  * left. If the ROM does not load, the machine and `game` keep the game they
@@ -589,7 +603,7 @@ static bool load_game(Emulator *emulator, Game *game, const char *rom,
 
     /* Not a message box: the game still runs, and a smoke test must not
      * wait for someone to close it. The window title says it too. */
-    if (emulator_requires_cgb(emulator)) {
+    if (lacks_cgb(emulator)) {
         fprintf(stderr, "Warning: %s needs a Game Boy Color and may not work\n",
                 rom);
     }
@@ -720,7 +734,7 @@ static void load_state(Emulator *emulator, Game *game, SDL_Window *window)
     }
 }
 
-static void set_title(SDL_Window *window, const char *rom, bool requires_cgb)
+static void set_title(SDL_Window *window, const char *rom, bool needs_cgb)
 {
     char title[256];
 
@@ -731,7 +745,7 @@ static void set_title(SDL_Window *window, const char *rom, bool requires_cgb)
 
     /* The name is cut short so the note and the pause mark still fit. */
     snprintf(title, sizeof(title), "Game Boy - %.180s%s", base_name(rom),
-             requires_cgb ? " (needs Game Boy Color)" : "");
+             needs_cgb ? " (needs Game Boy Color)" : "");
     SDL_SetWindowTitle(window, title);
 }
 
@@ -770,7 +784,7 @@ static void change_game(Emulator *emulator, Game *game, const char *rom,
     }
 
     if (load_game(emulator, game, rom, options, window)) {
-        set_title(window, rom, emulator_requires_cgb(emulator));
+        set_title(window, rom, lacks_cgb(emulator));
     }
 }
 
@@ -930,7 +944,7 @@ static int run(
     }
 
     set_title(window, game->loaded ? options->rom : NULL,
-              emulator_requires_cgb(emulator));
+              lacks_cgb(emulator));
 
     SDL_Renderer *renderer = SDL_CreateRenderer(
         window, -1, SDL_RENDERER_ACCELERATED
@@ -1149,7 +1163,7 @@ int main(int argc, char **argv)
 
     if (!parse_options(argc, argv, &options)) {
         report(NULL, "Usage: %s [<rom>] [--scale N] [--gray] [--frames N] "
-               "[--no-save] [--mute]", argv[0]);
+               "[--no-save] [--mute] [--model auto|dmg|cgb]", argv[0]);
         return 1;
     }
 
@@ -1159,6 +1173,9 @@ int main(int argc, char **argv)
         report(NULL, "Failed to create emulator");
         return 1;
     }
+
+    /* For every game, also those dropped on the window later. */
+    emulator_set_model(emulator, options.model);
 
     Game game = { 0 };
 

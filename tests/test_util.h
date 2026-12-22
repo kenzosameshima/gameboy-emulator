@@ -12,6 +12,7 @@
 #include <cartridge.h>
 #include <cpu.h>
 #include <dma.h>
+#include <hardware.h>
 #include <interrupts.h>
 #include <joypad.h>
 #include <memory.h>
@@ -38,6 +39,7 @@ static inline void test_write_file(
  * other devices answer on the bus but stand still unless a test steps them.
  */
 typedef struct TestMachine {
+    HardwareMode hardware;
     Cartridge cartridge;
     Memory memory;
     InterruptRegisters interrupts;
@@ -75,6 +77,7 @@ static inline void test_machine_reset_cpu(TestMachine *machine)
 
 static inline void test_machine_init(TestMachine *machine)
 {
+    machine->hardware = HARDWARE_DMG;
     cartridge_init(&machine->cartridge);
     machine->cartridge.rom_size = 0x8000;
     machine->cartridge.rom = calloc(
@@ -101,7 +104,8 @@ static inline void test_machine_init(TestMachine *machine)
         &machine->ppu,
         &machine->dma,
         &machine->joypad,
-        &machine->apu
+        &machine->apu,
+        &machine->hardware
     );
     dma_init(&machine->dma, &machine->bus, &machine->ppu);
 

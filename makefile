@@ -55,6 +55,7 @@ BUILD = build
 # Everything except main.c: the machine core, shared by the game, the
 # tools and every test.
 CORE_SRC = src/emulator.c \
+	       src/emulator_boot_cgb.c \
 	       src/emulator_state.c \
 	       src/state_io.c \
 	       src/cpu.c \
@@ -98,7 +99,7 @@ SDL_LIBS := $(shell pkg-config --libs sdl2 2>/dev/null)
 
 # The front-end tests require SDL headers and linking.
 SDL_TEST_SRC = tests/test_sdl_audio.c tests/test_sdl_input.c \
-	       tests/test_sdl_state.c
+	       tests/test_sdl_state.c tests/test_sdl_model.c
 TEST_SRC = $(filter-out $(SDL_TEST_SRC),$(wildcard tests/test_*.c))
 ifneq ($(SDL_LIBS),)
 TEST_SRC += $(SDL_TEST_SRC)
@@ -120,7 +121,7 @@ ROM_TESTS = roms/[0-9]*.gb roms/cpu_instrs.gb roms/mem_timing.gb \
 	    roms/dmg_sound/*.gb
 
 
-.PHONY: all clean test rom-test check sdl mooneye microtest mealybug blargg
+.PHONY: all clean test rom-test check sdl mooneye mooneye-cgb microtest mealybug blargg
 
 # Keep object files between runs so unchanged tests are not rebuilt.
 .SECONDARY:
@@ -198,11 +199,13 @@ test: $(TEST_BIN)
 	done
 
 
-# Runs every test ROM under a cycle budget and checks for "Passed".
+# Runs every test ROM under a cycle budget and checks for "Passed". The model
+# is given, here and in the scripts below, so that the suites do not depend on
+# the default.
 rom-test: $(ROM_TEST)
 	@status=0; \
 	for rom in $(ROM_TESTS); do \
-		$(ROM_TEST) "$$rom" || status=1; \
+		$(ROM_TEST) "$$rom" --model dmg || status=1; \
 	done; \
 	exit $$status
 
@@ -211,11 +214,16 @@ rom-test: $(ROM_TEST)
 check: test rom-test
 
 
-# The Mooneye test suite, DMG ROMs only. Downloads it into roms/mooneye on
+# The Mooneye test suite: the ROMs that apply to a DMG, or those that apply to
+# a Game Boy Color with a CPU CGB C. Downloads it into roms/mooneye on
 # first use; see tools/mooneye.sh. Not part of check because it needs the
 # network and not every ROM passes yet.
 mooneye: $(ROM_TEST)
-	tools/mooneye.sh $(ROM_TEST)
+	tools/mooneye.sh dmg $(ROM_TEST)
+
+
+mooneye-cgb: $(ROM_TEST)
+	tools/mooneye.sh cgb $(ROM_TEST)
 
 
 # The gbmicrotest ROMs, checked on a real DMG. Downloads the test ROM

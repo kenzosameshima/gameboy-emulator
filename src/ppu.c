@@ -335,7 +335,7 @@ void ppu_enter_boot_phase(Ppu *ppu)
     ppu_update_stat_line(ppu);
 }
 
-void ppu_load_boot_vram(Ppu *ppu, const uint8_t logo[PPU_LOGO_SIZE])
+void ppu_load_boot_tiles(Ppu *ppu, const uint8_t logo[PPU_LOGO_SIZE])
 {
     /* The (R) symbol, one row per byte, in the boot ROM at 00D8. */
     static const uint8_t registered[8] = {
@@ -371,7 +371,10 @@ void ppu_load_boot_vram(Ppu *ppu, const uint8_t logo[PPU_LOGO_SIZE])
         ppu->vram[tile_byte] = registered[i];
         tile_byte += 2;
     }
+}
 
+void ppu_load_boot_map(Ppu *ppu)
+{
     /* Tiles 1 to 12, then the (R), on map row 8 and 13 to 24 on row 9. */
     for (unsigned i = 0; i < 12; i++) {
         ppu->vram[0x1904 + i] = (uint8_t)(1 + i);

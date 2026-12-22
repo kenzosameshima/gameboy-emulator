@@ -18,7 +18,10 @@
  *
  * The run stops as soon as a verdict is seen.
  *
- * Usage: rom_test <rom> [max T-cycles] [--microtest]
+ * Usage: rom_test <rom> [max T-cycles] [--microtest] [--model auto|dmg|cgb]
+ *
+ * The model is the console to run the ROM on, a DMG unless given.
+ *
  * Exit code: 0 if the ROM passed, 1 otherwise.
  */
 
@@ -224,10 +227,16 @@ int main(int argc, char **argv)
     int microtest = 0;
     const char *rom = NULL;
     const char *cycles_text = NULL;
+    EmulatorModel model = EMULATOR_MODEL_DMG;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--microtest") == 0) {
             microtest = 1;
+        } else if (strcmp(argv[i], "--model") == 0 && i + 1 < argc) {
+            if (!emulator_model_from_name(argv[++i], &model)) {
+                rom = NULL;
+                break;
+            }
         } else if (rom == NULL) {
             rom = argv[i];
         } else if (cycles_text == NULL) {
@@ -241,7 +250,8 @@ int main(int argc, char **argv)
     if (rom == NULL) {
         fprintf(
             stderr,
-            "Usage: %s <rom> [max T-cycles] [--microtest]\n",
+            "Usage: %s <rom> [max T-cycles] [--microtest] "
+            "[--model auto|dmg|cgb]\n",
             argv[0]
         );
         return 1;
@@ -272,6 +282,7 @@ int main(int argc, char **argv)
     }
 
     capture->emulator = emulator;
+    emulator_set_model(emulator, model);
     emulator_set_serial_output(emulator, capture_byte, capture);
 
     EmulatorStatus status = emulator_load_rom(emulator, rom);
