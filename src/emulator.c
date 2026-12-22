@@ -64,7 +64,7 @@ static HardwareMode emulator_choose_hardware(const Emulator *emulator)
  */
 static void emulator_reset(Emulator *emulator)
 {
-    memory_init(&emulator->memory);
+    memory_init(&emulator->memory, &emulator->hardware);
     interrupts_init(&emulator->interrupts);
 
     /* The boot ROM leaves with the first VBlank still pending. */

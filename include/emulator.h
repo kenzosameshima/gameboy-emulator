@@ -100,7 +100,8 @@ Emulator *emulator_create(void);
  * runs now does not change. The choice stays for every later load.
  *
  * The default is EMULATOR_MODEL_DMG, because CGB support is incomplete: a CGB
- * starts as the real one does, but has none of its new features yet.
+ * starts as the real one does and has its extra memory, but no colours or
+ * double speed yet.
  */
 void emulator_set_model(Emulator *emulator, EmulatorModel model);
 

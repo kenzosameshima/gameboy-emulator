@@ -16,6 +16,7 @@ enum {
     PPU_VRAM_START = 0x8000,
     PPU_VRAM_END = 0x9FFF,
     PPU_VRAM_SIZE = 0x2000,
+    PPU_VRAM_BANKS = 2,         /* a DMG has the first only */
 
     PPU_OAM_START = 0xFE00,
     PPU_OAM_END = 0xFE9F,
@@ -33,6 +34,8 @@ enum {
     PPU_OBP1_ADDRESS = 0xFF49,
     PPU_WY_ADDRESS = 0xFF4A,
     PPU_WX_ADDRESS = 0xFF4B,
+    /* The CGB's video RAM bank. */
+    PPU_VBK_ADDRESS = 0xFF4F,
 
     PPU_DOTS_PER_LINE = 456,
     PPU_LINES_PER_FRAME = 154
@@ -93,7 +96,8 @@ enum {
 };
 
 typedef struct Ppu {
-    uint8_t vram[PPU_VRAM_SIZE];
+    /* Bank 0, then bank 1. The renderer reads bank 0 only. */
+    uint8_t vram[PPU_VRAM_BANKS * PPU_VRAM_SIZE];
     uint8_t oam[PPU_OAM_SIZE];
 
     /* One value per pixel, row-major, as emulator_framebuffer() gives it. */
@@ -110,6 +114,7 @@ typedef struct Ppu {
     uint8_t obp1;
     uint8_t wy;
     uint8_t wx;
+    uint8_t vbk;            /* the bank the CPU and the OAM DMA see */
 
     PpuMode mode;
     uint16_t line_dot;      /* dots into the current line, 0-455 */
@@ -200,8 +205,8 @@ void ppu_load_boot_tiles(Ppu *ppu, const uint8_t logo[PPU_LOGO_SIZE]);
 void ppu_load_boot_map(Ppu *ppu);
 
 /*
- * VRAM, OAM and the registers FF40-FF45 and FF47-FF4B. `address` must be
- * one of those; the Bus routes only those.
+ * VRAM, OAM and the registers FF40-FF45, FF47-FF4B and FF4F. `address` must
+ * be one of those; the Bus routes only those.
  */
 uint8_t ppu_read(const Ppu *ppu, uint16_t address);
 void ppu_write(Ppu *ppu, uint16_t address, uint8_t value);
