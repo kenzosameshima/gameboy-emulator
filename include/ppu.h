@@ -117,6 +117,9 @@ typedef struct Ppu {
     uint16_t drawing_end_dot;   /* dot of the line where mode 3 ends */
     bool ly_advanced;           /* LY already shows the next line (from dot 452) */
     bool pre_draw;              /* first line after LCD on, before drawing starts */
+    bool lcd_on_line;           /* the first line after LCD on, 2 dots short */
+    bool render_pending;        /* drawing just ended, but a palette write now
+                                   still reaches the last pixel */
     bool oam_pulse;             /* the mode 2 interrupt condition, high only
                                    in the last 4 dots of the line before */
     bool hblank_late;           /* HBlank began in the last 2 dots of its cycle */
@@ -134,19 +137,20 @@ typedef struct Ppu {
 
 /*
  * The picture processing unit: VRAM, OAM, the LCD registers, the mode
- * state machine (456 dots per line, 154 lines, OAM scan then drawing then
- * HBlank, then VBlank), the VBlank and STAT interrupts, and the scanline
+ * state machine (456 dots per line, 454 for the first after the LCD is
+ * switched on, 154 lines, OAM scan then drawing then HBlank, then VBlank),
+ * the VBlank and STAT interrupts, and the scanline
  * renderer.
  *
  * Time comes from ppu_step() in T-cycles, which are dots. Each visible
- * line is rendered when drawing ends. A background tile fetcher and pixel
- * FIFO produce the background: each tile is read at its own dots, with the
+ * line is rendered when drawing ends. A tile fetcher and pixel FIFO produce
+ * the background and the window: each tile is read at its own dots, with the
  * scroll registers and the map and tile data selects as they were then, and
  * pixel x comes out at dot 92 + SCX mod 8 + x. The palettes and the BG and
  * OBJ enable bits are those in force at the pixel's dot, from a log of the
  * writes made during the line, and so are WX and the window enable bit that
- * start the window, which delays its pixels by 6 dots; its tiles are read at
- * their own dots like the background's. The line's sprites are picked at the
+ * start the window, which restarts the fetcher and so delays its pixels by 6
+ * dots. The line's sprites are picked at the
  * start of drawing and fetched through the FIFO: reaching one stops the
  * pixels until the fetcher has its next tile, then for the 6 dots of the
  * sprite's own fetch, which reads the sprite size for each byte of the row.
@@ -168,8 +172,9 @@ void ppu_reset(Ppu *ppu);
  * Moves a reset PPU to where the boot ROM leaves it when the cartridge starts
  * running: in VBlank, 58 dots before the first frame, which is dot 398 of
  * line 153. The two dots past a whole M-cycle are the PPU's alignment to the
- * CPU clock after the boot ROM; switching the LCD on aligns it to a cycle
- * instead. Measured with the gbmicrotest power-on and HBlank ROMs.
+ * CPU clock after the boot ROM. Switching the LCD on starts a line on a whole
+ * cycle, but that line is 2 dots short, so the ones after it are aligned the
+ * same way. Measured with the gbmicrotest power-on and HBlank ROMs.
  */
 void ppu_enter_boot_phase(Ppu *ppu);
 

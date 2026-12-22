@@ -608,7 +608,11 @@ static void test_lcd_off_blanks_the_screen(void)
     expect_blank(0, 0, 160, 144, 0);
 }
 
-/* Steps to dot `dot` of line `ly`, in M-cycles of 4 dots. */
+/*
+ * Steps to dot `dot` of line `ly`, in M-cycles of 4 dots. The first line after
+ * the LCD is switched on is 2 dots short, so on every line after it the
+ * M-cycles start at dots 2, 6, 10 and so on.
+ */
 static void run_to(unsigned ly, unsigned dot)
 {
     while (ppu.ly != ly || ppu.line_dot != dot) {
@@ -626,7 +630,7 @@ static void finish_frame(void)
 /*
  * Registers written while a line is drawn change the pixels still to come.
  * Pixel x comes out at dot 92 + x, and a palette write made in the M-cycle
- * that starts at dot D takes hold at D + 1; for that one dot it reads as the
+ * that starts at dot D takes hold at D - 1; for that one dot it reads as the
  * old and the new value ORed, so setting a palette starts one pixel earlier
  * than undoing it would.
  */
@@ -637,9 +641,9 @@ static void test_palette_written_during_a_line(void)
     ppu_write(&ppu, PPU_BGP_ADDRESS, 0x04);     /* color 1 is shade 1 */
     ppu_write(&ppu, PPU_LCDC_ADDRESS, (uint8_t)(LCD_ON | BG_ON | TILES_UNSIGNED));
 
-    run_to(1, 100);
+    run_to(1, 102);
     ppu_write(&ppu, PPU_BGP_ADDRESS, 0x08);     /* shade 2; glitch is 0x0C */
-    run_to(1, 112);
+    run_to(1, 114);
     ppu_write(&ppu, PPU_BGP_ADDRESS, 0x04);
     finish_frame();
 
@@ -658,6 +662,31 @@ static void test_palette_written_during_a_line(void)
     assert(pixel(10, 2) == 1);
 }
 
+/*
+ * With SCX 2 the last pixel comes out at dot 92 + 2 + 159 = 253 and drawing
+ * ends at 254, where an M-cycle starts. A palette write in that M-cycle glitches
+ * at 253, so it still reaches the last pixel; one in the next does not.
+ */
+static void test_palette_write_reaches_the_last_pixel(void)
+{
+    for (unsigned late = 0; late < 2; late++) {
+        begin();
+        put_solid_tile(0, 1);
+        ppu_write(&ppu, PPU_BGP_ADDRESS, 0x04);     /* color 1 is shade 1 */
+        ppu_write(&ppu, PPU_SCX_ADDRESS, 2);
+        ppu_write(&ppu, PPU_LCDC_ADDRESS,
+                  (uint8_t)(LCD_ON | BG_ON | TILES_UNSIGNED));
+
+        run_to(1, 254 + 4 * late);
+        ppu_write(&ppu, PPU_BGP_ADDRESS, 0x08);     /* the glitch is 0x0C */
+        finish_frame();
+
+        assert(pixel(158, 1) == 1);
+        assert(pixel(159, 1) == (late == 0 ? 3 : 1));
+        assert(pixel(0, 2) == 2);
+    }
+}
+
 /* A sprite fetch stalls the pixels from its position on, so they come out
  * later and see palette writes that the unstalled ones would not. */
 static void test_sprite_stall_delays_its_pixels(void)
@@ -668,7 +697,7 @@ static void test_sprite_stall_delays_its_pixels(void)
     ppu_write(&ppu, PPU_OBP0_ADDRESS, 0x04);    /* color 1 is shade 1 */
     ppu_write(&ppu, PPU_LCDC_ADDRESS, (uint8_t)(LCD_ON | OBJ_ON));
 
-    run_to(1, 100);
+    run_to(1, 102);
     ppu_write(&ppu, PPU_OBP0_ADDRESS, 0x08);    /* shade 2 from dot 102 */
     finish_frame();
 
@@ -682,14 +711,14 @@ static void test_sprite_stall_delays_its_pixels(void)
     }
 }
 
-/* LCDC takes hold 2 dots into its M-cycle, one more than a palette. */
+/* LCDC takes hold on the dot its M-cycle starts, 1 later than a palette. */
 static void test_lcdc_written_during_a_line(void)
 {
     begin();
     put_solid_tile(0, 3);
     ppu_write(&ppu, PPU_LCDC_ADDRESS, (uint8_t)(LCD_ON | BG_ON | TILES_UNSIGNED));
 
-    run_to(1, 100);
+    run_to(1, 102);
     ppu_write(&ppu, PPU_LCDC_ADDRESS, (uint8_t)(LCD_ON | TILES_UNSIGNED));
     finish_frame();
 
@@ -742,7 +771,7 @@ static void test_scx_written_during_a_line(void)
     fill_row(MAP_LOW, 0, cycling_tile);
     ppu_write(&ppu, PPU_LCDC_ADDRESS, (uint8_t)(LCD_ON | BG_ON | TILES_UNSIGNED));
 
-    run_to(1, 96);
+    run_to(1, 98);
     ppu_write(&ppu, PPU_SCX_ADDRESS, 8);        /* one tile column to the right */
     finish_frame();
 
@@ -761,7 +790,7 @@ static void test_scy_written_during_a_line(void)
     fill_row(MAP_LOW, 1, tile_two);
     ppu_write(&ppu, PPU_LCDC_ADDRESS, (uint8_t)(LCD_ON | BG_ON | TILES_UNSIGNED));
 
-    run_to(1, 96);
+    run_to(1, 98);
     ppu_write(&ppu, PPU_SCY_ADDRESS, 8);        /* one tile row down */
     finish_frame();
 
@@ -783,7 +812,7 @@ static void test_scy_written_during_tile_0s_fetch(void)
     fill_row(MAP_LOW, 1, tile_two);
     ppu_write(&ppu, PPU_LCDC_ADDRESS, (uint8_t)(LCD_ON | BG_ON | TILES_UNSIGNED));
 
-    run_to(1, 84);
+    run_to(1, 86);
     ppu_write(&ppu, PPU_SCY_ADDRESS, 8);        /* one tile row down */
     finish_frame();
 
@@ -800,7 +829,7 @@ static void test_map_select_written_during_a_line(void)
     fill_row(MAP_HIGH, 0, tile_two);
     ppu_write(&ppu, PPU_LCDC_ADDRESS, (uint8_t)(LCD_ON | BG_ON | TILES_UNSIGNED));
 
-    run_to(1, 96);
+    run_to(1, 98);
     ppu_write(&ppu, PPU_LCDC_ADDRESS,
               (uint8_t)(LCD_ON | BG_ON | TILES_UNSIGNED | BG_MAP_HIGH));
     finish_frame();
@@ -820,7 +849,7 @@ static void test_tile_data_select_written_during_a_line(void)
     fill_row(MAP_LOW, 0, tile_one);
     ppu_write(&ppu, PPU_LCDC_ADDRESS, (uint8_t)(LCD_ON | BG_ON | TILES_UNSIGNED));
 
-    run_to(1, 96);
+    run_to(1, 98);
     ppu_write(&ppu, PPU_LCDC_ADDRESS, (uint8_t)(LCD_ON | BG_ON));
     finish_frame();
 
@@ -831,8 +860,8 @@ static void test_tile_data_select_written_during_a_line(void)
 /*
  * The window starts where WX equals the pixel counter plus 7, with WX as it is
  * when the pixel comes out, not as it is when the line ends. A WX write takes
- * hold 3 dots into its M-cycle. For WX below 7 the match comes in the dots
- * before the first pixel: counter -3 for WX 4, at dot 89.
+ * hold on the dot its M-cycle starts. For WX below 7 the match comes in the
+ * dots before the first pixel: counter -3 for WX 4, at dot 89.
  */
 static void window_setup(uint8_t wx)
 {
@@ -852,9 +881,9 @@ static void test_wx_written_before_the_window_starts(void)
 {
     window_setup(167);                          /* off the right edge */
 
-    run_to(1, 100);
-    ppu_write(&ppu, PPU_WX_ADDRESS, 47);        /* from dot 103, pixel 40 */
-    run_to(1, 160);
+    run_to(1, 102);
+    ppu_write(&ppu, PPU_WX_ADDRESS, 47);        /* from dot 102, before pixel 40 */
+    run_to(1, 162);
     ppu_write(&ppu, PPU_WX_ADDRESS, 167);       /* too late to matter */
     finish_frame();
 
@@ -867,8 +896,8 @@ static void test_wx_below_seven_matches_before_the_first_pixel(void)
 {
     window_setup(4);                            /* 3 pixels of window cut */
 
-    run_to(1, 84);
-    ppu_write(&ppu, PPU_WX_ADDRESS, 100);       /* from dot 87: before the match */
+    run_to(1, 86);
+    ppu_write(&ppu, PPU_WX_ADDRESS, 100);       /* from dot 86: before the match */
     finish_frame();
 
     assert(pixel(0, 1) == 1);                   /* no window at the start... */
@@ -877,8 +906,8 @@ static void test_wx_below_seven_matches_before_the_first_pixel(void)
 
     window_setup(4);
 
-    run_to(1, 88);
-    ppu_write(&ppu, PPU_WX_ADDRESS, 100);       /* from dot 91: after the match */
+    run_to(1, 90);
+    ppu_write(&ppu, PPU_WX_ADDRESS, 100);       /* from dot 90: after the match */
     finish_frame();
 
     assert(pixel(0, 1) == 2);                   /* WX 4 matched at dot 89 */
@@ -888,14 +917,14 @@ static void test_wx_below_seven_matches_before_the_first_pixel(void)
 /*
  * Starting the window restarts the fetcher, so its pixels come out 6 dots
  * later than the background's would: pixel x at dot 98 + x for WX 7. A BGP
- * write in the M-cycle starting at dot 100 glitches at dot 101, which is
+ * write in the M-cycle starting at dot 102 glitches at dot 101, which is
  * pixel 3, and holds from dot 102.
  */
 static void test_window_pixels_start_6_dots_late(void)
 {
     window_setup(7);
 
-    run_to(1, 100);
+    run_to(1, 102);
     ppu_write(&ppu, PPU_BGP_ADDRESS, 0x00);     /* every color is shade 0 */
     finish_frame();
 
@@ -910,12 +939,12 @@ static void test_window_pixels_start_6_dots_late(void)
  * 6 dots later, and each later tile from the dot after the last pixel of the
  * tile two before it. WX 7 starts the window at dot 92, so tile 0's number is
  * read at 93 and tile 1's at 99; an LCDC write in the M-cycle starting at dot
- * 96 takes hold at dot 98, between the two.
+ * 98 takes hold there, between the two.
  *
  * A sprite at the window's first pixel is fetched after the window's tile 0
  * and holds pixel 0 back, but no fetch moves: the picture is the same.
  */
-static void window_map_select_written_at_96(bool sprite_at_column_0)
+static void window_map_select_written_at_98(bool sprite_at_column_0)
 {
     window_setup(7);
 
@@ -926,7 +955,7 @@ static void window_map_select_written_at_96(bool sprite_at_column_0)
                             WINDOW_ON | WINDOW_MAP_HIGH));
     }
 
-    run_to(1, 96);
+    run_to(1, 98);
     ppu_write(&ppu, PPU_LCDC_ADDRESS,
               (uint8_t)(LCD_ON | BG_ON | OBJ_ON | TILES_UNSIGNED | WINDOW_ON));
     finish_frame();
@@ -939,8 +968,8 @@ static void window_map_select_written_at_96(bool sprite_at_column_0)
 
 static void test_window_map_select_written_during_a_line(void)
 {
-    window_map_select_written_at_96(false);
-    window_map_select_written_at_96(true);
+    window_map_select_written_at_98(false);
+    window_map_select_written_at_98(true);
 }
 
 /*
@@ -957,7 +986,7 @@ static void test_window_tile_fetch_not_moved_by_a_sprite_stall(void)
               (uint8_t)(LCD_ON | BG_ON | OBJ_ON | TILES_UNSIGNED | WINDOW_ON |
                         WINDOW_MAP_HIGH));
 
-    run_to(1, 100);
+    run_to(1, 102);
     ppu_write(&ppu, PPU_LCDC_ADDRESS,
               (uint8_t)(LCD_ON | BG_ON | OBJ_ON | TILES_UNSIGNED | WINDOW_ON));
     finish_frame();
@@ -965,6 +994,54 @@ static void test_window_tile_fetch_not_moved_by_a_sprite_stall(void)
     assert(pixel(8, 1) == 2);                   /* tile 1 from map 9C00 */
     assert(pixel(15, 1) == 2);
     assert(pixel(16, 1) == 1);                  /* tile 2 from map 9800 */
+}
+
+/*
+ * A sprite over the window waits for the window's tile, not for the background
+ * tile it hides. WX 10 starts the window at pixel 3, so its tiles begin at
+ * pixels 3 and 11 and pixel x comes out at dot 98 + x; the background's would
+ * begin at 8 and 16.
+ *
+ * A sprite at column 11 is over the first pixel of window tile 1, so it costs
+ * 6 + 5 dots and that pixel comes out at 109 + 11 = 120 (3 pixels into a
+ * background tile, it would cost 8 and the pixel come out at 117). A sprite at
+ * column 3 is over the window's own first pixel: 101 + 11 = 112, not 109. The
+ * BGP write in the M-cycle at dot `dot` glitches 1 dot before it.
+ */
+static void sprite_over_window(uint8_t column, unsigned dot)
+{
+    begin();
+    put_solid_tile(1, 1);
+    fill_row(MAP_LOW, 0, tile_one);
+    put_sprite(0, 17, (uint8_t)(column + 8), 0, 0);     /* transparent */
+    ppu_write(&ppu, PPU_WY_ADDRESS, 0);
+    ppu_write(&ppu, PPU_WX_ADDRESS, 10);
+    ppu_write(&ppu, PPU_LCDC_ADDRESS,
+              (uint8_t)(LCD_ON | BG_ON | OBJ_ON | TILES_UNSIGNED | WINDOW_ON));
+
+    run_to(1, dot);
+    ppu_write(&ppu, PPU_BGP_ADDRESS, 0xE8);     /* color 1 is shade 2 */
+    finish_frame();
+}
+
+static void test_sprite_over_the_window_waits_for_its_tile(void)
+{
+    sprite_over_window(11, 118);
+    assert(pixel(10, 1) == 1);                  /* dot 108 */
+    assert(pixel(11, 1) == 2);                  /* dot 120; at 117, 3 */
+
+    sprite_over_window(11, 122);
+    assert(pixel(11, 1) == 1);                  /* dot 120 */
+    assert(pixel(12, 1) == 3);                  /* dot 121: E4 | E8 */
+    assert(pixel(13, 1) == 2);
+
+    sprite_over_window(3, 110);
+    assert(pixel(2, 1) == 1);                   /* dot 94, background */
+    assert(pixel(3, 1) == 2);                   /* dot 112; at 109, 3 */
+
+    sprite_over_window(3, 114);
+    assert(pixel(3, 1) == 1);                   /* dot 112 */
+    assert(pixel(4, 1) == 3);                   /* dot 113: E4 | E8 */
 }
 
 /*
@@ -982,7 +1059,7 @@ static void test_window_tile_data_select_written_during_tile_0s_fetch(void)
     put_tile_at(0x1010, signed_tile);           /* 9010, the signed tile 1 */
     fill_row(MAP_HIGH, 0, tile_one);
 
-    run_to(1, 92);
+    run_to(1, 94);
     ppu_write(&ppu, PPU_LCDC_ADDRESS,
               (uint8_t)(LCD_ON | BG_ON | WINDOW_ON | WINDOW_MAP_HIGH));
     finish_frame();
@@ -995,8 +1072,8 @@ static void test_window_tile_data_select_written_during_tile_0s_fetch(void)
  * A sprite at OAM X = 24 (screen column 16) is reached at dot 92 + 16 = 108,
  * when the fetcher has just started tile 2; its fetch waits until dot 113 and
  * reads the low byte of its row at dot 117 and the high byte at dot 119, each
- * with the sprite size (LCDC bit 2) as it is then. An LCDC write takes hold 2
- * dots into its M-cycle. A Y-flipped sprite shows tile 2 (color 1: low byte
+ * with the sprite size (LCDC bit 2) as it is then. An LCDC write takes hold on
+ * the dot its M-cycle starts. A Y-flipped sprite shows tile 2 (color 1: low byte
  * FF, high byte 00) when it is 8 pixels tall and tile 3 (color 2: low byte 00,
  * high byte FF) when it is 16.
  */
@@ -1025,14 +1102,14 @@ static uint8_t sprite_pixel_after_size_write(unsigned dot)
 static void test_sprite_size_written_during_a_line(void)
 {
     /* Taking hold at 114, before both reads: 8x16, tile 3. */
-    assert(sprite_pixel_after_size_write(112) == 2);
+    assert(sprite_pixel_after_size_write(114) == 2);
 
     /* At 118, between them: the low byte of tile 2 and the high byte of
      * tile 3, so color 3. */
-    assert(sprite_pixel_after_size_write(116) == 3);
+    assert(sprite_pixel_after_size_write(118) == 3);
 
     /* At 122, after both: still 8x8, tile 2. */
-    assert(sprite_pixel_after_size_write(120) == 1);
+    assert(sprite_pixel_after_size_write(122) == 1);
 }
 
 /*
@@ -1047,7 +1124,7 @@ static void test_obj_enabled_during_a_line_before_a_sprite_is_fetched(void)
     put_sprite(0, 16, 24, 2, 0);
     ppu_write(&ppu, PPU_LCDC_ADDRESS, (uint8_t)(LCD_ON | BG_ON | TILES_UNSIGNED));
 
-    run_to(1, 104);
+    run_to(1, 106);
     ppu_write(&ppu, PPU_LCDC_ADDRESS,
               (uint8_t)(LCD_ON | BG_ON | OBJ_ON | TILES_UNSIGNED));
     finish_frame();
@@ -1059,7 +1136,7 @@ static void test_obj_enabled_during_a_line_before_a_sprite_is_fetched(void)
     put_sprite(0, 16, 24, 2, 0);
     ppu_write(&ppu, PPU_LCDC_ADDRESS, (uint8_t)(LCD_ON | BG_ON | TILES_UNSIGNED));
 
-    run_to(1, 108);
+    run_to(1, 110);
     ppu_write(&ppu, PPU_LCDC_ADDRESS,
               (uint8_t)(LCD_ON | BG_ON | OBJ_ON | TILES_UNSIGNED));
     finish_frame();
@@ -1072,7 +1149,7 @@ static void test_obj_enabled_during_a_line_before_a_sprite_is_fetched(void)
  * sprite, and the pixels go on from that dot. The sprite at OAM X = 24 is
  * reached at dot 108 and would be fetched from 113; OBJ off from 110 drops
  * it at dot 109, so pixel 16 comes out at 109 instead of 119 (or 108 had
- * the sprite never been reached). A BGP write in the M-cycle at 108 reads as
+ * the sprite never been reached). A BGP write in the M-cycle at 110 reads as
  * the old and the new value ORed at dot 109 and as the new one from 110.
  */
 static void test_obj_disabled_while_a_sprite_waits_drops_it(void)
@@ -1084,7 +1161,7 @@ static void test_obj_disabled_while_a_sprite_waits_drops_it(void)
     ppu_write(&ppu, PPU_LCDC_ADDRESS,
               (uint8_t)(LCD_ON | BG_ON | OBJ_ON | TILES_UNSIGNED));
 
-    run_to(1, 108);
+    run_to(1, 110);
     ppu_write(&ppu, PPU_LCDC_ADDRESS, (uint8_t)(LCD_ON | BG_ON | TILES_UNSIGNED));
     ppu_write(&ppu, PPU_BGP_ADDRESS, 0xE8);     /* color 1 is shade 2 */
     finish_frame();
@@ -1099,7 +1176,7 @@ static void test_obj_disabled_while_a_sprite_waits_drops_it(void)
  * while the fetcher is starting tile 0, so it costs 6 + 5 dots whatever SCX
  * is. With SCX 3 pixel 0 comes out at 92 + 3 + 11 = 106; were its cost 6 +
  * max(0, 5 - (X + SCX) mod 8) = 8, it would come out at 103. A BGP write in
- * the M-cycle at 104 is ORed at 105 and new from 106.
+ * the M-cycle at 106 is ORed at 105 and new from 106.
  */
 static void test_sprite_at_x_0_costs_11_dots_whatever_scx(void)
 {
@@ -1110,7 +1187,7 @@ static void test_sprite_at_x_0_costs_11_dots_whatever_scx(void)
     ppu_write(&ppu, PPU_LCDC_ADDRESS,
               (uint8_t)(LCD_ON | BG_ON | OBJ_ON | TILES_UNSIGNED));
 
-    run_to(1, 104);
+    run_to(1, 106);
     ppu_write(&ppu, PPU_BGP_ADDRESS, 0xE8);     /* color 1 is shade 2 */
     finish_frame();
 
@@ -1126,12 +1203,12 @@ static uint8_t tile_three(unsigned column)
 }
 
 /*
- * Whether the window is enabled is looked at once per window tile, 7 dots
- * before the tile's first pixel, not for each pixel. With WX 10 the window
+ * Whether the window is enabled is looked at once per window tile, when its
+ * number is read 7 dots before its first pixel. With WX 10 the window
  * starts at pixel 3 and its pixels come out at dot 98 + x, so tile k's first
  * pixel is at dot 101 + 8k and its check at dot 94 + 8k: tile 2 at 110 and
- * tile 3 at 118. An LCDC write in the M-cycle starting at dot 112 takes
- * hold at 114, between the two: tiles 0 to 2 (pixels 3 to 26) are window and
+ * tile 3 at 118. An LCDC write in the M-cycle starting at dot 114 takes
+ * hold there, between the two: tiles 0 to 2 (pixels 3 to 26) are window and
  * the background starts over at pixel 27 with a fresh tile whose first pixel
  * is that one. Setting the enable again does not bring the window back.
  */
@@ -1149,10 +1226,10 @@ static void test_window_ends_at_a_tile_boundary(void)
               (uint8_t)(LCD_ON | BG_ON | TILES_UNSIGNED | WINDOW_ON |
                         WINDOW_MAP_HIGH));
 
-    run_to(4, 112);
+    run_to(4, 114);
     ppu_write(&ppu, PPU_LCDC_ADDRESS,
               (uint8_t)(LCD_ON | BG_ON | TILES_UNSIGNED | WINDOW_MAP_HIGH));
-    run_to(4, 124);
+    run_to(4, 126);
     ppu_write(&ppu, PPU_LCDC_ADDRESS,
               (uint8_t)(LCD_ON | BG_ON | TILES_UNSIGNED | WINDOW_ON |
                         WINDOW_MAP_HIGH));
@@ -1189,29 +1266,29 @@ static void test_window_line_counts_window_starts(void)
               (uint8_t)(LCD_ON | BG_ON | TILES_UNSIGNED | WINDOW_ON |
                         WINDOW_MAP_HIGH));
 
-    run_to(1, 0);
+    run_to(1, 2);
     assert(ppu.window_line == 1);               /* line 0 drew the window */
 
-    run_to(1, 112);
+    run_to(1, 114);
     ppu_write(&ppu, PPU_LCDC_ADDRESS,           /* window off: ends at pixel 27 */
               (uint8_t)(LCD_ON | BG_ON | TILES_UNSIGNED | WINDOW_MAP_HIGH));
-    run_to(1, 116);
+    run_to(1, 118);
     ppu_write(&ppu, PPU_WX_ADDRESS, 60);        /* matches pixel 53 */
-    run_to(1, 120);
+    run_to(1, 122);
     ppu_write(&ppu, PPU_LCDC_ADDRESS,
               (uint8_t)(LCD_ON | BG_ON | TILES_UNSIGNED | WINDOW_ON |
                         WINDOW_MAP_HIGH));
 
-    run_to(2, 0);
+    run_to(2, 2);
     assert(ppu.window_line == 3);               /* two starts on line 1 */
 }
 
 /*
  * The first pixel of the line comes out at dot 92 but reads the BG enable bit
- * 1 dot later, at 93. A write whose M-cycle starts at dot 91 (the test steps 3
- * dots off the M-cycle grid to get there) takes hold at 93: pixel 0 already
- * sees the background off. One starting at dot 93 takes hold at 95: pixels 0
- * to 2 (dots 92 to 94) still see it on.
+ * 1 dot later, at 93. A write whose M-cycle starts at dot 93 (the test steps 3
+ * dots off the M-cycle grid to get there) takes hold there: pixel 0 already
+ * sees the background off. One starting at dot 95 leaves pixels 0 to 2 (dots
+ * 92 to 94) seeing it on.
  */
 static void test_first_pixel_reads_bg_enable_a_dot_late(void)
 {
@@ -1219,7 +1296,7 @@ static void test_first_pixel_reads_bg_enable_a_dot_late(void)
     put_solid_tile(0, 3);
     ppu_write(&ppu, PPU_LCDC_ADDRESS, (uint8_t)(LCD_ON | BG_ON | TILES_UNSIGNED));
 
-    run_to(4, 88);
+    run_to(4, 90);
     ppu_step(&ppu, 3);
     ppu_write(&ppu, PPU_LCDC_ADDRESS, (uint8_t)(LCD_ON | TILES_UNSIGNED));
     finish_frame();
@@ -1231,7 +1308,7 @@ static void test_first_pixel_reads_bg_enable_a_dot_late(void)
     put_solid_tile(0, 3);
     ppu_write(&ppu, PPU_LCDC_ADDRESS, (uint8_t)(LCD_ON | BG_ON | TILES_UNSIGNED));
 
-    run_to(4, 92);
+    run_to(4, 94);
     ppu_step(&ppu, 1);
     ppu_write(&ppu, PPU_LCDC_ADDRESS, (uint8_t)(LCD_ON | TILES_UNSIGNED));
     finish_frame();
@@ -1251,7 +1328,7 @@ static uint8_t tile_two_or_three(unsigned column)
  * counter at a boundary between its tiles: that pixel is blank and the rest
  * of the window comes 1 pixel later. WX 4 starts the window before the first
  * pixel with 3 pixels cut, so its tiles begin at pixels -3, 5, 13. Changing WX
- * to 12 (which matches pixel 5) in the M-cycle starting at dot 96 comes after
+ * to 12 (which matches pixel 5) in the M-cycle starting at dot 98 comes after
  * the first match (dot 89) and before the second (dot 102).
  */
 static void test_wx_match_at_a_window_tile_boundary(void)
@@ -1268,7 +1345,7 @@ static void test_wx_match_at_a_window_tile_boundary(void)
               (uint8_t)(LCD_ON | BG_ON | TILES_UNSIGNED | WINDOW_ON |
                         WINDOW_MAP_HIGH));
 
-    run_to(4, 96);
+    run_to(4, 98);
     ppu_write(&ppu, PPU_WX_ADDRESS, 12);
     finish_frame();
 
@@ -1294,7 +1371,7 @@ static void test_wx_below_seven_matches_before_a_sprite_stall(void)
               (uint8_t)(LCD_ON | BG_ON | OBJ_ON | TILES_UNSIGNED | WINDOW_ON |
                         WINDOW_MAP_HIGH));
 
-    run_to(1, 88);
+    run_to(1, 90);
     ppu_write(&ppu, PPU_WX_ADDRESS, 100);       /* from dot 90 */
     finish_frame();
 
@@ -1313,7 +1390,7 @@ static void test_window_enabled_one_dot_after_the_match_starts_late(void)
     ppu_write(&ppu, PPU_LCDC_ADDRESS,
               (uint8_t)(LCD_ON | BG_ON | TILES_UNSIGNED | WINDOW_MAP_HIGH));
 
-    run_to(1, 100);
+    run_to(1, 102);
     ppu_write(&ppu, PPU_LCDC_ADDRESS,
               (uint8_t)(LCD_ON | BG_ON | TILES_UNSIGNED | WINDOW_ON |
                         WINDOW_MAP_HIGH));          /* from dot 102 */
@@ -1413,6 +1490,7 @@ int main(void)
     test_sprites_per_line_limit();
     test_lcd_off_blanks_the_screen();
     test_palette_written_during_a_line();
+    test_palette_write_reaches_the_last_pixel();
     test_sprite_stall_delays_its_pixels();
     test_lcdc_written_during_a_line();
     test_scx_written_during_a_line();
@@ -1425,6 +1503,7 @@ int main(void)
     test_window_pixels_start_6_dots_late();
     test_window_map_select_written_during_a_line();
     test_window_tile_fetch_not_moved_by_a_sprite_stall();
+    test_sprite_over_the_window_waits_for_its_tile();
     test_window_tile_data_select_written_during_tile_0s_fetch();
     test_window_ends_at_a_tile_boundary();
     test_window_line_counts_window_starts();
