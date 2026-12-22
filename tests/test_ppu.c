@@ -20,11 +20,12 @@ enum {
 
 static Ppu ppu;
 static InterruptRegisters interrupts;
+static const HardwareMode hardware = HARDWARE_DMG;
 
 static void setup(void)
 {
     interrupts_init(&interrupts);
-    ppu_init(&ppu, &interrupts);
+    ppu_init(&ppu, &interrupts, &hardware);
 }
 
 /*

@@ -21,12 +21,12 @@ enum {
     HEADER_SIZE = 29,
     MODEL_OFFSET = 24,
     CRC_OFFSET = 25,
-    MAX_STATE_SIZE = 0x20000,
+    MAX_STATE_SIZE = 0x40000,
 
     /* The registers of every component but the cartridge come first, then the
      * PPU's memories; see "Save states" in README.md. */
     REGISTERS_SIZE = 341,
-    CARTRIDGE_OFFSET = 40052,
+    CARTRIDGE_OFFSET = 63092,
     CARTRIDGE_REGISTERS_SIZE = 22,      /* the most: the MBC3 and its clock */
 
     ROM_SIZE = 0x200,
@@ -153,7 +153,7 @@ static bool try_bad(Emulator *emulator, unsigned frames)
         (void)emulator_run_frame(emulator);
     }
 
-    const uint8_t *pixels = emulator_framebuffer(emulator);
+    const uint16_t *pixels = emulator_framebuffer(emulator);
 
     for (size_t i = 0; i < EMULATOR_SCREEN_WIDTH * EMULATOR_SCREEN_HEIGHT;
          i++) {
@@ -268,7 +268,9 @@ enum {
     CHANNEL_SIZE = 19,
     PPU_AT = 171,
     LOG_AT = 212,
-    FRAMEBUFFER_AT = 8693
+    FRAMEBUFFER_AT = 8693,
+    PIXELS = EMULATOR_SCREEN_WIDTH * EMULATOR_SCREEN_HEIGHT,
+    LAST_PIXEL_AT = FRAMEBUFFER_AT + 2 * (PIXELS - 1)
 };
 
 /* Values just past a limit, and pairs of values that do not go together. */
@@ -365,7 +367,8 @@ static void test_every_limit(void)
         { "logged register", LOG_AT + 3, 7, 0, 0 },
         { "last logged register", LOG_AT + 127, 7, 0, 0 },
         { "first pixel", FRAMEBUFFER_AT, 4, 0, 0 },
-        { "last pixel", FRAMEBUFFER_AT + 160 * 144 - 1, 4, 0, 0 }
+        { "last pixel", LAST_PIXEL_AT, 4, 0, 0 },
+        { "high byte of a pixel", LAST_PIXEL_AT + 1, 1, 0, 0 }
     };
     static const BadField mbc1[] = {
         { "ram_enabled", CARTRIDGE_OFFSET, 2, 0, 0 },
@@ -429,6 +432,51 @@ static void test_every_limit(void)
     }
 }
 
+/* A DMG's pixel is a shade, a CGB's a colour of 15 bits: the highest of each
+ * is loaded as it is, and one more is refused. */
+static void test_pixel_limits(void)
+{
+    static const struct {
+        EmulatorModel model;
+        uint16_t highest;
+    } consoles[] = {
+        { EMULATOR_MODEL_DMG, 3 },
+        { EMULATOR_MODEL_CGB, 0x7FFF }
+    };
+
+    write_rom(0x00);
+
+    for (size_t i = 0; i < sizeof(consoles) / sizeof(consoles[0]); i++) {
+        Emulator *emulator = emulator_create();
+
+        assert(emulator != NULL);
+        emulator_set_model(emulator, consoles[i].model);
+        assert(emulator_load_rom(emulator, rom_path) == EMULATOR_OK);
+        assert(emulator_run_cycles(emulator, 123456) == EMULATOR_OK);
+        capture(emulator, good);
+
+        uint16_t highest = consoles[i].highest;
+        uint16_t over = (uint16_t)(highest + 1);
+        static const size_t places[] = { 0, PIXELS - 1 };
+
+        for (size_t p = 0; p < 2; p++) {
+            size_t at = HEADER_SIZE + FRAMEBUFFER_AT + 2 * places[p];
+
+            memcpy(bad, good, state_size);
+            bad[at] = (uint8_t)over;
+            bad[at + 1] = (uint8_t)(over >> 8);
+            assert(load_bad(emulator) == EMULATOR_ERROR_STATE_INVALID);
+
+            bad[at] = (uint8_t)highest;
+            bad[at + 1] = (uint8_t)(highest >> 8);
+            assert(load_bad(emulator) == EMULATOR_OK);
+            assert(emulator_framebuffer(emulator)[places[p]] == highest);
+        }
+
+        emulator_destroy(emulator);
+    }
+}
+
 /* The model is in the header, outside the checksum: of all values only the
  * machine's own is loaded, and only the three there are can be another's. */
 static void test_every_model(void)
@@ -473,6 +521,7 @@ int main(void)
 {
     test_every_model();
     test_every_limit();
+    test_pixel_limits();
     test_extreme_registers();
     test_random_damage(0x00);
     test_random_damage(0x03);

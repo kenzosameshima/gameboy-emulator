@@ -33,7 +33,8 @@ enum {
 
     HEADER_SIZE = 29,
     MODEL_OFFSET = 24,
-    ROM_ONLY_PAYLOAD_SIZE = 40052,
+    ROM_ONLY_PAYLOAD_SIZE = 63092,
+    FRAMEBUFFER_AT = 8693,      /* in the payload, two bytes a pixel */
     MAX_STATE_SIZE = 0x40000,
 
     ROM_SIZE = 0x10000,
@@ -132,7 +133,7 @@ static void assert_same_future(Emulator *a, Emulator *b, unsigned frames)
         assert(emulator_cycles(a) == emulator_cycles(b));
         assert(emulator_frame_count(a) == emulator_frame_count(b));
         assert(memcmp(emulator_framebuffer(a), emulator_framebuffer(b),
-                      SCREEN_SIZE) == 0);
+                      SCREEN_SIZE * sizeof(uint16_t)) == 0);
 
         size_t count = emulator_take_audio(a, sound_a, AUDIO_FRAMES);
 
@@ -738,8 +739,8 @@ static void test_format(void)
     assert(state.size == HEADER_SIZE + ROM_ONLY_PAYLOAD_SIZE);
     assert(memcmp(state.data, "GBSTATE\x1A", 8) == 0);
 
-    /* Version 2, then the ROM's size, 0x200. */
-    static const uint8_t numbers[12] = { 2, 0, 0, 0, 0, 2 };
+    /* Version 3, then the ROM's size, 0x200. */
+    static const uint8_t numbers[12] = { 3, 0, 0, 0, 0, 2 };
 
     assert(memcmp(state.data + 8, numbers, sizeof(numbers)) == 0);
     assert(state.data[MODEL_OFFSET] == 0);
@@ -764,6 +765,13 @@ static void test_format(void)
     capture(emulator, &state);
     assert(state.size == HEADER_SIZE + ROM_ONLY_PAYLOAD_SIZE);
     assert(state.data[MODEL_OFFSET] == 1);
+
+    /* A pixel takes two bytes, the low one first: white is 7FFF. */
+    const uint8_t *pixels = state.data + HEADER_SIZE + FRAMEBUFFER_AT;
+
+    assert(pixels[0] == 0xFF && pixels[1] == 0x7F);
+    assert(pixels[2 * SCREEN_SIZE - 2] == 0xFF);
+    assert(pixels[2 * SCREEN_SIZE - 1] == 0x7F);
     emulator_destroy(emulator);
 
     rom[0x0143] = 0x80;
@@ -823,7 +831,9 @@ static void test_refusals(void)
     bad = good;
     bad.data[8] = 1;
     assert_refused(emulator, &bad, EMULATOR_ERROR_STATE_INVALID);
-    bad.data[8] = 3;
+    bad.data[8] = 2;
+    assert_refused(emulator, &bad, EMULATOR_ERROR_STATE_INVALID);
+    bad.data[8] = 4;
     assert_refused(emulator, &bad, EMULATOR_ERROR_STATE_INVALID);
     bad = good;
     bad.data[good.size / 2] ^= 1;

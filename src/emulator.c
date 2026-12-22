@@ -72,7 +72,7 @@ static void emulator_reset(Emulator *emulator)
 
     timer_init(&emulator->timer, &emulator->interrupts);
     timer_power_on(&emulator->timer);
-    ppu_init(&emulator->ppu, &emulator->interrupts);
+    ppu_init(&emulator->ppu, &emulator->interrupts, &emulator->hardware);
     ppu_enter_boot_phase(&emulator->ppu);
     emulator_load_boot_tiles(emulator);
     dma_init(&emulator->dma, &emulator->bus, &emulator->ppu);
@@ -331,7 +331,7 @@ void emulator_set_buttons(Emulator *emulator, uint8_t pressed)
 }
 
 
-const uint8_t *emulator_framebuffer(const Emulator *emulator)
+const uint16_t *emulator_framebuffer(const Emulator *emulator)
 {
     return emulator == NULL ? NULL : emulator->ppu.framebuffer;
 }

@@ -238,15 +238,37 @@ bool emulator_get_unsupported_cartridge_type(
 
 
 /**
- * The LCD picture: EMULATOR_SCREEN_WIDTH x EMULATOR_SCREEN_HEIGHT shades,
- * row-major, 0 (lightest) to 3 (darkest) after the palette registers. It is
- * drawn line by line as the machine runs, so a complete picture is there
- * once emulator_frame_count() has gone up. The pointer stays valid for the
- * life of the emulator.
+ * The LCD picture: EMULATOR_SCREEN_WIDTH x EMULATOR_SCREEN_HEIGHT pixels,
+ * row-major. What a pixel holds depends on emulator_is_cgb():
+ *
+ * - on a DMG, a shade from 0 (lightest) to 3 (darkest), after the palette
+ *   registers;
+ * - on a CGB, in either mode, a colour as its palette memory has it, RGB555:
+ *   red in bits 0-4, green in 5-9, blue in 10-14 and bit 15 zero.
+ *   emulator_rgb555_channel() widens one channel to 8 bits. The CGB's colour
+ *   palettes are not there yet, so the picture is in four greys.
+ *
+ * It is drawn line by line as the machine runs, so a complete picture is
+ * there once emulator_frame_count() has gone up. A new machine, or one with
+ * the LCD off, shows white. The pointer stays valid for the life of the
+ * emulator.
  *
  * @return the framebuffer, or NULL if `emulator` is NULL.
  */
-const uint8_t *emulator_framebuffer(const Emulator *emulator);
+const uint16_t *emulator_framebuffer(const Emulator *emulator);
+
+
+/**
+ * One channel of a CGB pixel as 8 bits: `shift` 0 for red, 5 for green, 10
+ * for blue. The 5 bits x become (x << 3) | (x >> 2), as the test suites'
+ * reference pictures have them, so that 0 and 31 give 0 and 255.
+ */
+static inline uint8_t emulator_rgb555_channel(uint16_t pixel, unsigned shift)
+{
+    unsigned value = ((unsigned)pixel >> shift) & 31u;
+
+    return (uint8_t)((value << 3) | (value >> 2));
+}
 
 
 /** Frames completed (VBlank entered), counted as emulator_cycles() is. */

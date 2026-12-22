@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include <cycles.h>
+#include <hardware.h>
 #include <interrupts.h>
 #include <state_io.h>
 
@@ -95,8 +96,8 @@ typedef struct Ppu {
     uint8_t vram[PPU_VRAM_SIZE];
     uint8_t oam[PPU_OAM_SIZE];
 
-    /* Shade 0 (lightest) to 3 (darkest) per pixel, row-major. */
-    uint8_t framebuffer[PPU_SCREEN_WIDTH * PPU_SCREEN_HEIGHT];
+    /* One value per pixel, row-major, as emulator_framebuffer() gives it. */
+    uint16_t framebuffer[PPU_SCREEN_WIDTH * PPU_SCREEN_HEIGHT];
 
     uint8_t lcdc;
     uint8_t stat;    /* only the writable bits; the rest is derived */
@@ -134,6 +135,7 @@ typedef struct Ppu {
     unsigned write_count;
 
     InterruptRegisters *interrupts;
+    const HardwareMode *hardware;
 } Ppu;
 
 /*
@@ -164,9 +166,13 @@ typedef struct Ppu {
  * start of line 0.
  */
 
-void ppu_init(Ppu *ppu, InterruptRegisters *interrupts);
+void ppu_init(
+    Ppu *ppu,
+    InterruptRegisters *interrupts,
+    const HardwareMode *hardware
+);
 
-/* Back to the reset state; VRAM, OAM and the framebuffer are cleared. */
+/* Back to the reset state; VRAM and OAM are cleared, the picture is white. */
 void ppu_reset(Ppu *ppu);
 
 /*

@@ -70,12 +70,13 @@ static uint8_t solid_tile(uint8_t color, uint8_t out[16])
 
 static Ppu ppu;
 static InterruptRegisters interrupts;
+static HardwareMode hardware = HARDWARE_DMG;
 
 /* A blank machine with the LCD off, so VRAM and OAM can be filled freely. */
 static void begin(void)
 {
     interrupts_init(&interrupts);
-    ppu_init(&ppu, &interrupts);
+    ppu_init(&ppu, &interrupts, &hardware);
     ppu_write(&ppu, PPU_LCDC_ADDRESS, 0x00);
     ppu_write(&ppu, PPU_BGP_ADDRESS, IDENTITY);
     ppu_write(&ppu, PPU_OBP0_ADDRESS, IDENTITY);
@@ -125,7 +126,7 @@ static void draw(uint8_t lcdc)
     }
 }
 
-static uint8_t pixel(unsigned x, unsigned y)
+static uint16_t pixel(unsigned x, unsigned y)
 {
     return ppu.framebuffer[y * PPU_SCREEN_WIDTH + x];
 }
@@ -152,7 +153,7 @@ static void expect_tile(unsigned x, unsigned y)
 }
 
 static void expect_blank(unsigned x, unsigned y, unsigned width,
-                         unsigned height, uint8_t shade)
+                         unsigned height, uint16_t shade)
 {
     for (unsigned dy = 0; dy < height; dy++) {
         for (unsigned dx = 0; dx < width; dx++) {
@@ -627,6 +628,96 @@ static void finish_frame(void)
     }
 }
 
+/* Every pixel of the picture is `value`. */
+static void expect_screen(uint16_t value)
+{
+    expect_blank(0, 0, PPU_SCREEN_WIDTH, PPU_SCREEN_HEIGHT, value);
+}
+
+/* Four background tiles and four sprites, one of each shade, side by side. */
+static void draw_every_shade(void)
+{
+    begin();
+
+    for (uint8_t color = 0; color < 4; color++) {
+        put_solid_tile(color + 1u, color);
+        ppu.vram[MAP_LOW + color] = (uint8_t)(color + 1);
+    }
+
+    /* Color 0 of a sprite is clear: a palette that maps color 3 to each. */
+    ppu_write(&ppu, PPU_OBP0_ADDRESS, 0x40);    /* color 3 is shade 1 */
+    ppu_write(&ppu, PPU_OBP1_ADDRESS, 0x80);    /* color 3 is shade 2 */
+    put_sprite(0, 16 + 16, 8, 4, 0);
+    put_sprite(1, 16 + 16, 16, 4, 0x10);
+
+    draw(BG_ON | TILES_UNSIGNED | OBJ_ON);
+}
+
+static void expect_every_shade(const uint16_t values[4])
+{
+    for (unsigned color = 0; color < 4; color++) {
+        expect_blank(color * 8, 0, 8, 8, values[color]);
+    }
+
+    expect_blank(0, 16, 8, 8, values[1]);       /* the sprites */
+    expect_blank(8, 16, 8, 8, values[2]);
+    expect_blank(16, 16, 8, 8, values[0]);      /* the background */
+}
+
+static void test_pixels_on_each_console(void)
+{
+    static const uint16_t shades[4] = { 0, 1, 2, 3 };
+    /* RGB555 greys: FF, AD, 52 and 00 a channel once widened to 8 bits. */
+    static const uint16_t greys[4] = { 0x7FFF, 0x56B5, 0x294A, 0x0000 };
+
+    draw_every_shade();
+    expect_every_shade(shades);
+
+    hardware = HARDWARE_CGB;
+    draw_every_shade();
+    expect_every_shade(greys);
+
+    hardware = HARDWARE_CGB_COMPATIBILITY;
+    draw_every_shade();
+    expect_every_shade(greys);
+
+    hardware = HARDWARE_DMG;
+}
+
+/* White is shade 0 on a DMG, but 0 is black to a CGB. */
+static void test_cleared_screen_is_white(void)
+{
+    static const struct {
+        HardwareMode hardware;
+        uint16_t white;
+    } consoles[] = {
+        { HARDWARE_DMG, 0 },
+        { HARDWARE_CGB_COMPATIBILITY, 0x7FFF },
+        { HARDWARE_CGB, 0x7FFF }
+    };
+
+    for (size_t i = 0; i < sizeof(consoles) / sizeof(consoles[0]); i++) {
+        hardware = consoles[i].hardware;
+
+        ppu_init(&ppu, &interrupts, &hardware);
+        expect_screen(consoles[i].white);
+
+        /* A black picture, then the LCD off. */
+        begin();
+        ppu_write(&ppu, PPU_BGP_ADDRESS, 0xFF);
+        draw(BG_ON);
+        assert(pixel(0, 0) != consoles[i].white);
+        ppu_write(&ppu, PPU_LCDC_ADDRESS, 0x00);
+        expect_screen(consoles[i].white);
+
+        draw(BG_ON);
+        ppu_reset(&ppu);
+        expect_screen(consoles[i].white);
+    }
+
+    hardware = HARDWARE_DMG;
+}
+
 /*
  * Registers written while a line is drawn change the pixels still to come.
  * Pixel x comes out at dot 92 + x, and a palette write made in the M-cycle
@@ -1087,7 +1178,7 @@ static void sprite_size_setup(void)
               (uint8_t)(LCD_ON | BG_ON | OBJ_ON | TILES_UNSIGNED));
 }
 
-static uint8_t sprite_pixel_after_size_write(unsigned dot)
+static uint16_t sprite_pixel_after_size_write(unsigned dot)
 {
     sprite_size_setup();
 
@@ -1512,6 +1603,8 @@ static void test_boot_vram(void)
 
 int main(void)
 {
+    test_pixels_on_each_console();
+    test_cleared_screen_is_white();
     test_background_tile();
     test_background_palette();
     test_scrolling();

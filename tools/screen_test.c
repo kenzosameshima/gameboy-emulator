@@ -13,10 +13,15 @@
  * compared as it is at that moment. With --frames the ROM runs for that many
  * frames first, for ROMs that just stay on a final screen.
  *
- * The reference is a 160 x 144 PNG using the four DMG shades #000000,
- * #555555, #AAAAAA and #FFFFFF; each of its pixels is taken as the nearest
- * shade, which absorbs capture noise. --dump saves the picture the ROM produced as
- * 160 x 144 raw shades (0 lightest to 3 darkest), for looking at a failure.
+ * The reference is a 160 x 144 PNG. On a DMG it uses the four shades
+ * #000000, #555555, #AAAAAA and #FFFFFF, and each of its pixels is taken as
+ * the nearest shade, which absorbs capture noise. On a CGB each channel of
+ * the picture, widened to 8 bits as emulator_rgb555_channel() does, must be
+ * exactly the reference's.
+ *
+ * --dump saves the picture the ROM produced, for looking at a failure: on a
+ * DMG 160 x 144 raw shades (0 lightest to 3 darkest), one byte each; on a CGB
+ * 160 x 144 pixels of three bytes, red, green and blue.
  *
  * Exit code: 0 if the picture matches, 1 if it differs or the run fails.
  */
@@ -61,6 +66,32 @@ static int parse_number(const char *text, uint64_t *value)
     *value = strtoull(text, &end, 10);
 
     return errno == 0 && end != text && *end == '\0';
+}
+
+/* The picture as --dump writes it. Returns how many bytes that is. */
+static size_t dump_bytes(const Emulator *emulator, uint8_t *out)
+{
+    const uint16_t *picture = emulator_framebuffer(emulator);
+    size_t size = 0;
+
+    for (size_t i = 0;
+         i < EMULATOR_SCREEN_WIDTH * EMULATOR_SCREEN_HEIGHT; i++) {
+        if (emulator_is_cgb(emulator)) {
+            for (unsigned shift = 0; shift < 15; shift += 5) {
+                out[size++] = emulator_rgb555_channel(picture[i], shift);
+            }
+        } else {
+            out[size++] = (uint8_t)picture[i];
+        }
+    }
+
+    return size;
+}
+
+/* A colour as one number, 0xRRGGBB. */
+static unsigned rgb(unsigned red, unsigned green, unsigned blue)
+{
+    return red << 16 | green << 8 | blue;
 }
 
 /* Runs until LD B,B is about to execute. Returns 0 if it was reached. */
@@ -171,15 +202,19 @@ int main(int argc, char **argv)
     unsigned first_y = 0;
     unsigned first_expected = 0;
     unsigned first_actual = 0;
+    bool cgb = emulator_is_cgb(emulator);
 
     if (!run_failed) {
-        const uint8_t *picture = emulator_framebuffer(emulator);
+        const uint16_t *picture = emulator_framebuffer(emulator);
 
         if (dump != NULL) {
+            static uint8_t bytes[EMULATOR_SCREEN_WIDTH *
+                                 EMULATOR_SCREEN_HEIGHT * 3];
+            size_t size = dump_bytes(emulator, bytes);
             FILE *file = fopen(dump, "wb");
 
             if (file != NULL) {
-                fwrite(picture, 1, (size_t)width * height, file);
+                fwrite(bytes, 1, size, file);
                 fclose(file);
             }
         }
@@ -187,16 +222,33 @@ int main(int argc, char **argv)
         for (unsigned y = 0; y < height; y++) {
             for (unsigned x = 0; x < width; x++) {
                 const uint8_t *pixel = expected + ((size_t)y * width + x) * 3;
-                unsigned want = shade_to_gray(picture[y * width + x]);
-                int same = nearest_shade_gray(pixel[0]) == want &&
-                           nearest_shade_gray(pixel[1]) == want &&
-                           nearest_shade_gray(pixel[2]) == want;
+                uint16_t value = picture[y * width + x];
+                unsigned want;
+                unsigned got;
+                int same;
+
+                /* `want` is the reference's, `got` the emulator's. */
+                if (cgb) {
+                    want = rgb(pixel[0], pixel[1], pixel[2]);
+                    got = rgb(emulator_rgb555_channel(value, 0),
+                              emulator_rgb555_channel(value, 5),
+                              emulator_rgb555_channel(value, 10));
+                    same = got == want;
+                } else {
+                    unsigned gray = shade_to_gray((uint8_t)value);
+
+                    want = pixel[0];
+                    got = gray;
+                    same = nearest_shade_gray(pixel[0]) == gray &&
+                           nearest_shade_gray(pixel[1]) == gray &&
+                           nearest_shade_gray(pixel[2]) == gray;
+                }
 
                 if (!same && differing++ == 0) {
                     first_x = x;
                     first_y = y;
-                    first_expected = pixel[0];
-                    first_actual = want;
+                    first_expected = want;
+                    first_actual = got;
                 }
             }
         }
@@ -208,8 +260,10 @@ int main(int argc, char **argv)
         printf("[PASS] %s\n", rom);
     } else {
         printf(
-            "[FAIL] %s (%u pixels differ, first at x=%u y=%u: want %02X got %02X)\n",
-            rom, differing, first_x, first_y, first_expected, first_actual
+            "[FAIL] %s (%u pixels differ, first at x=%u y=%u: "
+            "want %0*X got %0*X)\n",
+            rom, differing, first_x, first_y, cgb ? 6 : 2, first_expected,
+            cgb ? 6 : 2, first_actual
         );
     }
 
