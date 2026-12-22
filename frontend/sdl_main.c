@@ -25,7 +25,7 @@
  * 30 seconds and when the program ends.
  *
  * Keys: arrows = D-pad, Z = A, X = B, Enter = Start, Right Shift or
- * Backspace = Select, Escape = quit.
+ * Backspace = Select, P = pause or resume, Escape = quit.
  *
  * Errors go to stderr and to a message box: on Windows the front end is a
  * GUI program with no console, so stderr is lost there.
