@@ -17,6 +17,7 @@
 #include <memory.h>
 #include <ppu.h>
 #include <serial.h>
+#include <speed.h>
 #include <state_io.h>
 #include <timer.h>
 
@@ -38,6 +39,7 @@ struct Emulator {
     Joypad joypad;
     Apu apu;
     AudioOutput audio_output;
+    SpeedSwitch speed;
     Bus bus;
     CPU cpu;
 

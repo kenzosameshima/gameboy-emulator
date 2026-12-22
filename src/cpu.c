@@ -5,6 +5,7 @@
 #include <bus.h>
 #include <cpu.h>
 #include <interrupts.h>
+#include <joypad.h>
 
 #include "cpu_internal.h"
 
@@ -15,6 +16,7 @@
 static void cpu_normalize_flags(CPU *cpu);
 static void cpu_advance_ime_delay(CPU *cpu);
 static void cpu_service_interrupt(CPU *cpu);
+static void cpu_advance_speed_switch(CPU *cpu);
 
 
 /*
@@ -48,6 +50,7 @@ void cpu_init(CPU *cpu, Bus *bus, InterruptRegisters *interrupts)
     cpu->ime_enable_delay = 0;
     cpu->step_status = CPU_STEP_EXECUTED;
     cpu->step_cycles = 0;
+    cpu->speed_switch_wait = 0;
 
     cpu->tick = NULL;
     cpu->tick_context = NULL;
@@ -183,12 +186,14 @@ CpuCycles cpu_step(CPU *cpu)
         if (awake == 0) {
             cpu->step_status = CPU_STEP_HALTED;
             cpu_idle(cpu);
+            cpu_advance_speed_switch(cpu);
             return cpu->step_cycles;
         }
 
         /* HALT ends with no delay of its own: the next instruction runs
          * in this step, as if NOPs had been used to wait. */
         cpu->halted = false;
+        cpu->speed_switch_wait = 0;
     }
 
     if (cpu->stopped) {
@@ -237,6 +242,10 @@ CpuCycles cpu_step(CPU *cpu)
 
 bool cpu_is_stalled(const CPU *cpu)
 {
+    if (cpu->speed_switch_wait != 0) {
+        return false;
+    }
+
     if (cpu->halted) {
         /* HALT only ends when IF & IE is non-zero. */
         return (cpu->interrupts->interrupt_enable &
@@ -270,6 +279,70 @@ void cpu_halt(CPU *cpu)
     }
 }
 
+/*
+ * STOP. With no speed switch armed the byte after the opcode is skipped and
+ * the CPU stops, whatever else is going on.
+ *
+ * With one armed it follows the flowchart in Pan Docs, "Reducing Power
+ * Consumption" (SameBoy's stop() does the same). Two questions decide:
+ *
+ *  - Is an enabled interrupt pending? Then the STOP is one byte long and the
+ *    CPU goes on at once. Otherwise it reads a second byte and waits in HALT.
+ *  - Is a button held that P1 selects? Then the speed does not change, the
+ *    switch stays armed (SameBoy) and DIV is not reset, so that a wait has no
+ *    end but an interrupt.
+ *
+ * With an interrupt pending and IME off the real CPU "glitches in a
+ * non-deterministic fashion"; like SameBoy, this treats it as with IME on.
+ *
+ * Not modelled: Pan Docs says that the PPU cannot reach VRAM or OAM during the
+ * wait if the STOP came at a time when the CPU could, which spoils the picture;
+ * here the PPU draws as always. With an interrupt pending the CPU CGB C runs
+ * the handler one M-cycle sooner after the switch than the CPU CGB E, whose
+ * timing this has (AGE spsw-interrupts). AGE warns that an interrupt which cuts
+ * the wait short can make a real CGB unstable.
+ */
+void cpu_stop(CPU *cpu)
+{
+    if (!bus_speed_switch_armed(cpu->bus)) {
+        cpu->registers.pc++;
+        cpu->stopped = true;
+        return;
+    }
+
+    bool button = (bus_read(cpu->bus, JOYPAD_ADDRESS) & 0x0F) != 0x0F;
+    bool pending = interrupts_pending(cpu->interrupts) != 0;
+
+    if (!pending) {
+        (void)cpu_fetch8(cpu);
+        cpu->halted = true;
+    }
+
+    if (button) {
+        return;
+    }
+
+    bus_switch_speed(cpu->bus);
+
+    if (!pending) {
+        cpu->speed_switch_wait = CPU_SPEED_SWITCH_MCYCLES;
+    }
+}
+
+/* One M-cycle in HALT has passed; the wait for a speed switch ends it. */
+static void cpu_advance_speed_switch(CPU *cpu)
+{
+    if (cpu->speed_switch_wait == 0) {
+        return;
+    }
+
+    cpu->speed_switch_wait--;
+
+    if (cpu->speed_switch_wait == 0) {
+        cpu->halted = false;
+    }
+}
+
 static void cpu_advance_ime_delay(CPU *cpu)
 {
     if (cpu->ime_enable_delay == 0) {
@@ -292,6 +365,7 @@ static void cpu_service_interrupt(CPU *cpu)
     cpu->ime = false;
     cpu->ime_enable_delay = 0;
     cpu->halted = false;
+    cpu->speed_switch_wait = 0;
 
     cpu_idle(cpu);
     cpu_idle_increment(cpu, cpu->registers.sp);
@@ -590,4 +664,8 @@ void cpu_sync_state(CPU *cpu, StateIo *io)
     cpu->step_status = (CpuStepStatus)status;
     state_u16(io, &cpu->fault_pc);
     state_u8(io, &cpu->fault_opcode);
+
+    state_u16(io, &cpu->speed_switch_wait);
+    state_require(io, cpu->speed_switch_wait <= CPU_SPEED_SWITCH_MCYCLES);
+    state_require(io, cpu->speed_switch_wait == 0 || cpu->halted);
 }

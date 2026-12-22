@@ -8,13 +8,11 @@
 
 enum {
     OAM_SCAN_END_DOT = 80,
+
+    /* The OAM scan reads a row in this many dots, whatever the CPU's speed. */
+    OAM_ROW_DOTS = 4,
+
     FIRST_VBLANK_LINE = 144,
-
-    /* LY already shows the next line this many dots before a line ends. */
-    LY_ADVANCE_DOT = 452,
-
-    /* The scan's last cycle: OAM can be written and VRAM cannot be read. */
-    OAM_SCAN_LAST_CYCLE_DOT = 76,
 
     /*
      * The first line after the LCD is switched on is this much shorter than
@@ -27,20 +25,68 @@ enum {
     LCD_ON_LINE_SHORTFALL = 2,
 
     /*
-     * STAT reads mode 0 from the dot of the last pixel, 1 dot before the HBlank
-     * interrupt condition: on the line where SCX 0-2 | 3-6 | 7 share the
-     * interrupt's M-cycle, 0-3 | 4-7 share the mode's (gbmicrotest
-     * ppu_sprite0_*).
-     */
-    STAT_HBLANK_LEAD = 1,
-
-    /*
      * A palette write is seen by the pixel 1 dot before the write's M-cycle
      * begins, and for that dot reads as the old and the new value ORed; LCDC,
      * SCX, SCY and WX take hold on the dot it begins, and the renderer reads
      * each at its own dot (see ppu_render.c).
      */
     PALETTE_WRITE_LEAD = 1
+};
+
+/*
+ * The dots at which the CPU sees things happen that the drawing does not
+ * depend on. At normal speed an M-cycle ends 2 dots after a multiple of 4 (see
+ * LCD_ON_LINE_SHORTFALL), so a dot here only says which M-cycle an event is
+ * in: 452 is met at 454, and 76 at 78. In double speed, where an M-cycle ends
+ * on every even dot, two of the events are 2 dots off from what that gives and
+ * the others are not.
+ */
+typedef struct CpuViewDots {
+    /* LY shows the next line from this dot, before a line ends. The mode 2
+     * pulse for that line starts too, and line 153 reads as mode 0. */
+    uint16_t ly_advance;
+
+    /* OAM reads are blocked for the line to come. */
+    uint16_t oam_read_blocked;
+
+    /* VRAM reads are blocked before the scan ends. */
+    uint16_t vram_read_blocked;
+
+    /* OAM writes are open for the rest of the scan. */
+    uint16_t oam_write_open;
+
+    /* Line 0's mode 2 pulse is over: it lasts an M-cycle. */
+    uint16_t line_0_pulse_end;
+
+    /* STAT reads mode 0 this long before the HBlank interrupt condition. */
+    uint16_t hblank_lead;
+} CpuViewDots;
+
+/*
+ * Normal speed: the lead of 1 is there because on the line where SCX 0-2 | 3-6
+ * | 7 share the interrupt's M-cycle, 0-3 | 4-7 share the mode's (gbmicrotest
+ * ppu_sprite0_*).
+ *
+ * Double speed, each checked on a real CGB by the ROMs named:
+ *   ly_advance         AGE spsw-mode0 and stat-mode-window-ds, gambatte
+ *                      lycint_ly/lycint_ly_ds_*
+ *   oam_read_blocked   gambatte oam_access/preread_ds_*, where the PPU is in
+ *                      step with the CPU, and .._lcdoffset1_*, where it is a
+ *                      dot off
+ *   vram_read_blocked  gambatte vram_m3/preread_ds_*, also with lcdoffset1:
+ *                      not before drawing starts
+ *   oam_write_open     assumed to be the scan's last M-cycle, as at normal
+ *                      speed
+ *   line_0_pulse_end   gambatte m2enable/late_enable_ly0_ds_*
+ *   hblank_lead        AGE stat-mode-sprites-ds, gambatte sprites/.._ds_*
+ */
+enum {
+    LY_ADVANCE_EARLIEST_DOT = 452
+};
+
+static const CpuViewDots cpu_view_dots[2] = {
+    { LY_ADVANCE_EARLIEST_DOT, 452, 76, 76, 4, 1 },
+    { 454, 455, OAM_SCAN_END_DOT, 78, 2, 0 }
 };
 
 /*
@@ -67,6 +113,12 @@ enum {
     /* Every channel at its highest, so white. */
     RGB555_WHITE = 0x7FFF
 };
+
+/* The row of the table for the speed the CPU runs at. */
+static const CpuViewDots *ppu_cpu_view(const Ppu *ppu)
+{
+    return &cpu_view_dots[ppu->speed->doubled];
+}
 
 /* How many dots the current line lasts. */
 static unsigned ppu_line_dots(const Ppu *ppu)
@@ -136,8 +188,8 @@ static uint8_t ppu_compared_ly(const Ppu *ppu)
 
 /*
  * The mode bits STAT reads. They are the mode, except in the last M-cycle of
- * line 153, which reads as HBlank before line 0 starts in the scan, and in the
- * last dot of drawing, which reads as HBlank too.
+ * line 153, which reads as HBlank before line 0 starts in the scan, and, at
+ * normal speed, in the last dot of drawing, which reads as HBlank too.
  */
 static unsigned ppu_stat_mode(const Ppu *ppu)
 {
@@ -145,12 +197,14 @@ static unsigned ppu_stat_mode(const Ppu *ppu)
         return PPU_MODE_HBLANK;
     }
 
-    if (ppu->ly == PPU_LINES_PER_FRAME - 1 && ppu->line_dot >= LY_ADVANCE_DOT) {
+    if (ppu->ly == PPU_LINES_PER_FRAME - 1 &&
+        ppu->line_dot >= ppu_cpu_view(ppu)->ly_advance) {
         return PPU_MODE_HBLANK;
     }
 
     if (ppu->mode == PPU_MODE_DRAWING &&
-        ppu->line_dot + STAT_HBLANK_LEAD >= ppu->drawing_end_dot) {
+        ppu->line_dot + ppu_cpu_view(ppu)->hblank_lead >=
+            ppu->drawing_end_dot) {
         return PPU_MODE_HBLANK;
     }
 
@@ -159,7 +213,8 @@ static unsigned ppu_stat_mode(const Ppu *ppu)
 
 /*
  * When the CPU can reach VRAM and OAM, dot by dot, as the Mooneye lcdon
- * timing tables show it. Reads and writes differ slightly.
+ * timing tables show it. Reads and writes differ slightly. The dots are those
+ * of normal speed; see CpuViewDots.
  *
  *   OAM reads    blocked from dot 452 of the line before, through the scan
  *                and drawing
@@ -179,7 +234,7 @@ static bool ppu_vram_read_blocked(const Ppu *ppu)
 
     return ppu->mode == PPU_MODE_DRAWING ||
            (ppu->mode == PPU_MODE_OAM_SCAN &&
-            ppu->line_dot >= OAM_SCAN_LAST_CYCLE_DOT);
+            ppu->line_dot >= ppu_cpu_view(ppu)->vram_read_blocked);
 }
 
 static bool ppu_vram_write_blocked(const Ppu *ppu)
@@ -197,7 +252,8 @@ static bool ppu_oam_read_blocked(const Ppu *ppu)
         return true;
     }
 
-    return ppu->line_dot >= LY_ADVANCE_DOT && ppu_next_line_is_visible(ppu);
+    return ppu->line_dot >= ppu_cpu_view(ppu)->oam_read_blocked &&
+           ppu_next_line_is_visible(ppu);
 }
 
 static bool ppu_oam_write_blocked(const Ppu *ppu)
@@ -208,7 +264,7 @@ static bool ppu_oam_write_blocked(const Ppu *ppu)
 
     return ppu->mode == PPU_MODE_DRAWING ||
            (ppu->mode == PPU_MODE_OAM_SCAN &&
-            ppu->line_dot < OAM_SCAN_LAST_CYCLE_DOT);
+            ppu->line_dot < ppu_cpu_view(ppu)->oam_write_open);
 }
 
 /*
@@ -321,7 +377,7 @@ static void ppu_update_stat_line(Ppu *ppu)
 
     /*
      * The mode 2 condition is a pulse, not a level held through the scan: it
-     * is high only for the 4 dots before the line it announces starts, so
+     * is high only for the M-cycle before the line it announces starts, so
      * enabling it during the scan does nothing. Line 144 gets one too.
      */
     bool pulse = ppu->oam_pulse && (ppu->stat & PPU_STAT_OAM_INTERRUPT) != 0;
@@ -354,6 +410,12 @@ static void ppu_begin_line_log(Ppu *ppu)
     ppu->write_count = 0;
 }
 
+static unsigned ppu_write_log_limit(const Ppu *ppu)
+{
+    return hardware_is_cgb(*ppu->hardware) ? PPU_WRITE_LOG_SIZE
+                                           : PPU_DMG_WRITE_LOG_SIZE;
+}
+
 static void ppu_log_entry(
     Ppu *ppu,
     unsigned dot,
@@ -361,7 +423,7 @@ static void ppu_log_entry(
     uint8_t value
 )
 {
-    if (ppu->write_count < PPU_WRITE_LOG_SIZE) {
+    if (ppu->write_count < ppu_write_log_limit(ppu)) {
         PpuRegisterWrite *write = &ppu->writes[ppu->write_count++];
 
         write->dot = (uint16_t)dot;
@@ -506,11 +568,13 @@ static void ppu_blank_screen(Ppu *ppu)
 void ppu_init(
     Ppu *ppu,
     InterruptRegisters *interrupts,
-    const HardwareMode *hardware
+    const HardwareMode *hardware,
+    const SpeedSwitch *speed
 )
 {
     ppu->interrupts = interrupts;
     ppu->hardware = hardware;
+    ppu->speed = speed;
     ppu_reset(ppu);
 }
 
@@ -820,7 +884,7 @@ void ppu_oam_bug(Ppu *ppu, PpuOamBug kind)
      * in the scan's first M-cycle corrupts row 1, and one in its last (row
      * 20, past the end) corrupts nothing (Blargg's 4-scanline_timing).
      */
-    unsigned row = ppu->line_dot / CYCLES_PER_MCYCLE + 1;
+    unsigned row = ppu->line_dot / OAM_ROW_DOTS + 1;
 
     if (row >= ROWS) {
         return;
@@ -915,8 +979,8 @@ void ppu_step(Ppu *ppu, CpuCycles cycles)
             ppu->pre_draw = false;
             ppu_start_drawing(ppu);
         } else if (ppu->mode == PPU_MODE_OAM_SCAN) {
-            /* Line 0's pulse lasts its first M-cycle. */
-            if (ppu->oam_pulse && ppu->line_dot >= CYCLES_PER_MCYCLE) {
+            if (ppu->oam_pulse &&
+                ppu->line_dot >= ppu_cpu_view(ppu)->line_0_pulse_end) {
                 ppu->oam_pulse = false;
                 ppu_update_stat_line(ppu);
             }
@@ -934,9 +998,11 @@ void ppu_step(Ppu *ppu, CpuCycles cycles)
             /*
              * The mode changes at drawing_end_dot, which can be anywhere in
              * the M-cycle that ends at line_dot; a request in its last 2 dots
-             * is met late by a halted CPU. The last pixel is 1 dot back, where
-             * a palette write made now still reaches it, so when no dot has
-             * passed since the line is drawn on the next access or step.
+             * is met late by a halted CPU, which in double speed is any request
+             * (gambatte's halt/m0int_m0stat_scx3_ds_2). The last pixel is 1 dot
+             * back, where a palette write made now still reaches it, so when no
+             * dot has passed since the line is drawn on the next access or
+             * step.
              */
             ppu->render_pending = true;
 
@@ -965,7 +1031,10 @@ void ppu_step(Ppu *ppu, CpuCycles cycles)
                 }
             }
 
-            if (!ppu->ly_advanced && ppu->line_dot >= LY_ADVANCE_DOT) {
+            /* The constant is only there to spare most steps the lookup. */
+            if (ppu->line_dot >= LY_ADVANCE_EARLIEST_DOT &&
+                !ppu->ly_advanced &&
+                ppu->line_dot >= ppu_cpu_view(ppu)->ly_advance) {
                 ppu->ly_advanced = true;
 
                 /* LY has moved on but the comparison has not caught up: the
@@ -1054,7 +1123,7 @@ void ppu_sync_state(Ppu *ppu, StateIo *io)
     uint8_t write_count = (uint8_t)ppu->write_count;
 
     state_u8(io, &write_count);
-    state_require(io, write_count <= PPU_WRITE_LOG_SIZE);
+    state_require(io, write_count <= ppu_write_log_limit(ppu));
     ppu->write_count = write_count;
 
     /* All of the log, so that the size does not depend on the count. */

@@ -7,6 +7,7 @@
 #include <cycles.h>
 #include <hardware.h>
 #include <interrupts.h>
+#include <speed.h>
 #include <state_io.h>
 
 enum {
@@ -103,7 +104,18 @@ typedef struct PpuRegisterWrite {
 } PpuRegisterWrite;
 
 enum {
-    PPU_WRITE_LOG_SIZE = 32
+    /*
+     * As many as a line can take. An instruction that writes takes 2 M-cycles
+     * at least, which in double speed is 4 dots, so 114 fit in the 456 dots of
+     * a line, and one more if it begins inside an instruction that writes in
+     * two M-cycles running, such as LD [a16],SP. A palette write takes two
+     * entries.
+     */
+    PPU_WRITE_LOG_SIZE = 2 * 115,
+
+    /* A DMG keeps the limit this began with and drops what is past it, though
+     * a line can take 57 writes there. */
+    PPU_DMG_WRITE_LOG_SIZE = 32
 };
 
 typedef struct Ppu {
@@ -144,14 +156,14 @@ typedef struct Ppu {
     bool stat_line;         /* the ORed STAT interrupt condition */
     bool lyc_flag;          /* latched LY == LYC; frozen while the LCD is off */
     uint16_t drawing_end_dot;   /* dot of the line where mode 3 ends */
-    bool ly_advanced;           /* LY already shows the next line (from dot 452) */
+    bool ly_advanced;           /* LY already shows the next line */
     bool pre_draw;              /* first line after LCD on, before drawing starts */
     bool lcd_on_line;           /* the first line after LCD on, 2 dots short */
     bool render_pending;        /* drawing just ended, but a palette write now
                                    still reaches the last pixel */
     bool oam_pulse;             /* the mode 2 interrupt condition, high only
-                                   in the last 4 dots of the line before */
-    bool hblank_late;           /* HBlank began in the last 2 dots of its cycle */
+                                   in the last M-cycle of the line before */
+    bool hblank_late;           /* HBlank began in its cycle's last 2 dots */
     uint8_t ly153_stage;        /* line 153's LYC comparison: 0 compares 153,
                                    1 is the gap, 2 compares 0 */
     uint64_t frames;        /* completed frames since reset */
@@ -163,6 +175,7 @@ typedef struct Ppu {
 
     InterruptRegisters *interrupts;
     const HardwareMode *hardware;
+    const SpeedSwitch *speed;
 } Ppu;
 
 /*
@@ -172,8 +185,12 @@ typedef struct Ppu {
  * the VBlank and STAT interrupts, and the scanline
  * renderer.
  *
- * Time comes from ppu_step() in T-cycles, which are dots. Each visible
- * line is rendered when drawing ends. A tile fetcher and pixel FIFO produce
+ * Time comes from ppu_step() in T-cycles, which are dots: 4 for an M-cycle,
+ * or 2 in a CGB's double speed, where the picture takes as long as ever. The
+ * drawing goes by the same dots in either, which is assumed until the CGB's own
+ * timing is modelled; what the CPU sees of a line differs a little (see
+ * CpuViewDots in ppu.c). Each visible line is rendered when drawing ends. A
+ * tile fetcher and pixel FIFO produce
  * the background and the window: each tile is read at its own dots, with the
  * scroll registers and the map and tile data selects as they were then, and
  * pixel x comes out at dot 92 + SCX mod 8 + x. The palettes and the BG and
@@ -197,12 +214,16 @@ typedef struct Ppu {
  *
  * Reset state is the DMG after its boot ROM: LCD on, BGP 0xFC, at the
  * start of line 0. The CGB's palette memory is all 0, black.
+ *
+ * `hardware` and `speed` must outlive the PPU. In double speed ppu_step() is
+ * called with 2 dots for an M-cycle, and what the CPU sees falls on other dots.
  */
 
 void ppu_init(
     Ppu *ppu,
     InterruptRegisters *interrupts,
-    const HardwareMode *hardware
+    const HardwareMode *hardware,
+    const SpeedSwitch *speed
 );
 
 /* Back to the reset state; VRAM, OAM and palette memory are cleared, the

@@ -1,6 +1,7 @@
 #ifndef BUS_H
 #define BUS_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #include <hardware.h>
@@ -14,6 +15,7 @@ typedef struct Ppu Ppu;
 typedef struct Dma Dma;
 typedef struct Joypad Joypad;
 typedef struct Apu Apu;
+typedef struct SpeedSwitch SpeedSwitch;
 
 typedef struct Bus {
     Cartridge *cartridge;
@@ -25,6 +27,7 @@ typedef struct Bus {
     Dma *dma;
     Joypad *joypad;
     Apu *apu;
+    SpeedSwitch *speed;
     const HardwareMode *hardware;
 } Bus;
 
@@ -45,6 +48,7 @@ typedef struct Bus {
  * FF40-FF45 LCD registers
  * FF46      OAM DMA
  * FF47-FF4B LCD registers
+ * FF4D      KEY1, the speed switch (CGB)
  * FF4F      VBK, the video RAM bank (CGB)
  * FF68-FF6B palette memory (CGB)
  * FF6C      OPRI, the sprite priority mode (CGB)
@@ -78,6 +82,7 @@ void bus_init(
     Dma *dma,
     Joypad *joypad,
     Apu *apu,
+    SpeedSwitch *speed,
     const HardwareMode *hardware
 );
 
@@ -100,5 +105,16 @@ uint8_t bus_read_increment(Bus *bus, uint16_t address);
  * E000 up read the work RAM mirror.
  */
 uint8_t bus_dma_read(Bus *bus, uint16_t address);
+
+/* Whether KEY1 asks for the speed to change at the next STOP. */
+bool bus_speed_switch_armed(const Bus *bus);
+
+/*
+ * The moment the speed changes: DIV is reset, as by a write to it, and from
+ * then on the CPU's clock has the other rate. The counter bits that fall with
+ * the reset are handed to serial and the APU here, since the APU takes another
+ * bit afterwards.
+ */
+void bus_switch_speed(Bus *bus);
 
 #endif

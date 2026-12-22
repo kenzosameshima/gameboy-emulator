@@ -100,8 +100,8 @@ Emulator *emulator_create(void);
  * runs now does not change. The choice stays for every later load.
  *
  * The default is EMULATOR_MODEL_DMG, because CGB support is incomplete: a CGB
- * starts as the real one does and has its extra memory and its colours, but no
- * double speed yet.
+ * starts as the real one does and has its extra memory, its colours and double
+ * speed, but not its VRAM DMA yet.
  */
 void emulator_set_model(Emulator *emulator, EmulatorModel model);
 
@@ -160,6 +160,10 @@ EmulatorStatus emulator_step(Emulator *emulator);
  * emulator_stop() is called, or an error occurs. Can overshoot the budget
  * by less than one instruction.
  *
+ * T-cycles are real time here and everywhere in this interface, 4194304 to a
+ * second, also while a CGB runs at double speed: the CPU then does twice as
+ * much in the same budget.
+ *
  * @return EMULATOR_OK when the budget was used up or a stop was requested,
  *         EMULATOR_STALLED if the CPU can never wake up again, otherwise
  *         the error that ended the run.
@@ -167,9 +171,10 @@ EmulatorStatus emulator_step(Emulator *emulator);
 EmulatorStatus emulator_run_cycles(Emulator *emulator, uint64_t cycles);
 
 /* Runs to the next VBlank entry, or at least 70224 T-cycles when the LCD
- * is off. May overshoot by less than one instruction. Stop requests
- * and errors end the run. A stalled CPU still clocks the picture and sound
- * to the frame boundary, then returns EMULATOR_STALLED. */
+ * is off, which is as long in double speed. May overshoot by less than one
+ * instruction. Stop requests and errors end the run. A stalled CPU still
+ * clocks the picture and sound to the frame boundary, then returns
+ * EMULATOR_STALLED. */
 EmulatorStatus emulator_run_frame(Emulator *emulator);
 
 
@@ -214,7 +219,7 @@ bool emulator_is_stalled(const Emulator *emulator);
 
 
 /** T-cycles elapsed since the last ROM load, or in the machine a save state
- * was loaded from. */
+ * was loaded from: 4194304 to a second of emulated time at either speed. */
 uint64_t emulator_cycles(const Emulator *emulator);
 
 

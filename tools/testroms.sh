@@ -23,8 +23,12 @@
 #               cgb-acid2 for CGB mode, and dmg-acid2 for compatibility mode
 #               with the colours the boot ROM gives a game it does not know.
 #               Every colour must match exactly. Runner: build/screen_test.
+#   blargg-cgb  Blargg's interrupt_time on a Game Boy Color, which measures how
+#               long an interrupt takes at both CPU speeds and so needs the
+#               speed switch, compared with its CGB picture. Runner:
+#               build/screen_test.
 #
-# All suites but cgb-acid2 run on a DMG.
+# All suites but cgb-acid2 and blargg-cgb run on a DMG.
 #
 # The collection is downloaded once into roms/testroms/ (ignored by git), from
 # a fixed release and checked against a SHA-256, so every run sees the same
@@ -75,8 +79,13 @@ case "$suite_name" in
         runner="${runner:-$root/build/screen_test}"
         model=cgb
         ;;
+    blargg-cgb)
+        rom_dirs=(blargg)
+        runner="${runner:-$root/build/screen_test}"
+        model=cgb
+        ;;
     *)
-        echo "Usage: $0 microtest|mealybug|blargg|cgb-acid2 [runner binary]" >&2
+        echo "Usage: $0 microtest|mealybug|blargg|cgb-acid2|blargg-cgb [runner binary]" >&2
         exit 2
         ;;
 esac
@@ -166,6 +175,10 @@ list_roms() {
         cgb-acid2)
             echo "$release/cgb-acid2/cgb-acid2.gbc|$release/cgb-acid2/cgb-acid2.png|"
             echo "$release/dmg-acid2/dmg-acid2.gb|$release/dmg-acid2/dmg-acid2-cgb.png|"
+            ;;
+        blargg-cgb)
+            local i="$release/blargg/interrupt_time"
+            echo "$i/interrupt_time.gb|$i/interrupt_time-cgb.png|--frames 120"
             ;;
     esac
 }

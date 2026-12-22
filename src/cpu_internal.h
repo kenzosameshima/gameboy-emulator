@@ -80,6 +80,9 @@ void cpu_daa(CPU *cpu);
 /* HALT, including the HALT bug (cpu.c). */
 void cpu_halt(CPU *cpu);
 
+/* STOP, including a CGB's speed switch (cpu.c). */
+void cpu_stop(CPU *cpu);
+
 bool cpu_opcode_is_illegal(uint8_t opcode);
 void cpu_execute_opcode(CPU *cpu, uint8_t opcode);
 void cpu_execute_cb(CPU *cpu);

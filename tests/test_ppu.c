@@ -21,11 +21,13 @@ enum {
 static Ppu ppu;
 static InterruptRegisters interrupts;
 static const HardwareMode hardware = HARDWARE_DMG;
+static SpeedSwitch speed = { .hardware = &hardware };
 
 static void setup(void)
 {
     interrupts_init(&interrupts);
-    ppu_init(&ppu, &interrupts, &hardware);
+    speed.doubled = false;
+    ppu_init(&ppu, &interrupts, &hardware, &speed);
 }
 
 /*
@@ -1223,6 +1225,179 @@ static void set_oam_word(unsigned row, unsigned word, uint16_t value)
     ppu_oam_dma_write(&ppu, (uint8_t)(index + 1), (uint8_t)(value >> 8));
 }
 
+/* Runs to dot `dot` of line `ly` in steps of 2 dots, the M-cycles of a CGB in
+ * double speed. */
+static void run_by_2_to(unsigned ly, unsigned dot)
+{
+    while (ppu.ly != ly || ppu.line_dot != dot) {
+        ppu_step(&ppu, 2);
+    }
+}
+
+static uint8_t stat_mode(void)
+{
+    return read(PPU_STAT_ADDRESS) & 0x03;
+}
+
+/*
+ * An HBlank request in the last 2 dots of the M-cycle is late for a halted
+ * CPU, so in double speed, where an M-cycle is 2 dots, it always is (gambatte's
+ * halt/m0int_m0stat_scx3_ds_2). Drawing ends at dot 252 + SCX. With steps of 4,
+ * SCX 0 to 3 leave 0, 3, 2 and 1 dots of the step after it.
+ */
+static void test_late_hblank_by_step(void)
+{
+    static const struct {
+        unsigned step;
+        uint8_t scx;
+        bool late;
+    } cases[] = {
+        { 2, 0, true }, { 2, 1, true }, { 2, 2, true }, { 2, 3, true },
+        { 4, 0, true }, { 4, 1, false }, { 4, 2, false }, { 4, 3, true }
+    };
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        setup_quiet();
+        speed.doubled = cases[i].step == 2;
+        ppu_write(&ppu, PPU_SCX_ADDRESS, cases[i].scx);
+        ppu_write(&ppu, PPU_STAT_ADDRESS, PPU_STAT_HBLANK_INTERRUPT);
+        clear_irqs();
+        interrupts.late = 0;
+
+        while (!irq(INTERRUPT_LCD_STAT)) {
+            ppu_step(&ppu, cases[i].step);
+        }
+
+        assert(ppu.ly == 0);
+        assert(ppu.line_dot >= 252u + cases[i].scx);
+        assert(ppu.line_dot < 252u + cases[i].scx + cases[i].step);
+        assert((interrupts.late != 0) == cases[i].late);
+    }
+}
+
+/*
+ * In double speed the CPU sees a line from dot 0 on in steps of 2. What comes
+ * before a line comes in its last M-cycle, from dot 454 (AGE spsw-mode0 and
+ * stat-mode-window-ds, gambatte's lycint_ly_ds_*). Memory is not closed before
+ * the scan or the drawing itself (gambatte's preread_ds_*).
+ */
+static void test_line_in_double_speed(void)
+{
+    setup_quiet();
+    speed.doubled = true;
+    ppu_write(&ppu, PPU_SCX_ADDRESS, 0);
+
+    run_by_2_to(1, 76);
+    ppu_write(&ppu, PPU_OAM_START, 0x12);       /* still closed */
+    assert(ppu.oam[0] != 0x12);
+    run_by_2_to(1, 78);
+    ppu_write(&ppu, PPU_OAM_START, 0x34);
+    assert(ppu.oam[0] == 0x34);
+    assert(stat_mode() == PPU_MODE_OAM_SCAN);
+    assert(read(PPU_VRAM_START) != 0xFF);
+    run_by_2_to(1, 80);
+    assert(stat_mode() == PPU_MODE_DRAWING);
+    assert(read(PPU_VRAM_START) == 0xFF);
+    run_by_2_to(1, 250);
+    assert(stat_mode() == PPU_MODE_DRAWING);
+    run_by_2_to(1, 252);
+    assert(stat_mode() == PPU_MODE_HBLANK);
+
+    ppu_write(&ppu, PPU_STAT_ADDRESS, PPU_STAT_OAM_INTERRUPT);
+    clear_irqs();
+    run_by_2_to(1, 452);
+    assert(read(PPU_LY_ADDRESS) == 1);
+    assert(read(PPU_OAM_START) != 0xFF);
+    assert(!irq(INTERRUPT_LCD_STAT));
+    run_by_2_to(1, 454);
+    assert(read(PPU_LY_ADDRESS) == 2);
+    assert(read(PPU_OAM_START) != 0xFF);
+    assert(irq(INTERRUPT_LCD_STAT));
+    run_by_2_to(2, 0);
+    assert(read(PPU_OAM_START) == 0xFF);
+
+    run_by_2_to(143, 454);
+    assert(!irq(INTERRUPT_VBLANK));
+    ppu_step(&ppu, 2);
+    assert(irq(INTERRUPT_VBLANK));
+    assert(ppu.ly == 144 && ppu.line_dot == 0);
+}
+
+/* One dot out of step with the CPU, as after two switches, OAM is closed in the
+ * line's last M-cycle (gambatte's preread_ds_lcdoffset1_*). */
+static void test_oam_read_a_dot_off(void)
+{
+    setup_quiet();
+    speed.doubled = true;
+    run_by_2_to(1, 0);
+    ppu_step(&ppu, 1);
+    run_by_2_to(1, 453);
+    assert(read(PPU_OAM_START) != 0xFF);
+    run_by_2_to(1, 455);
+    assert(read(PPU_OAM_START) == 0xFF);
+}
+
+/* The mode reads 0 from the HBlank condition's own dot, not a dot early as at
+ * normal speed: with SCX 1 drawing ends at 253, which dot 252 does not show
+ * (AGE stat-mode-sprites-ds, gambatte's sprites/.._m3stat_ds_*). */
+static void test_mode_0_in_double_speed(void)
+{
+    setup_quiet();
+    speed.doubled = true;
+    ppu_write(&ppu, PPU_SCX_ADDRESS, 1);
+    run_by_2_to(1, 252);
+    assert(stat_mode() == PPU_MODE_DRAWING);
+    run_by_2_to(1, 254);
+    assert(stat_mode() == PPU_MODE_HBLANK);
+}
+
+/* Line 153 compares 153 for 4 dots, nothing for 4, then 0. Its last M-cycle
+ * reads as mode 0, and line 0's mode 2 pulse is over after one M-cycle. */
+static void test_frame_end_in_double_speed(void)
+{
+    setup_quiet();
+    speed.doubled = true;
+    ppu_write(&ppu, PPU_LYC_ADDRESS, 153);
+    run_by_2_to(153, 2);
+    assert((read(PPU_STAT_ADDRESS) & PPU_STAT_LYC_FLAG) != 0);
+    run_by_2_to(153, 4);
+    assert((read(PPU_STAT_ADDRESS) & PPU_STAT_LYC_FLAG) == 0);
+    ppu_step(&ppu, 2);
+    ppu_write(&ppu, PPU_LYC_ADDRESS, 0);
+    run_by_2_to(152, 0);
+    run_by_2_to(153, 6);
+    assert((read(PPU_STAT_ADDRESS) & PPU_STAT_LYC_FLAG) == 0);
+    run_by_2_to(153, 8);
+    assert((read(PPU_STAT_ADDRESS) & PPU_STAT_LYC_FLAG) != 0);
+
+    run_by_2_to(153, 452);
+    assert(stat_mode() == PPU_MODE_VBLANK);
+    run_by_2_to(153, 454);
+    assert(stat_mode() == PPU_MODE_HBLANK);
+
+    run_by_2_to(0, 0);
+    assert(ppu.oam_pulse);
+    run_by_2_to(0, 2);
+    assert(!ppu.oam_pulse);
+}
+
+/* The line after the LCD comes on is 454 dots long. */
+static void test_first_line_in_double_speed(void)
+{
+    setup_quiet();
+    speed.doubled = true;
+    ppu_write(&ppu, PPU_LCDC_ADDRESS, 0x00);
+    ppu_write(&ppu, PPU_LCDC_ADDRESS, 0x91);
+
+    for (unsigned dots = 0; dots < 452; dots += 2) {
+        ppu_step(&ppu, 2);
+    }
+
+    assert(ppu.ly == 0);
+    ppu_step(&ppu, 2);
+    assert(ppu.ly == 1 && ppu.line_dot == 0);
+}
+
 static uint16_t oam_word(unsigned row, unsigned word)
 {
     unsigned index = row * 8 + word * 2;
@@ -1456,6 +1631,12 @@ int main(void)
     test_mode3_length();
     test_hblank_interrupt_cycle_after_lcd_on();
     test_mode3_length_rule();
+    test_late_hblank_by_step();
+    test_line_in_double_speed();
+    test_oam_read_a_dot_off();
+    test_mode_0_in_double_speed();
+    test_frame_end_in_double_speed();
+    test_first_line_in_double_speed();
     test_oam_bug_write();
     test_oam_bug_read();
     test_oam_bug_read_increase();

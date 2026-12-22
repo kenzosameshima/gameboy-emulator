@@ -12,7 +12,7 @@
  * order change, raise STATE_VERSION: a file in another version is refused.
  */
 enum {
-    STATE_VERSION = 5,
+    STATE_VERSION = 6,
     STATE_MAGIC_SIZE = 8,
     STATE_HEADER_SIZE = STATE_MAGIC_SIZE + 4 + 8 + 4 + 1 + 4
 };
@@ -59,6 +59,11 @@ void emulator_sync_state(Emulator *emulator, StateIo *io)
     apu_sync_state(&emulator->apu, io);
     ppu_sync_state(&emulator->ppu, io);
     memory_sync_state(&emulator->memory, io);
+    speed_sync_state(&emulator->speed, io);
+
+    /* Only CGB mode has a switch to wait for. The CPU cannot tell. */
+    state_require(io, emulator->cpu.speed_switch_wait == 0 ||
+                      hardware_in_cgb_mode(emulator->hardware));
 
     /* Last, as the only one whose size differs between games. */
     cartridge_sync_state(&emulator->cartridge, io);

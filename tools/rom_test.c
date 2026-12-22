@@ -20,7 +20,8 @@
  *
  * Usage: rom_test <rom> [max T-cycles] [--microtest] [--model auto|dmg|cgb]
  *
- * The model is the console to run the ROM on, a DMG unless given.
+ * The model is the console to run the ROM on, a DMG unless given. The budget is
+ * real time: a CGB in double speed gets no less of it.
  *
  * Exit code: 0 if the ROM passed, 1 otherwise.
  */
