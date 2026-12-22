@@ -1,0 +1,446 @@
+/*
+ * Save state files that were damaged, or made to do harm. The checksum stops
+ * the first kind, so these files have a correct one: every load gets as far
+ * as the fields. A file must be refused without changing the machine, or give
+ * a machine that runs and can be saved again. The sanitizer builds report an
+ * index out of range or undefined behaviour on the way, and a run that never
+ * ended would hang the test.
+ */
+
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+#include <emulator.h>
+#include <state_io.h>
+
+#include "test_util.h"
+
+enum {
+    HEADER_SIZE = 28,
+    CRC_OFFSET = 24,
+    MAX_STATE_SIZE = 0x20000,
+
+    /* The registers of every component but the cartridge come first, then the
+     * PPU's memories; see "Save states" in README.md. */
+    REGISTERS_SIZE = 341,
+    CARTRIDGE_OFFSET = 40052,
+    CARTRIDGE_REGISTERS_SIZE = 22,      /* the most: the MBC3 and its clock */
+
+    ROM_SIZE = 0x200,
+    ROUNDS = 250
+};
+
+static const char *rom_path = "test_state_corruption_rom.gb";
+static const char *state_path = "test_state_corruption.state";
+
+static uint8_t good[MAX_STATE_SIZE];
+static uint8_t bad[MAX_STATE_SIZE];
+
+/* What the machine is in now, as a save of it. */
+static uint8_t current[MAX_STATE_SIZE];
+
+static size_t state_size;
+
+/* xorshift32, so that every run tests the same files. */
+static uint32_t next_random(void)
+{
+    static uint32_t state = 0x2545F491;
+
+    state ^= state << 13;
+    state ^= state >> 17;
+    state ^= state << 5;
+
+    return state;
+}
+
+static size_t read_state(const char *path, uint8_t *data)
+{
+    FILE *file = fopen(path, "rb");
+
+    assert(file != NULL);
+
+    size_t size = fread(data, 1, MAX_STATE_SIZE, file);
+
+    assert(size < MAX_STATE_SIZE);
+    assert(fclose(file) == 0);
+
+    return size;
+}
+
+/* Saves the machine. The old file goes first: replacing one makes some file
+ * systems flush it to the disk, thousands of times here. */
+static void capture(Emulator *emulator, uint8_t *data)
+{
+    remove(state_path);
+    assert(emulator_save_state(emulator, state_path) == EMULATOR_OK);
+    state_size = read_state(state_path, data);
+}
+
+/*
+ * A program that uses what the state holds: sprites, a window, sound on all
+ * channels, a timer interrupt, DMA, cartridge RAM and bank switches.
+ */
+static void write_rom(uint8_t type)
+{
+    static uint8_t rom[ROM_SIZE];
+    static const uint8_t entry[] = { 0xC3, 0x50, 0x01 };
+    static const uint8_t code[] = {
+        0x31, 0xFE, 0xFF,
+        0x3E, 0x05, 0xE0, 0x07, 0xE0, 0xFF,     /* TAC; IE = VBlank, timer */
+        0x3E, 0xF7, 0xE0, 0x40,                 /* LCDC: everything on */
+        0x3E, 0x0A, 0xEA, 0x00, 0x00,
+        0x3E, 0xF3, 0xE0, 0x12, 0xE0, 0x17, 0xE0, 0x21,
+        0x3E, 0x80, 0xE0, 0x1A,
+        /* loop: */
+        0x3E, 0x87, 0xE0, 0x14, 0xE0, 0x19, 0xE0, 0x1E, 0xE0, 0x23,
+        0x04, 0x78, 0xE0, 0x4B, 0xE0, 0x43,     /* WX = SCX = INC B */
+        0xEA, 0x00, 0x21, 0xEA, 0x00, 0x40,
+        0xEA, 0x00, 0xA0, 0xFA, 0x00, 0x41,
+        0x3E, 0x81, 0xE0, 0x02,
+        0x3E, 0x80, 0xE0, 0x46,
+        0xF0, 0x00, 0xFB, 0x76, 0x00,
+        0x18, 0xD5
+    };
+
+    memset(rom, 0, sizeof(rom));
+
+    for (size_t vector = 0x40; vector <= 0x60; vector += 8) {
+        rom[vector] = 0xD9;
+    }
+
+    memcpy(rom + 0x0100, entry, sizeof(entry));
+    memcpy(rom + 0x0150, code, sizeof(code));
+    rom[0x0147] = type;
+    rom[0x0149] = type == 0x00 ? 0 : 0x03;
+    test_write_file(rom_path, rom, sizeof(rom));
+}
+
+/* Loads `bad` with its checksum put right. */
+static EmulatorStatus load_bad(Emulator *emulator)
+{
+    uint32_t crc = state_crc32(bad + HEADER_SIZE, state_size - HEADER_SIZE);
+
+    for (unsigned i = 0; i < 4; i++) {
+        bad[CRC_OFFSET + i] = (uint8_t)(crc >> (8 * i));
+    }
+
+    remove(state_path);
+    test_write_file(state_path, bad, state_size);
+
+    return emulator_load_state(emulator, state_path);
+}
+
+/* The two things that may happen. Returns whether the state was loaded. */
+static bool try_bad(Emulator *emulator, unsigned frames)
+{
+    static uint8_t after[MAX_STATE_SIZE];
+
+    EmulatorStatus status = load_bad(emulator);
+
+    if (status != EMULATOR_OK) {
+        assert(status == EMULATOR_ERROR_STATE_INVALID);
+        capture(emulator, after);
+        assert(memcmp(current, after, state_size) == 0);
+
+        return false;
+    }
+
+    for (unsigned frame = 0; frame < frames; frame++) {
+        /* It may well run into an undefined opcode, or halt for good. */
+        (void)emulator_run_frame(emulator);
+    }
+
+    const uint8_t *pixels = emulator_framebuffer(emulator);
+
+    for (size_t i = 0; i < EMULATOR_SCREEN_WIDTH * EMULATOR_SCREEN_HEIGHT;
+         i++) {
+        assert(pixels[i] <= 3);
+    }
+
+    /* A machine that broke its own rules could not be saved. */
+    capture(emulator, current);
+
+    return true;
+}
+
+static void test_random_damage(uint8_t type)
+{
+    unsigned loaded = 0;
+    unsigned refused = 0;
+
+    write_rom(type);
+
+    Emulator *emulator = emulator_create();
+
+    assert(emulator != NULL);
+    assert(emulator_load_rom(emulator, rom_path) == EMULATOR_OK);
+    emulator_set_audio_sample_rate(emulator, 48000);
+
+    for (unsigned round = 0; round < ROUNDS; round++) {
+        if (round % 50 == 0) {
+            /* A new place to start from, in the middle of a line. */
+            assert(emulator_load_rom(emulator, rom_path) == EMULATOR_OK);
+            assert(emulator_run_cycles(emulator, 100000 + round * 1237) ==
+                   EMULATOR_OK);
+            capture(emulator, good);
+            memcpy(current, good, state_size);
+        }
+
+        memcpy(bad, good, state_size);
+
+        /* Mostly the registers, which are few among the memories. */
+        size_t payload = state_size - HEADER_SIZE;
+        unsigned changes = 1 + next_random() % 3;
+
+        for (unsigned i = 0; i < changes; i++) {
+            uint32_t pick = next_random() % 8;
+            size_t at = next_random() % payload;
+
+            if (pick < 6) {
+                at = next_random() % REGISTERS_SIZE;
+            } else if (pick < 7 && payload > CARTRIDGE_OFFSET) {
+                at = CARTRIDGE_OFFSET +
+                     next_random() % CARTRIDGE_REGISTERS_SIZE;
+            }
+
+            uint8_t value = (uint8_t)next_random();
+
+            /* Small numbers and single bits are the likelier to get past the
+             * checks and be wrong in a smaller way. */
+            if (next_random() % 2 == 0) {
+                value = (uint8_t)(bad[HEADER_SIZE + at] ^ (1u << (value % 8)));
+            }
+
+            bad[HEADER_SIZE + at] = value;
+        }
+
+        if (try_bad(emulator, 2)) {
+            loaded++;
+        } else {
+            refused++;
+        }
+    }
+
+    /* The files must not all have gone one way. */
+    assert(loaded > ROUNDS / 10 && refused > ROUNDS / 10);
+    emulator_destroy(emulator);
+}
+
+/* Every byte of the registers, at the values that break limits. */
+static void test_extreme_registers(void)
+{
+    static const uint8_t values[] = { 0x00, 0x7F, 0xFF };
+
+    write_rom(0x00);
+
+    Emulator *emulator = emulator_create();
+
+    assert(emulator != NULL);
+    assert(emulator_load_rom(emulator, rom_path) == EMULATOR_OK);
+    assert(emulator_run_cycles(emulator, 123456) == EMULATOR_OK);
+    capture(emulator, good);
+    memcpy(current, good, state_size);
+
+    for (size_t at = 0; at < REGISTERS_SIZE; at++) {
+        for (size_t i = 0; i < sizeof(values); i++) {
+            memcpy(bad, good, state_size);
+            bad[HEADER_SIZE + at] = values[i];
+            (void)try_bad(emulator, 1);
+        }
+    }
+
+    emulator_destroy(emulator);
+}
+
+/* Offsets in the payload; see "File format" in README.md. */
+enum {
+    CPU_AT = 8,
+    INTERRUPTS_AT = 29,
+    TIMER_AT = 32,
+    SERIAL_AT = 42,
+    JOYPAD_AT = 46,
+    DMA_AT = 48,
+    APU_AT = 54,
+    CHANNEL_AT = 95,
+    CHANNEL_SIZE = 19,
+    PPU_AT = 171,
+    LOG_AT = 212,
+    FRAMEBUFFER_AT = 8693
+};
+
+/* Values just past a limit, and pairs of values that do not go together. */
+typedef struct BadField {
+    const char *name;
+    size_t at;
+    uint8_t value;
+    size_t also_at;         /* 0 for none */
+    uint8_t also_value;
+} BadField;
+
+/* Every one must be refused: the machine need not fail at once if it is not,
+ * so running it would not show that a check is missing. */
+static void assert_all_refused(
+    uint8_t type,
+    const BadField *fields,
+    size_t count
+)
+{
+    write_rom(type);
+
+    Emulator *emulator = emulator_create();
+
+    assert(emulator != NULL);
+    assert(emulator_load_rom(emulator, rom_path) == EMULATOR_OK);
+    assert(emulator_run_cycles(emulator, 123456) == EMULATOR_OK);
+    capture(emulator, good);
+
+    for (size_t i = 0; i < count; i++) {
+        const BadField *field = &fields[i];
+
+        memcpy(bad, good, state_size);
+        bad[HEADER_SIZE + field->at] = field->value;
+
+        if (field->also_at != 0) {
+            bad[HEADER_SIZE + field->also_at] = field->also_value;
+        }
+
+        if (load_bad(emulator) != EMULATOR_ERROR_STATE_INVALID) {
+            fprintf(stderr, "type %02X: a bad %s was loaded\n", type,
+                    field->name);
+            assert(false);
+        }
+    }
+
+    emulator_destroy(emulator);
+}
+
+static void test_every_limit(void)
+{
+    static const BadField machine[] = {
+        { "halted", CPU_AT + 12, 2, 0, 0 },
+        { "halt_bug", CPU_AT + 13, 2, 0, 0 },
+        { "stopped", CPU_AT + 14, 2, 0, 0 },
+        { "ime", CPU_AT + 15, 2, 0, 0 },
+        { "ime_enable_delay", CPU_AT + 16, 3, 0, 0 },
+        { "step_status", CPU_AT + 17, 5, 0, 0 },
+        { "interrupt_flag", INTERRUPTS_AT, 0x20, 0, 0 },
+        { "late", INTERRUPTS_AT + 2, 0x20, 0, 0 },
+        { "tac", TIMER_AT + 4, 8, 0, 0 },
+        { "reload_pending", TIMER_AT + 5, 2, TIMER_AT + 6, 1 },
+        { "reload_delay", TIMER_AT + 5, 1, TIMER_AT + 6, 5 },
+        { "reload without a delay", TIMER_AT + 5, 1, TIMER_AT + 6, 0 },
+        { "delay without a reload", TIMER_AT + 5, 0, TIMER_AT + 6, 1 },
+        { "reload_hold", TIMER_AT + 7, 5, 0, 0 },
+        { "sc", SERIAL_AT + 1, 0x02, 0, 0 },
+        { "transferring", SERIAL_AT + 2, 2, SERIAL_AT + 3, 1 },
+        { "bits_remaining", SERIAL_AT + 3, 9, 0, 0 },
+        { "transfer with no bits", SERIAL_AT + 2, 1, SERIAL_AT + 3, 0 },
+        { "select", JOYPAD_AT, 0x40, 0, 0 },
+        { "lines", JOYPAD_AT + 1, 0x10, 0, 0 },
+        { "copying", DMA_AT + 1, 2, DMA_AT + 3, 0 },
+        { "copied", DMA_AT + 1, 0, DMA_AT + 3, 161 },
+        { "copying past the end", DMA_AT + 1, 1, DMA_AT + 3, 160 },
+        { "startup", DMA_AT + 4, 3, 0, 0 },
+        { "powered", APU_AT + 39, 2, 0, 0 },
+        { "frame_step", APU_AT + 40, 8, 0, 0 },
+        { "stat", PPU_AT + 1, 0x80, 0, 0 },
+        { "ly", PPU_AT + 4, 154, 0, 0 },
+        { "mode", PPU_AT + 11, 4, 0, 0 },
+        { "line_dot", PPU_AT + 12, 0xC8, PPU_AT + 13, 1 },
+        { "stat_line", PPU_AT + 15, 2, 0, 0 },
+        { "lyc_flag", PPU_AT + 16, 2, 0, 0 },
+        { "drawing_end_dot", PPU_AT + 17, 0xC8, PPU_AT + 18, 1 },
+        { "ly_advanced", PPU_AT + 19, 2, 0, 0 },
+        { "pre_draw", PPU_AT + 20, 2, 0, 0 },
+        { "lcd_on_line", PPU_AT + 21, 2, 0, 0 },
+        { "render_pending", PPU_AT + 22, 2, 0, 0 },
+        { "oam_pulse", PPU_AT + 23, 2, 0, 0 },
+        { "hblank_late", PPU_AT + 24, 2, 0, 0 },
+        { "ly153_stage", PPU_AT + 25, 3, 0, 0 },
+        { "write_count", LOG_AT, 33, 0, 0 },
+        { "logged dot", LOG_AT + 1, 0xC8, LOG_AT + 2, 1 },
+        { "logged register", LOG_AT + 3, 7, 0, 0 },
+        { "last logged register", LOG_AT + 127, 7, 0, 0 },
+        { "first pixel", FRAMEBUFFER_AT, 4, 0, 0 },
+        { "last pixel", FRAMEBUFFER_AT + 160 * 144 - 1, 4, 0, 0 }
+    };
+    static const BadField mbc1[] = {
+        { "ram_enabled", CARTRIDGE_OFFSET, 2, 0, 0 },
+        { "bank_low 0", CARTRIDGE_OFFSET + 1, 0, 0, 0 },
+        { "bank_low", CARTRIDGE_OFFSET + 1, 0x20, 0, 0 },
+        { "bank_high", CARTRIDGE_OFFSET + 2, 4, 0, 0 },
+        { "banking_mode", CARTRIDGE_OFFSET + 3, 2, 0, 0 }
+    };
+    static const BadField mbc2[] = {
+        { "ram_enabled", CARTRIDGE_OFFSET, 2, 0, 0 },
+        { "rom_bank 0", CARTRIDGE_OFFSET + 1, 0, 0, 0 },
+        { "rom_bank", CARTRIDGE_OFFSET + 1, 0x10, 0, 0 }
+    };
+    static const BadField mbc3[] = {
+        { "ram_and_clock_enabled", CARTRIDGE_OFFSET, 2, 0, 0 },
+        { "rom_bank 0", CARTRIDGE_OFFSET + 1, 0, 0, 0 },
+        { "rom_bank", CARTRIDGE_OFFSET + 1, 0x80, 0, 0 },
+        { "subsecond_cycles", CARTRIDGE_OFFSET + 6, 0x40, 0, 0 },
+        { "seconds", CARTRIDGE_OFFSET + 8, 0x40, 0, 0 },
+        { "minutes", CARTRIDGE_OFFSET + 9, 0x40, 0, 0 },
+        { "hours", CARTRIDGE_OFFSET + 10, 0x20, 0, 0 },
+        { "days", CARTRIDGE_OFFSET + 12, 2, 0, 0 },
+        { "halted", CARTRIDGE_OFFSET + 13, 2, 0, 0 },
+        { "day_carry", CARTRIDGE_OFFSET + 14, 2, 0, 0 },
+        { "latched seconds", CARTRIDGE_OFFSET + 15, 0x40, 0, 0 }
+    };
+    static const BadField mbc5[] = {
+        { "ram_enabled", CARTRIDGE_OFFSET, 2, 0, 0 },
+        { "rom_bank", CARTRIDGE_OFFSET + 2, 2, 0, 0 },
+        { "ram_bank", CARTRIDGE_OFFSET + 3, 0x10, 0, 0 }
+    };
+
+    assert_all_refused(0x00, machine, sizeof(machine) / sizeof(machine[0]));
+    assert_all_refused(0x03, mbc1, sizeof(mbc1) / sizeof(mbc1[0]));
+    assert_all_refused(0x06, mbc2, sizeof(mbc2) / sizeof(mbc2[0]));
+    assert_all_refused(0x10, mbc3, sizeof(mbc3) / sizeof(mbc3[0]));
+    assert_all_refused(0x1B, mbc5, sizeof(mbc5) / sizeof(mbc5[0]));
+
+    /* The channels: pulse, pulse, wave and noise. */
+    for (size_t channel = 0; channel < 4; channel++) {
+        size_t base = CHANNEL_AT + channel * CHANNEL_SIZE;
+        bool wave = channel == 2;
+        const BadField fields[] = {
+            { "enabled", base, 2, 0, 0 },
+            { "length", base + 1, wave ? 1 : 65, base + 2, wave ? 1 : 0 },
+            { "timer", base + 5, 0x38, base + 6, 0 },
+            { "negative timer", base + 6, 0xFF, 0, 0 },
+            { "position", base + 7, wave ? 32 : 8, 0, 0 },
+            { "volume", base + 8, 16, 0, 0 },
+            { "envelope_timer", base + 9, 9, 0, 0 },
+            { "lfsr", base + 11, 0x80, 0, 0 },
+            { "shadow_frequency", base + 13, 8, 0, 0 },
+            { "sweep_timer", base + 14, 9, 0, 0 },
+            { "sweep_enabled", base + 15, 2, 0, 0 },
+            { "sweep_negated", base + 16, 2, 0, 0 },
+            { "wave_buffer", base + 17, 16, 0, 0 },
+            { "wave_just_read", base + 18, 2, 0, 0 }
+        };
+
+        assert_all_refused(0x00, fields, sizeof(fields) / sizeof(fields[0]));
+    }
+}
+
+int main(void)
+{
+    test_every_limit();
+    test_extreme_registers();
+    test_random_damage(0x00);
+    test_random_damage(0x03);
+    test_random_damage(0x10);
+    test_random_damage(0x1B);
+
+    remove(rom_path);
+    remove(state_path);
+
+    printf("Save state corruption tests passed!\n");
+
+    return 0;
+}
