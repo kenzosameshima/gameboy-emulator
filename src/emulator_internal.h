@@ -12,6 +12,7 @@
 #include <dma.h>
 #include <emulator.h>
 #include <hardware.h>
+#include <hdma.h>
 #include <interrupts.h>
 #include <joypad.h>
 #include <memory.h>
@@ -40,6 +41,7 @@ struct Emulator {
     Apu apu;
     AudioOutput audio_output;
     SpeedSwitch speed;
+    Hdma hdma;
     Bus bus;
     CPU cpu;
 

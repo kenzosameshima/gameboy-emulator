@@ -99,9 +99,7 @@ Emulator *emulator_create(void);
  * Chooses the console the next emulator_load_rom() starts. The machine that
  * runs now does not change. The choice stays for every later load.
  *
- * The default is EMULATOR_MODEL_DMG, because CGB support is incomplete: a CGB
- * starts as the real one does and has its extra memory, its colours and double
- * speed, but not its VRAM DMA yet.
+ * The default is EMULATOR_MODEL_DMG, because CGB support is incomplete.
  */
 void emulator_set_model(Emulator *emulator, EmulatorModel model);
 
@@ -149,7 +147,8 @@ EmulatorStatus emulator_load_rom(
 /*
  * Advances the whole machine by one CPU step (one instruction, one
  * interrupt dispatch or one halted M-cycle). The other components are
- * advanced in lockstep, once per M-cycle the CPU consumes.
+ * advanced in lockstep, once per M-cycle the CPU consumes. A step takes at
+ * most 24 T-cycles, and up to 4100 more when a CGB's VRAM DMA falls in it.
  * CPU HALT is a valid step; emulator_stop() is the machine stop request.
  */
 EmulatorStatus emulator_step(Emulator *emulator);
@@ -158,7 +157,7 @@ EmulatorStatus emulator_step(Emulator *emulator);
 /**
  * Runs the emulation loop until at least `cycles` T-cycles have elapsed,
  * emulator_stop() is called, or an error occurs. Can overshoot the budget
- * by less than one instruction.
+ * by less than one step; see emulator_step().
  *
  * T-cycles are real time here and everywhere in this interface, 4194304 to a
  * second, also while a CGB runs at double speed: the CPU then does twice as
@@ -172,9 +171,9 @@ EmulatorStatus emulator_run_cycles(Emulator *emulator, uint64_t cycles);
 
 /* Runs to the next VBlank entry, or at least 70224 T-cycles when the LCD
  * is off, which is as long in double speed. May overshoot by less than one
- * instruction. Stop requests and errors end the run. A stalled CPU still
- * clocks the picture and sound to the frame boundary, then returns
- * EMULATOR_STALLED. */
+ * step, which is always far shorter than a frame. Stop requests and errors end
+ * the run. A stalled CPU still clocks the picture and sound to the frame
+ * boundary, then returns EMULATOR_STALLED. */
 EmulatorStatus emulator_run_frame(Emulator *emulator);
 
 

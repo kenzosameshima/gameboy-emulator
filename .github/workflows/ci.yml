@@ -105,3 +105,6 @@ jobs:
 
       - name: Run Blargg's interrupt_time on a Game Boy Color
         run: make -j"$(nproc)" blargg-cgb
+
+      - name: Run the mealybug VRAM DMA ROMs on a Game Boy Color
+        run: make -j"$(nproc)" mealybug-dma

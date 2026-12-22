@@ -13,6 +13,7 @@
 #include <cpu.h>
 #include <dma.h>
 #include <hardware.h>
+#include <hdma.h>
 #include <interrupts.h>
 #include <joypad.h>
 #include <memory.h>
@@ -51,6 +52,7 @@ typedef struct TestMachine {
     Joypad joypad;
     Apu apu;
     SpeedSwitch speed;
+    Hdma hdma;
     Bus bus;
     CPU cpu;
 
@@ -114,9 +116,12 @@ static inline void test_machine_init(TestMachine *machine)
         &machine->joypad,
         &machine->apu,
         &machine->speed,
+        &machine->hdma,
         &machine->hardware
     );
     dma_init(&machine->dma, &machine->bus, &machine->ppu);
+    hdma_init(&machine->hdma, &machine->bus, &machine->ppu,
+              &machine->hardware);
 
     test_machine_reset_cpu(machine);
 }

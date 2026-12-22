@@ -1,0 +1,921 @@
+/*
+ * The CGB's VRAM DMA: HDMA1 to HDMA5, the general-purpose and the HBlank
+ * transfer, and how long each holds the CPU. src/hdma.c says where each rule
+ * comes from; a test names the source of the values it expects.
+ *
+ * The programs run on the whole machine. The tests reach into it through
+ * emulator_internal.h, to start from an exact moment and see one step at a
+ * time.
+ */
+
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "../src/emulator_internal.h"
+#include "test_util.h"
+
+enum {
+    ROM_SIZE = 0x8000,
+    CODE = 0x0150,
+    NOPS = 0x1000,              /* nothing but NOPs from here on */
+    ROM_DATA = 0x4000,
+    SOURCE = 0xC100,
+    PROGRAM = 0xC800,           /* small programs written by a test */
+
+    FLAG_NONE = 0x00,
+    FLAG_CGB = 0x80,
+
+    KEY1 = 0xFF4D,
+    VBK = 0xFF4F,
+    HDMA1 = 0xFF51,
+    HDMA5 = 0xFF55,
+    SVBK = 0xFF70,
+
+    BLOCK = 16,
+
+    /*
+     * What a transfer adds to the step it falls in, in real T-cycles: 32 for
+     * each block at either speed (Pan Docs) and one M-cycle of the CPU for
+     * the whole transfer (what mealybug's hdma_timing-C reads from DIV;
+     * SameBoy and gambatte count the same).
+     */
+    BLOCK_CYCLES = 32,
+    START_CYCLES = 4,
+    START_CYCLES_DOUBLE = 2,
+
+    MODE_HBLANK = 0,
+    MODE_VBLANK = 1,
+    MODE_DRAWING = 3
+};
+
+static const char *rom_path = "test_cgb_hdma_rom.gb";
+
+static Emulator *boot_on(EmulatorModel model, uint8_t cgb_flag)
+{
+    static uint8_t rom[ROM_SIZE];
+
+    memset(rom, 0, sizeof(rom));
+
+    for (unsigned i = 0; i < 0x100; i++) {
+        rom[ROM_DATA + i] = (uint8_t)(i ^ 0x5A);
+    }
+
+    rom[0x0143] = cgb_flag;
+    rom[0x0147] = 0x1A;             /* MBC5 with RAM, 32 KiB of it */
+    rom[0x0149] = 0x03;
+    test_write_file(rom_path, rom, sizeof(rom));
+
+    Emulator *emulator = emulator_create();
+
+    assert(emulator != NULL);
+    emulator_set_model(emulator, model);
+    assert(emulator_load_rom(emulator, rom_path) == EMULATOR_OK);
+
+    /* No interrupt is enabled or waiting, and no button is selected. */
+    bus_write(&emulator->bus, 0xFFFF, 0x00);
+    bus_write(&emulator->bus, 0xFF0F, 0x00);
+    bus_write(&emulator->bus, JOYPAD_ADDRESS, 0x30);
+    emulator->cpu.registers.pc = NOPS;
+
+    for (unsigned i = 0; i < 0x700; i++) {
+        bus_write(&emulator->bus, (uint16_t)(SOURCE + i),
+                  (uint8_t)(i * 7 + (i >> 8) + 1));
+    }
+
+    return emulator;
+}
+
+static Emulator *boot(void)
+{
+    return boot_on(EMULATOR_MODEL_CGB, FLAG_CGB);
+}
+
+static void lcd_off(Emulator *emulator)
+{
+    bus_write(&emulator->bus, PPU_LCDC_ADDRESS, 0x11);
+}
+
+/* Runs one step and returns the real time it took. */
+static uint64_t step(Emulator *emulator)
+{
+    uint64_t start = emulator_cycles(emulator);
+
+    assert(emulator_step(emulator) == EMULATOR_OK);
+
+    return emulator_cycles(emulator) - start;
+}
+
+static uint64_t nop(Emulator *emulator)
+{
+    emulator->cpu.registers.pc = NOPS;
+
+    return step(emulator);
+}
+
+/* Runs NOPs until the PPU has got to this dot of the line. */
+static void run_to(Emulator *emulator, unsigned ly, unsigned dot)
+{
+    const Ppu *ppu = &emulator->ppu;
+
+    for (unsigned steps = 0; ppu->ly != ly || ppu->line_dot < dot; steps++) {
+        assert(steps < 80000);
+        nop(emulator);
+    }
+}
+
+static unsigned mode(Emulator *emulator)
+{
+    return bus_read(&emulator->bus, PPU_STAT_ADDRESS) & 0x03;
+}
+
+static uint8_t hdma5(Emulator *emulator)
+{
+    return bus_read(&emulator->bus, HDMA5);
+}
+
+static void set_addresses(Emulator *emulator, uint16_t source, uint16_t dest)
+{
+    const uint8_t bytes[] = {
+        (uint8_t)(source >> 8), (uint8_t)source,
+        (uint8_t)(dest >> 8), (uint8_t)dest
+    };
+
+    for (unsigned i = 0; i < sizeof(bytes); i++) {
+        bus_write(&emulator->bus, (uint16_t)(HDMA1 + i), bytes[i]);
+    }
+}
+
+/* Writes HDMA5 and runs a NOP, in which what starts at once is done. */
+static uint64_t start(Emulator *emulator, uint8_t value)
+{
+    bus_write(&emulator->bus, HDMA5, value);
+
+    return nop(emulator);
+}
+
+/* VRAM at `offset`, in both banks together, holds the bytes of SOURCE. */
+static bool copied(const Emulator *emulator, unsigned offset, unsigned from,
+                   unsigned size)
+{
+    return memcmp(emulator->ppu.vram + offset,
+                  emulator->memory.wram + (SOURCE - 0xC000) + from,
+                  size) == 0;
+}
+
+static bool untouched(const Emulator *emulator, unsigned offset, unsigned size)
+{
+    for (unsigned i = 0; i < size; i++) {
+        if (emulator->ppu.vram[offset + i] != 0) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+static void clear_vram(Emulator *emulator)
+{
+    memset(emulator->ppu.vram, 0, sizeof(emulator->ppu.vram));
+}
+
+static void run_program(Emulator *emulator, uint8_t first, uint8_t second)
+{
+    emulator->memory.wram[PROGRAM - 0xC000] = first;
+    emulator->memory.wram[PROGRAM - 0xC000 + 1] = second;
+    emulator->cpu.registers.pc = PROGRAM;
+    step(emulator);
+}
+
+static void to_double_speed(Emulator *emulator)
+{
+    bus_write(&emulator->bus, PROGRAM, 0x10);
+    bus_write(&emulator->bus, PROGRAM + 1, 0x00);
+    bus_write(&emulator->bus, KEY1, 0x01);
+    emulator->cpu.registers.pc = PROGRAM;
+    step(emulator);
+
+    while (emulator->cpu.halted) {
+        step(emulator);
+    }
+
+    assert(emulator->speed.doubled);
+}
+
+/* ---- The registers ---- */
+
+/* The addresses cannot be read, and nothing is under way after the boot ROM
+ * (Pan Docs, "VRAM DMA Transfers" and "Power Up Sequence"). */
+static void test_registers_read_ff(void)
+{
+    Emulator *emulator = boot();
+
+    for (uint16_t address = HDMA1; address <= HDMA5; address++) {
+        assert(bus_read(&emulator->bus, address) == 0xFF);
+    }
+
+    set_addresses(emulator, SOURCE, 0x8000);
+
+    for (uint16_t address = HDMA1; address < HDMA5; address++) {
+        assert(bus_read(&emulator->bus, address) == 0xFF);
+    }
+
+    emulator_destroy(emulator);
+}
+
+/* Without CGB mode there is no VRAM DMA (Pan Docs; Mooneye's boot_hwio-C and
+ * unused_hwio-C read FF from all five in compatibility mode). */
+static void test_only_in_cgb_mode(void)
+{
+    static const struct {
+        EmulatorModel model;
+        uint8_t cgb_flag;
+    } machines[] = {
+        { EMULATOR_MODEL_DMG, FLAG_CGB },
+        { EMULATOR_MODEL_CGB, FLAG_NONE }
+    };
+
+    for (size_t i = 0; i < sizeof(machines) / sizeof(machines[0]); i++) {
+        Emulator *emulator = boot_on(machines[i].model, machines[i].cgb_flag);
+
+        lcd_off(emulator);
+        clear_vram(emulator);
+        set_addresses(emulator, SOURCE, 0x8000);
+
+        for (unsigned value = 0; value <= 0x80; value += 0x80) {
+            assert(start(emulator, (uint8_t)value) == 4);
+
+            for (uint16_t address = HDMA1; address <= HDMA5; address++) {
+                assert(bus_read(&emulator->bus, address) == 0xFF);
+            }
+        }
+
+        assert(untouched(emulator, 0, PPU_VRAM_SIZE));
+        emulator_destroy(emulator);
+    }
+}
+
+/* ---- The general-purpose transfer ---- */
+
+/* The low 4 bits of both addresses are ignored, and so are the upper 3 of the
+ * destination (Pan Docs; SameSuite gdma_addr_mask). */
+static void test_general_transfer(void)
+{
+    Emulator *emulator = boot();
+
+    lcd_off(emulator);
+    clear_vram(emulator);
+    set_addresses(emulator, SOURCE | 0x0F, 0x088F);
+    start(emulator, 0x01);
+    assert(hdma5(emulator) == 0xFF);
+    assert(untouched(emulator, 0, 0x880));
+    assert(copied(emulator, 0x880, 0, 2 * BLOCK));
+    assert(untouched(emulator, 0x8A0, PPU_VRAM_SIZE - 0x8A0));
+
+    /* The addresses stay where the copy ended (SameSuite gbc_dma_cont). */
+    start(emulator, 0x00);
+    assert(copied(emulator, 0x8A0, 2 * BLOCK, BLOCK));
+    assert(untouched(emulator, 0x8B0, PPU_VRAM_SIZE - 0x8B0));
+
+    /* One half of an address can be set on its own (Pan Docs). */
+    bus_write(&emulator->bus, HDMA1 + 1, (uint8_t)SOURCE);
+    bus_write(&emulator->bus, HDMA1 + 3, 0x00);
+    start(emulator, 0x00);
+    assert(copied(emulator, 0x800, 0, BLOCK));
+    emulator_destroy(emulator);
+}
+
+/* The CPU stands still, for as long at either speed but for its own M-cycle,
+ * and the rest of the machine goes on. */
+static void test_general_transfer_time(void)
+{
+    static const unsigned blocks[] = { 1, 2, 128 };
+
+    for (unsigned doubled = 0; doubled < 2; doubled++) {
+        Emulator *emulator = boot();
+        const Ppu *ppu = &emulator->ppu;
+        unsigned own = doubled ? 2 + START_CYCLES_DOUBLE : 4 + START_CYCLES;
+
+        if (doubled) {
+            to_double_speed(emulator);
+        }
+
+        for (size_t i = 0; i < sizeof(blocks) / sizeof(blocks[0]); i++) {
+            run_to(emulator, 144, 0);
+            set_addresses(emulator, SOURCE, 0x8000);
+
+            uint16_t divider = emulator->timer.divider;
+            unsigned dots = ppu->ly * 456u + ppu->line_dot;
+            uint64_t took = start(emulator, (uint8_t)(blocks[i] - 1));
+
+            assert(took == own + blocks[i] * BLOCK_CYCLES);
+            assert(emulator->cpu.registers.pc == NOPS + 1);
+            assert(ppu->ly * 456u + ppu->line_dot == dots + took);
+            assert((uint16_t)(emulator->timer.divider - divider) ==
+                   took * (doubled ? 2 : 1));
+            assert(nop(emulator) == (doubled ? 2 : 4));
+        }
+
+        emulator_destroy(emulator);
+    }
+}
+
+/* An OAM DMA is not stopped, and an interrupt that comes during the copy is
+ * served after the instruction the copy held up. */
+static void test_the_machine_runs_on(void)
+{
+    Emulator *emulator = boot();
+
+    lcd_off(emulator);
+    set_addresses(emulator, SOURCE, 0x8000);
+    bus_write(&emulator->bus, DMA_ADDRESS, 0xC1);
+    nop(emulator);
+    bus_write(&emulator->bus, 0xFF05, 0x00);            /* TIMA */
+    bus_write(&emulator->bus, 0xFF07, 0x05);            /* every 16 cycles */
+    bus_write(&emulator->bus, 0xFFFF, INTERRUPT_TIMER);
+    emulator->cpu.ime = true;
+    start(emulator, 0x7F);
+    assert(!dma_is_copying(&emulator->dma));
+    assert((emulator->interrupts.interrupt_flag & INTERRUPT_TIMER) != 0);
+    assert(emulator->cpu.registers.pc == NOPS + 1);
+    assert(step(emulator) == 20);
+    assert(emulator->cpu.registers.pc == 0x0050);
+    emulator_destroy(emulator);
+}
+
+/* ---- Where the bytes come from and go to ---- */
+
+static void test_sources(void)
+{
+    Emulator *emulator = boot();
+    Bus *bus = &emulator->bus;
+
+    lcd_off(emulator);
+
+    /* ROM and cartridge RAM. */
+    set_addresses(emulator, ROM_DATA, 0x8000);
+    start(emulator, 0x00);
+    assert(emulator->ppu.vram[0] == 0x5A && emulator->ppu.vram[15] == 0x55);
+
+    bus_write(bus, 0x0000, 0x0A);
+    bus_write(bus, 0xA120, 0x77);
+    set_addresses(emulator, 0xA120, 0x8000);
+    start(emulator, 0x00);
+    assert(emulator->ppu.vram[0] == 0x77);
+
+    /* The work RAM and VRAM banks are those selected (Pan Docs). */
+    bus_write(bus, SVBK, 0x05);
+    bus_write(bus, 0xD230, 0x55);
+    bus_write(bus, SVBK, 0x02);
+    bus_write(bus, 0xD230, 0x22);
+    bus_write(bus, VBK, 0x01);
+    set_addresses(emulator, 0xD230, 0x9000);
+    start(emulator, 0x00);
+    bus_write(bus, SVBK, 0x05);
+    bus_write(bus, VBK, 0x00);
+    set_addresses(emulator, 0xD230, 0x9000);
+    start(emulator, 0x00);
+    assert(emulator->ppu.vram[PPU_VRAM_SIZE + 0x1000] == 0x22);
+    assert(emulator->ppu.vram[0x1000] == 0x55);
+    emulator_destroy(emulator);
+}
+
+/*
+ * VRAM and E000 and up are no source: Pan Docs calls what comes out of VRAM
+ * garbage, and SameBoy and gambatte read nothing for either and take what is
+ * on the bus. This machine has FF there. The address still moves on, past
+ * FFFF to ROM (gambatte dma_src_wrap).
+ */
+static void test_sources_that_give_nothing(void)
+{
+    static const uint16_t sources[] = { 0x8800, 0x9FF0, 0xE100, 0xFE00, 0xFF80 };
+    Emulator *emulator = boot();
+
+    lcd_off(emulator);
+    memset(emulator->ppu.vram, 0x11, sizeof(emulator->ppu.vram));
+
+    for (size_t i = 0; i < sizeof(sources) / sizeof(sources[0]); i++) {
+        memset(emulator->ppu.vram, 0x11, BLOCK);
+        set_addresses(emulator, sources[i], 0x8000);
+        start(emulator, 0x00);
+
+        for (unsigned byte = 0; byte < BLOCK; byte++) {
+            assert(emulator->ppu.vram[byte] == 0xFF);
+        }
+    }
+
+    set_addresses(emulator, 0xFFF0, 0x8000);
+    start(emulator, 0x14);
+    assert(emulator->ppu.vram[0x0F] == 0xFF);
+
+    for (unsigned i = 0; i < 0x140; i++) {
+        assert(emulator->ppu.vram[BLOCK + i] == bus_read(&emulator->bus,
+                                                         (uint16_t)i));
+    }
+
+    emulator_destroy(emulator);
+}
+
+/*
+ * The destination is a 16-bit counter of which VRAM gets the low 13 bits: it
+ * goes from 9FFF on to the start of the bank, and the transfer ends when the
+ * counter overflows (Pan Docs, SameBoy, gambatte). HDMA5 then has the blocks
+ * that are left, with bit 7 set (SameBoy, gambatte).
+ */
+static void test_destination_wraps(void)
+{
+    Emulator *emulator = boot();
+
+    lcd_off(emulator);
+    clear_vram(emulator);
+    set_addresses(emulator, SOURCE, 0x9FF0);
+    start(emulator, 0x01);
+    assert(hdma5(emulator) == 0xFF);
+    assert(copied(emulator, 0x1FF0, 0, BLOCK));
+    assert(copied(emulator, 0x0000, BLOCK, BLOCK));
+    assert(untouched(emulator, PPU_VRAM_SIZE, PPU_VRAM_SIZE));
+
+    clear_vram(emulator);
+    set_addresses(emulator, SOURCE, 0xFFF0);
+    assert(start(emulator, 0x04) == 4 + START_CYCLES + BLOCK_CYCLES);
+    assert(hdma5(emulator) == 0x83);
+    assert(copied(emulator, 0x1FF0, 0, BLOCK));
+    assert(untouched(emulator, 0, 0x1FF0));
+
+    /* An HBlank transfer ends as well. */
+    set_addresses(emulator, SOURCE, 0xFFF0);
+    start(emulator, 0x82);
+    assert(hdma5(emulator) == 0x81);
+    emulator_destroy(emulator);
+}
+
+/* VRAM takes no more from it than from the CPU while the PPU draws (Pan
+ * Docs, gambatte). The addresses move on all the same. */
+static void test_locked_vram(void)
+{
+    Emulator *emulator = boot();
+
+    clear_vram(emulator);
+    run_to(emulator, 10, 100);
+    set_addresses(emulator, SOURCE, 0x8800);
+    start(emulator, 0x00);
+    assert(mode(emulator) == MODE_DRAWING);
+    assert(hdma5(emulator) == 0xFF);
+    assert(untouched(emulator, 0, PPU_VRAM_SIZE));
+    run_to(emulator, 144, 0);
+    start(emulator, 0x00);
+    assert(untouched(emulator, 0x800, BLOCK));
+    assert(copied(emulator, 0x810, BLOCK, BLOCK));
+    emulator_destroy(emulator);
+}
+
+/* ---- The HBlank transfer ---- */
+
+/* A block at each HBlank of lines 0 to 143 and none in VBlank; HDMA5 counts
+ * the blocks left less one, and reads FF after the last (Pan Docs). */
+static void test_block_each_hblank(void)
+{
+    Emulator *emulator = boot();
+
+    clear_vram(emulator);
+    run_to(emulator, 141, 100);
+    set_addresses(emulator, SOURCE, 0x8800);
+    assert(start(emulator, 0x84) == 4);
+
+    static const struct {
+        unsigned ly;
+        unsigned blocks;        /* copied by dot 400 of the line */
+    } lines[] = {
+        { 141, 1 }, { 142, 2 }, { 143, 3 }, { 144, 3 }, { 150, 3 },
+        { 0, 4 }
+    };
+
+    for (size_t i = 0; i < sizeof(lines) / sizeof(lines[0]); i++) {
+        assert(hdma5(emulator) == 5 - (i == 0 ? 0 : lines[i - 1].blocks) - 1);
+        run_to(emulator, lines[i].ly, 400);
+        assert(hdma5(emulator) == 5 - lines[i].blocks - 1);
+        assert(copied(emulator, 0x800, 0, lines[i].blocks * BLOCK));
+        assert(untouched(emulator, 0x800 + lines[i].blocks * BLOCK, 0x100));
+    }
+
+    run_to(emulator, 1, 400);
+    assert(hdma5(emulator) == 0xFF);
+    run_to(emulator, 2, 400);
+    assert(copied(emulator, 0x800, 0, 5 * BLOCK));
+    assert(untouched(emulator, 0x850, 0x100));
+    emulator_destroy(emulator);
+}
+
+/*
+ * The block is copied in the first instruction that is fetched after HBlank
+ * has begun, and at SCX 2 that is an M-cycle later than at SCX 1, although
+ * STAT changes in the same one: what mealybug's hdma_timing-C reads on a real
+ * CGB at both speeds. Drawing ends at dot 252 + SCX.
+ */
+static void test_start_of_a_block(void)
+{
+    static const struct {
+        bool doubled;
+        uint8_t scx;
+        unsigned dot;           /* where the instruction begins */
+    } cases[] = {
+        { false, 1, 254 }, { false, 2, 258 },
+        { true, 1, 254 }, { true, 2, 256 }
+    };
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        Emulator *emulator = boot();
+        unsigned nop_cycles = cases[i].doubled ? 2 : 4;
+        unsigned start_cycles = cases[i].doubled ? START_CYCLES_DOUBLE
+                                                 : START_CYCLES;
+
+        if (cases[i].doubled) {
+            to_double_speed(emulator);
+        }
+
+        bus_write(&emulator->bus, PPU_SCX_ADDRESS, cases[i].scx);
+        run_to(emulator, 20, 100);
+        set_addresses(emulator, SOURCE, 0x8000);
+        start(emulator, 0x80);
+
+        while (emulator->ppu.line_dot < cases[i].dot) {
+            assert(nop(emulator) == nop_cycles);
+            assert(hdma5(emulator) == 0x00);
+        }
+
+        assert(emulator->ppu.line_dot == cases[i].dot);
+        assert(mode(emulator) == MODE_HBLANK);
+        assert(nop(emulator) == nop_cycles + start_cycles + BLOCK_CYCLES);
+        assert(hdma5(emulator) == 0xFF);
+        assert(nop(emulator) == nop_cycles);
+        emulator_destroy(emulator);
+    }
+}
+
+/*
+ * Started in HBlank, it copies a block at once (Pan Docs, SameSuite
+ * hdma_mode0), and so it does with the LCD off, where it then waits (Pan Docs,
+ * SameSuite hdma_lcd_off). The two expect 02 from HDMA5 after writing 83, and
+ * 80 after writing 00, which stops it: the length is the one just written.
+ */
+static void test_start_in_hblank_and_stop(void)
+{
+    for (unsigned off = 0; off < 2; off++) {
+        Emulator *emulator = boot();
+
+        if (off) {
+            lcd_off(emulator);
+        } else {
+            run_to(emulator, 30, 300);
+            assert(mode(emulator) == MODE_HBLANK);
+        }
+
+        clear_vram(emulator);
+        set_addresses(emulator, SOURCE, 0x8000);
+        assert(start(emulator, 0x83) == 4 + START_CYCLES + BLOCK_CYCLES);
+        assert(hdma5(emulator) == 0x02);
+
+        for (unsigned i = 0; i < (off ? 1000 : 10); i++) {
+            assert(nop(emulator) == 4);
+        }
+
+        assert(hdma5(emulator) == 0x02);
+        assert(start(emulator, 0x00) == 4);
+        assert(hdma5(emulator) == 0x80);
+
+        if (off) {
+            bus_write(&emulator->bus, PPU_LCDC_ADDRESS, 0x91);
+        }
+
+        run_to(emulator, 33, 400);
+        assert(hdma5(emulator) == 0x80);
+        assert(copied(emulator, 0, 0, BLOCK));
+        assert(untouched(emulator, BLOCK, 0x100));
+
+        /* What is written to stop it is what it reads (SameSuite hdma_mode0,
+         * SameBoy, gambatte). */
+        run_to(emulator, 34, 100);
+        start(emulator, 0x85);
+        start(emulator, 0x15);
+        assert(hdma5(emulator) == 0x95);
+
+        /* The next one goes on from there. */
+        run_to(emulator, 144, 0);
+        start(emulator, 0x00);
+        assert(copied(emulator, 0, 0, 2 * BLOCK));
+        emulator_destroy(emulator);
+    }
+}
+
+/*
+ * The M-cycle of the write that stops or starts a transfer decides. HBlank
+ * begins at dot 253 for the DMA and the line has 456 dots, so 254 is too late
+ * to stop a block and 454 too late to start one. Two gambatte ROMs an M-cycle
+ * apart show each limit: hdma_late_disable_1 and _2, hdma_late_enable_1 and _2.
+ */
+static void test_last_moment(void)
+{
+    static const struct {
+        uint8_t before;         /* what is written to HDMA5 in mode 2 */
+        uint8_t value;          /* and at the start of this dot */
+        unsigned dot;
+        bool copied;
+    } cases[] = {
+        { 0x80, 0x00, 250, false }, { 0x80, 0x00, 254, true },
+        { 0x00, 0x80, 450, true }, { 0x00, 0x80, 454, false }
+    };
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        Emulator *emulator = boot();
+
+        run_to(emulator, 40, 20);
+        set_addresses(emulator, SOURCE, 0x9000);
+        start(emulator, cases[i].before);
+        set_addresses(emulator, SOURCE, 0x8000);
+
+        /* LDH (55),A writes in its third M-cycle. */
+        run_to(emulator, 40, cases[i].dot - 8);
+        assert(emulator->ppu.line_dot == cases[i].dot - 8);
+        emulator->cpu.registers.a = cases[i].value;
+        run_program(emulator, 0xE0, 0x55);
+        nop(emulator);
+        assert(copied(emulator, 0, 0, BLOCK) == cases[i].copied);
+        assert(untouched(emulator, 0, BLOCK) != cases[i].copied);
+        emulator_destroy(emulator);
+    }
+}
+
+/* With the LCD off no line passes. The first line after it is switched on
+ * reads as mode 0 but has had no HBlank, so the next block comes with that
+ * line's own. */
+static void test_lcd_on_again(void)
+{
+    Emulator *emulator = boot();
+
+    lcd_off(emulator);
+    set_addresses(emulator, SOURCE, 0x8000);
+    start(emulator, 0x83);
+    assert(hdma5(emulator) == 0x02);
+    bus_write(&emulator->bus, PPU_LCDC_ADDRESS, 0x91);
+    run_to(emulator, 0, 40);
+    assert(mode(emulator) == MODE_HBLANK);
+    assert(hdma5(emulator) == 0x02);
+    run_to(emulator, 0, 248);
+    assert(hdma5(emulator) == 0x02);
+    run_to(emulator, 0, 300);
+    assert(hdma5(emulator) == 0x01);
+    emulator_destroy(emulator);
+}
+
+/* Switching the LCD off is like the start of an HBlank (SameBoy, gambatte
+ * hdma_disable_display). */
+static void test_lcd_switched_off(void)
+{
+    Emulator *emulator = boot();
+
+    run_to(emulator, 50, 100);
+    set_addresses(emulator, SOURCE, 0x8000);
+    start(emulator, 0x83);
+    assert(hdma5(emulator) == 0x03);
+    lcd_off(emulator);
+
+    for (unsigned i = 0; i < 200; i++) {
+        nop(emulator);
+    }
+
+    assert(hdma5(emulator) == 0x02);
+    emulator_destroy(emulator);
+}
+
+/* Bit 7 written while it runs gives it a new length and no block of its own
+ * (gambatte). */
+static void test_new_length_while_running(void)
+{
+    Emulator *emulator = boot();
+
+    run_to(emulator, 60, 100);
+    set_addresses(emulator, SOURCE, 0x8000);
+    start(emulator, 0x83);
+    run_to(emulator, 60, 300);
+    assert(hdma5(emulator) == 0x02);
+    assert(start(emulator, 0x85) == 4);
+    assert(hdma5(emulator) == 0x05);
+    run_to(emulator, 61, 300);
+    assert(hdma5(emulator) == 0x04);
+    emulator_destroy(emulator);
+}
+
+/* ---- HALT and STOP ---- */
+
+/* No block is copied in HALT, however many lines pass (Pan Docs, mealybug
+ * hdma_during_halt-C). */
+static void test_waits_in_halt(void)
+{
+    Emulator *emulator = boot();
+
+    run_to(emulator, 70, 100);
+    set_addresses(emulator, SOURCE, 0x8000);
+    start(emulator, 0x83);
+    bus_write(&emulator->bus, PPU_LYC_ADDRESS, 75);
+    bus_write(&emulator->bus, PPU_STAT_ADDRESS, PPU_STAT_LYC_INTERRUPT);
+    bus_write(&emulator->bus, 0xFF0F, 0x00);
+    bus_write(&emulator->bus, 0xFFFF, INTERRUPT_LCD_STAT);
+    run_program(emulator, 0x76, 0x00);
+
+    while (emulator->ppu.ly != 75) {
+        assert(emulator->cpu.halted);
+        assert(step(emulator) == 4);
+        assert(hdma5(emulator) == 0x03);
+    }
+
+    run_to(emulator, 75, 200);
+    assert(!emulator->cpu.halted);
+    assert(hdma5(emulator) == 0x03);
+    run_to(emulator, 75, 400);
+    assert(hdma5(emulator) == 0x02);
+    emulator_destroy(emulator);
+}
+
+/*
+ * A CPU that went into HALT outside HBlank and wakes in one has the block
+ * copied then; one that went in during an HBlank does not get one when it
+ * wakes in a later one (SameBoy; gambatte hdma_m3halt_m0unhalt and
+ * hdma_late_m0halt).
+ */
+static void test_wakes_in_hblank(void)
+{
+    for (unsigned in_hblank = 0; in_hblank < 2; in_hblank++) {
+        Emulator *emulator = boot();
+
+        run_to(emulator, 80, 100);
+        set_addresses(emulator, SOURCE, 0x8000);
+        start(emulator, 0x83);
+
+        if (in_hblank) {
+            run_to(emulator, 80, 300);
+        }
+
+        uint8_t left = hdma5(emulator);
+
+        assert(left == (in_hblank ? 0x02 : 0x03));
+        bus_write(&emulator->bus, PPU_STAT_ADDRESS, PPU_STAT_HBLANK_INTERRUPT);
+        bus_write(&emulator->bus, 0xFF0F, 0x00);
+        bus_write(&emulator->bus, 0xFFFF, INTERRUPT_LCD_STAT);
+        run_program(emulator, 0x76, 0x00);
+        assert(emulator->cpu.halted);
+
+        while ((emulator->interrupts.interrupt_flag &
+                INTERRUPT_LCD_STAT) == 0) {
+            step(emulator);
+        }
+
+        assert(emulator->ppu.ly == 80 + in_hblank);
+        assert(hdma5(emulator) == left);
+
+        for (unsigned i = 0; i < 4; i++) {
+            step(emulator);
+        }
+
+        assert(emulator->ppu.ly == 80 + in_hblank);
+        assert(!emulator->cpu.halted);
+        assert(mode(emulator) == MODE_HBLANK);
+        assert(hdma5(emulator) == 0x02);
+
+        /* The next HBlank is one like any other. */
+        run_to(emulator, 82, 200);
+        run_to(emulator, 82, 300);
+        assert(hdma5(emulator) == (in_hblank ? 0x01 : 0x00));
+        emulator_destroy(emulator);
+    }
+}
+
+/* Nor in STOP or in the pause of a speed switch (SameBoy, gambatte). */
+static void test_waits_in_stop(void)
+{
+    for (unsigned armed = 0; armed < 2; armed++) {
+        Emulator *emulator = boot();
+
+        run_to(emulator, 90, 100);
+        set_addresses(emulator, SOURCE, 0x8000);
+        start(emulator, 0x90);
+        bus_write(&emulator->bus, KEY1, (uint8_t)armed);
+        run_program(emulator, 0x10, 0x00);
+        assert(armed ? emulator->cpu.halted : emulator->cpu.stopped);
+
+        for (unsigned i = 0; i < 2000; i++) {
+            step(emulator);
+            assert(hdma5(emulator) == 0x10);
+        }
+
+        assert(armed ? emulator->cpu.halted : emulator->cpu.stopped);
+        emulator_destroy(emulator);
+    }
+}
+
+/* An interrupt taken as HBlank begins comes first: the block waits for the
+ * handler's first instruction (SameBoy). */
+static void test_interrupt_before_the_block(void)
+{
+    Emulator *emulator = boot();
+
+    run_to(emulator, 100, 200);
+    set_addresses(emulator, SOURCE, 0x8000);
+    start(emulator, 0x80);
+
+    while (emulator->ppu.line_dot < 250) {
+        nop(emulator);
+    }
+
+    emulator->cpu.ime = true;
+    bus_write(&emulator->bus, 0xFFFF, INTERRUPT_TIMER);
+    bus_write(&emulator->bus, 0xFF0F, INTERRUPT_TIMER);
+    assert(step(emulator) == 20);
+    assert(mode(emulator) == MODE_HBLANK);
+    assert(hdma5(emulator) == 0x00);
+    assert(step(emulator) == 4 + START_CYCLES + BLOCK_CYCLES);
+    assert(emulator->cpu.registers.pc == 0x0051);
+    emulator_destroy(emulator);
+}
+
+/* ---- Runs with a budget ---- */
+
+/*
+ * One step can now take as long as the longest transfer, 128 blocks. A run
+ * overshoots its budget by no more than that, no frame is lost, and the sound
+ * of the time the CPU stood still is there.
+ */
+static void test_budgets_frames_and_sound(void)
+{
+    static const uint8_t code[] = {
+        0x3E, 0x7F,                 /* LD A,7F */
+        0xE0, 0x55,                 /* LDH [HDMA5],A */
+        0x18, 0xFC                  /* JR to the LDH */
+    };
+    static int16_t samples[2 * 4096];
+    Emulator *emulator = boot();
+    unsigned longest = 24 + START_CYCLES + 128 * BLOCK_CYCLES;
+
+    memcpy(emulator->memory.wram + (PROGRAM - 0xC000), code, sizeof(code));
+    emulator->cpu.registers.pc = PROGRAM;
+    set_addresses(emulator, SOURCE, 0x8000);
+
+    for (unsigned i = 0; i < 20; i++) {
+        uint64_t begin = emulator_cycles(emulator);
+
+        assert(emulator_run_cycles(emulator, 100) == EMULATOR_OK);
+        assert(emulator_cycles(emulator) - begin < 100 + longest);
+    }
+
+    assert(emulator_run_frame(emulator) == EMULATOR_OK);
+
+    uint64_t frames = emulator_frame_count(emulator);
+    uint64_t begin = emulator_cycles(emulator);
+    uint64_t taken = 0;
+
+    emulator_set_audio_sample_rate(emulator, 48000);
+
+    for (unsigned i = 1; i <= 30; i++) {
+        assert(emulator_run_frame(emulator) == EMULATOR_OK);
+        assert(emulator_frame_count(emulator) == frames + i);
+        taken += emulator_take_audio(emulator, samples, 4096);
+    }
+
+    uint64_t took = emulator_cycles(emulator) - begin;
+
+    assert(took > 30 * 70224 - longest && took < 30 * 70224 + longest);
+    assert(taken + 2 >= took * 48000 / 4194304);
+    assert(taken <= took * 48000 / 4194304 + 2);
+    emulator_destroy(emulator);
+}
+
+int main(void)
+{
+    test_registers_read_ff();
+    test_only_in_cgb_mode();
+    test_general_transfer();
+    test_general_transfer_time();
+    test_the_machine_runs_on();
+    test_sources();
+    test_sources_that_give_nothing();
+    test_destination_wraps();
+    test_locked_vram();
+    test_block_each_hblank();
+    test_start_of_a_block();
+    test_start_in_hblank_and_stop();
+    test_last_moment();
+    test_lcd_on_again();
+    test_lcd_switched_off();
+    test_new_length_while_running();
+    test_waits_in_halt();
+    test_wakes_in_hblank();
+    test_waits_in_stop();
+    test_interrupt_before_the_block();
+    test_budgets_frames_and_sound();
+
+    remove(rom_path);
+
+    printf("CGB VRAM DMA tests passed!\n");
+
+    return 0;
+}

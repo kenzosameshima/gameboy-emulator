@@ -27,8 +27,13 @@
 #               long an interrupt takes at both CPU speeds and so needs the
 #               speed switch, compared with its CGB picture. Runner:
 #               build/screen_test.
+#   mealybug-dma  mealybug's two ROMs for the CGB's VRAM DMA, checked on real
+#               consoles: when a block is copied and what it costs at both CPU
+#               speeds (hdma_timing-C), and what HALT does to it
+#               (hdma_during_halt-C). They send their verdict over the serial
+#               port as the Mooneye ROMs do. Runner: build/rom_test.
 #
-# All suites but cgb-acid2 and blargg-cgb run on a DMG.
+# All suites but cgb-acid2, blargg-cgb and mealybug-dma run on a DMG.
 #
 # The collection is downloaded once into roms/testroms/ (ignored by git), from
 # a fixed release and checked against a SHA-256, so every run sees the same
@@ -84,8 +89,13 @@ case "$suite_name" in
         runner="${runner:-$root/build/screen_test}"
         model=cgb
         ;;
+    mealybug-dma)
+        rom_dirs=(mealybug-tearoom-tests/dma)
+        runner="${runner:-$root/build/rom_test}"
+        model=cgb
+        ;;
     *)
-        echo "Usage: $0 microtest|mealybug|blargg|cgb-acid2|blargg-cgb [runner binary]" >&2
+        echo "Usage: $0 microtest|mealybug|blargg|cgb-acid2|blargg-cgb|mealybug-dma [runner binary]" >&2
         exit 2
         ;;
 esac
@@ -149,7 +159,8 @@ cycle_args=()
 [ -n "${TESTROMS_CYCLES:-}" ] && cycle_args=("${TESTROMS_CYCLES}")
 
 # Prints "rom|reference|extra arguments", one ROM per line. Screenshot suites
-# give a reference; microtest ROMs judge themselves and give none.
+# give a reference; microtest and mealybug-dma ROMs judge themselves and give
+# none.
 list_roms() {
     case "$suite_name" in
         microtest)
@@ -180,6 +191,10 @@ list_roms() {
             local i="$release/blargg/interrupt_time"
             echo "$i/interrupt_time.gb|$i/interrupt_time-cgb.png|--frames 120"
             ;;
+        mealybug-dma)
+            find "$release/mealybug-tearoom-tests/dma" -name '*.gb' | sort |
+                sed 's/$/||/'
+            ;;
     esac
 }
 
@@ -188,6 +203,8 @@ while IFS='|' read -r rom reference extra; do
 
     if [ "$suite_name" = microtest ]; then
         result="$("$runner" "$rom" ${cycle_args[@]+"${cycle_args[@]}"} --microtest --model "$model" 2>&1 | head -1)"
+    elif [ -z "$reference" ]; then
+        result="$("$runner" "$rom" ${cycle_args[@]+"${cycle_args[@]}"} --model "$model" 2>&1 | head -1)"
     else
         # shellcheck disable=SC2086
         result="$("$runner" "$rom" "$reference" $extra --model "$model" 2>&1 | head -1)"

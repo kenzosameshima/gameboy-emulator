@@ -69,14 +69,62 @@ static void emulator_tick(void *context, CpuCycles cycles)
     emulator_advance(context, cycles, false, false);
 }
 
+/*
+ * The VRAM DMA's transfer, with the CPU standing still and everything else
+ * running on. A block of 16 bytes takes 32 real T-cycles at either speed (Pan
+ * Docs), so 8 or 16 M-cycles, and the transfer one M-cycle of the CPU besides:
+ * mealybug's hdma_timing-C measures that with DIV at both speeds, and SameBoy
+ * and gambatte count the same. That it comes before the first byte is assumed.
+ */
+static void emulator_run_hdma(Emulator *emulator)
+{
+    bool doubled = emulator->speed.doubled;
+    unsigned bytes = doubled ? 1 : 2;       /* in an M-cycle */
+
+    emulator_advance(emulator, CYCLES_PER_MCYCLE, doubled, false);
+
+    do {
+        for (unsigned i = 0; i < HDMA_BLOCK_SIZE; i += bytes) {
+            hdma_copy(&emulator->hdma, bytes);
+            emulator_advance(emulator, CYCLES_PER_MCYCLE, doubled, false);
+        }
+    } while (hdma_finish_block(&emulator->hdma));
+
+    /* Only requests of the CPU's own M-cycle, still to come, are late. */
+    emulator->interrupts.late = 0;
+}
+
+/*
+ * The VRAM DMA stops the CPU here, by not returning until the bytes are moved:
+ * the CPU's M-cycle just lasts longer, and the CPU knows nothing of it. It is
+ * done in the M-cycle that fetches an opcode and before the time of that cycle
+ * passes, so between the fetch of one instruction and all it does, where
+ * SameBoy and gambatte have it. An interrupt goes first, and its handler's
+ * first instruction has the transfer.
+ *
+ * The DMA looks at the PPU as an M-cycle ends, so the CPU's access in the next
+ * one is too late to stop a block (gambatte's hdma_late_disable_2 and the
+ * like), and once more in the fetch, which may be the first cycle after a HALT.
+ */
 static void emulator_tick_cgb(void *context, CpuCycles cycles)
 {
     Emulator *emulator = context;
 
+    if (cpu_is_fetching_opcode(&emulator->cpu)) {
+        hdma_step(&emulator->hdma);
+
+        if (hdma_request(&emulator->hdma) != HDMA_REQUEST_NONE) {
+            emulator_run_hdma(emulator);
+        }
+    }
+
     emulator_advance(emulator, cycles, emulator->speed.doubled,
                      emulator->cpu.speed_switch_wait != 0);
-}
 
+    if (!cpu_is_waiting(&emulator->cpu)) {
+        hdma_step(&emulator->hdma);
+    }
+}
 
 /* The boot ROM leaves the cartridge's logo in VRAM. */
 static void emulator_load_boot_tiles(Emulator *emulator)
@@ -133,6 +181,8 @@ static void emulator_reset(Emulator *emulator)
     audio_output_reset(&emulator->audio_output);
     serial_reset(&emulator->serial);
     speed_init(&emulator->speed, &emulator->hardware);
+    hdma_init(&emulator->hdma, &emulator->bus, &emulator->ppu,
+              &emulator->hardware);
     cpu_init(&emulator->cpu, &emulator->bus, &emulator->interrupts);
     cpu_set_tick_handler(
         &emulator->cpu,
@@ -192,6 +242,7 @@ Emulator *emulator_create(void)
         &emulator->joypad,
         &emulator->apu,
         &emulator->speed,
+        &emulator->hdma,
         &emulator->hardware
     );
 

@@ -6,6 +6,7 @@
 #include <cartridge.h>
 #include <dma.h>
 #include <hardware.h>
+#include <hdma.h>
 #include <joypad.h>
 #include <memory.h>
 #include <memory_map.h>
@@ -30,6 +31,7 @@ typedef enum BusRegion {
     BUS_REGION_LCD,
     BUS_REGION_DMA,
     BUS_REGION_SPEED,
+    BUS_REGION_HDMA,
     BUS_REGION_CGB_MEMORY,
     BUS_REGION_HRAM,
     BUS_REGION_IE,
@@ -62,7 +64,13 @@ static BusRegion bus_decode(uint16_t address)
         return BUS_REGION_OAM;
     }
 
-    /* FEA0-FFFF: registers and high RAM, with unused gaps between. */
+    /* High RAM before the registers under it, since programs use it far more
+     * than those. */
+    if (address >= MEM_HRAM_START && address <= MEM_HRAM_END) {
+        return BUS_REGION_HRAM;
+    }
+
+    /* FEA0-FFFF: registers, with unused gaps between. */
     if (address == JOYPAD_ADDRESS) {
         return BUS_REGION_JOYPAD;
     }
@@ -96,15 +104,16 @@ static BusRegion bus_decode(uint16_t address)
     if (address == PPU_VBK_ADDRESS) {
         return BUS_REGION_LCD;
     }
+    if (address >= HDMA_SOURCE_HIGH_ADDRESS &&
+        address <= HDMA_CONTROL_ADDRESS) {
+        return BUS_REGION_HDMA;
+    }
     if (address >= PPU_BCPS_ADDRESS && address <= PPU_OPRI_ADDRESS) {
         return BUS_REGION_LCD;
     }
     if (address == MEM_SVBK_ADDRESS ||
         (address >= MEM_FF72_ADDRESS && address <= MEM_FF75_ADDRESS)) {
         return BUS_REGION_CGB_MEMORY;
-    }
-    if (address >= MEM_HRAM_START && address <= MEM_HRAM_END) {
-        return BUS_REGION_HRAM;
     }
     if (address == INTERRUPT_ENABLE_ADDRESS) {
         return BUS_REGION_IE;
@@ -145,6 +154,7 @@ static bool bus_blocked_by_dma(const Bus *bus, BusRegion region)
         case BUS_REGION_LCD:
         case BUS_REGION_DMA:
         case BUS_REGION_SPEED:
+        case BUS_REGION_HDMA:
         case BUS_REGION_CGB_MEMORY:
         case BUS_REGION_HRAM:
         case BUS_REGION_IE:
@@ -168,6 +178,7 @@ void bus_init(
     Joypad *joypad,
     Apu *apu,
     SpeedSwitch *speed,
+    Hdma *hdma,
     const HardwareMode *hardware
 )
 {
@@ -181,6 +192,7 @@ void bus_init(
     bus->joypad = joypad;
     bus->apu = apu;
     bus->speed = speed;
+    bus->hdma = hdma;
     bus->hardware = hardware;
 }
 
@@ -220,6 +232,9 @@ static uint8_t bus_read_region(Bus *bus, BusRegion region, uint16_t address)
 
         case BUS_REGION_SPEED:
             return speed_read(bus->speed);
+
+        case BUS_REGION_HDMA:
+            return hdma_read(bus->hdma, address);
 
         case BUS_REGION_SERIAL:
             return serial_read(bus->serial, address);
@@ -288,6 +303,18 @@ uint8_t bus_dma_read(Bus *bus, uint16_t address)
     }
 
     return bus_read_region(bus, bus_decode(address), address);
+}
+
+uint8_t bus_vram_dma_read(Bus *bus, uint16_t address)
+{
+    BusRegion region = bus_decode(address);
+
+    if (region != BUS_REGION_ROM && region != BUS_REGION_CART_RAM &&
+        region != BUS_REGION_WRAM) {
+        return 0xFF;
+    }
+
+    return bus_read_region(bus, region, address);
 }
 
 bool bus_speed_switch_armed(const Bus *bus)
@@ -364,6 +391,10 @@ void bus_write(Bus *bus, uint16_t address, uint8_t value)
 
         case BUS_REGION_SPEED:
             speed_write(bus->speed, value);
+            break;
+
+        case BUS_REGION_HDMA:
+            hdma_write(bus->hdma, address, value);
             break;
 
         case BUS_REGION_SERIAL:

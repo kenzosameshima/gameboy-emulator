@@ -114,9 +114,29 @@ void cpu_set_tick_handler(CPU *cpu, CpuTickFn tick, void *context);
  * and returns the T-cycles it took. Timing is modelled per M-cycle: each
  * bus access is followed by a 4 T-cycle tick, and internal delays are
  * explicit idle ticks, so a bus access observes the machine as it is
- * after all the earlier M-cycles of the same instruction.
+ * after all the earlier M-cycles of the same instruction. The tick handler
+ * may let more time pass than it is told of, for a CGB's VRAM DMA; that is
+ * not counted here.
  */
 CpuCycles cpu_step(CPU *cpu);
+
+/* The CPU does nothing until something wakes it: HALT, STOP or the pause of a
+ * speed switch. */
+static inline bool cpu_is_waiting(const CPU *cpu)
+{
+    return cpu->halted || cpu->stopped;
+}
+
+/*
+ * For a tick handler: whether the M-cycle is the one in which an instruction's
+ * opcode was fetched, the first of a cpu_step() that executes one. The opcode
+ * has been read and nothing of it is done.
+ */
+static inline bool cpu_is_fetching_opcode(const CPU *cpu)
+{
+    return cpu->step_cycles == CYCLES_PER_MCYCLE &&
+           cpu->step_status == CPU_STEP_EXECUTED;
+}
 
 /*
  * True while the CPU is waiting in HALT or STOP and nothing in this machine

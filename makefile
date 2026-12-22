@@ -70,6 +70,7 @@ CORE_SRC = src/emulator.c \
 	       src/ppu.c \
 	       src/ppu_render.c \
 	       src/dma.c \
+	       src/hdma.c \
 	       src/joypad.c \
 	       src/apu.c \
 	       src/audio_output.c \
@@ -123,7 +124,7 @@ ROM_TESTS = roms/[0-9]*.gb roms/cpu_instrs.gb roms/mem_timing.gb \
 
 
 .PHONY: all clean test rom-test check sdl mooneye mooneye-cgb microtest mealybug blargg \
-	cgb-acid2 blargg-cgb
+	cgb-acid2 blargg-cgb mealybug-dma
 
 # Keep object files between runs so unchanged tests are not rebuilt.
 .SECONDARY:
@@ -251,6 +252,11 @@ cgb-acid2: $(SCREEN_TEST)
 # Blargg's interrupt_time on a Game Boy Color, at both CPU speeds.
 blargg-cgb: $(SCREEN_TEST)
 	tools/testroms.sh blargg-cgb $(SCREEN_TEST)
+
+# The mealybug ROMs for the VRAM DMA of a Game Boy Color, which say themselves
+# whether they pass.
+mealybug-dma: $(ROM_TEST)
+	tools/testroms.sh mealybug-dma $(ROM_TEST)
 
 
 -include $(ALL_OBJ:.o=.d)

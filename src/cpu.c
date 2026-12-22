@@ -362,6 +362,7 @@ static void cpu_advance_ime_delay(CPU *cpu)
  */
 static void cpu_service_interrupt(CPU *cpu)
 {
+    cpu->step_status = CPU_STEP_INTERRUPT_SERVICED;
     cpu->ime = false;
     cpu->ime_enable_delay = 0;
     cpu->halted = false;
@@ -394,8 +395,6 @@ static void cpu_service_interrupt(CPU *cpu)
     }
 
     cpu_idle(cpu);
-
-    cpu->step_status = CPU_STEP_INTERRUPT_SERVICED;
 }
 
 

@@ -16,6 +16,7 @@ typedef struct Dma Dma;
 typedef struct Joypad Joypad;
 typedef struct Apu Apu;
 typedef struct SpeedSwitch SpeedSwitch;
+typedef struct Hdma Hdma;
 
 typedef struct Bus {
     Cartridge *cartridge;
@@ -28,6 +29,7 @@ typedef struct Bus {
     Joypad *joypad;
     Apu *apu;
     SpeedSwitch *speed;
+    Hdma *hdma;
     const HardwareMode *hardware;
 } Bus;
 
@@ -50,6 +52,7 @@ typedef struct Bus {
  * FF47-FF4B LCD registers
  * FF4D      KEY1, the speed switch (CGB)
  * FF4F      VBK, the video RAM bank (CGB)
+ * FF51-FF55 HDMA1 to HDMA5, the video RAM DMA (CGB)
  * FF68-FF6B palette memory (CGB)
  * FF6C      OPRI, the sprite priority mode (CGB)
  * FF70      SVBK, the work RAM bank (CGB)
@@ -69,7 +72,7 @@ typedef struct Bus {
 /*
  * Every device is required and must outlive the bus, and so must `hardware`.
  * The bus only keeps the pointers, so the devices may be initialised after it;
- * the DMA, which keeps a pointer to the bus, usually is.
+ * the DMAs, which keep a pointer to the bus, usually are.
  */
 void bus_init(
     Bus *bus,
@@ -83,6 +86,7 @@ void bus_init(
     Joypad *joypad,
     Apu *apu,
     SpeedSwitch *speed,
+    Hdma *hdma,
     const HardwareMode *hardware
 );
 
@@ -105,6 +109,15 @@ uint8_t bus_read_increment(Bus *bus, uint16_t address);
  * E000 up read the work RAM mirror.
  */
 uint8_t bus_dma_read(Bus *bus, uint16_t address);
+
+/*
+ * A read for the CGB's video RAM DMA, whose sources are ROM, cartridge RAM and
+ * work RAM (Pan Docs). Video RAM and E000 up do not answer it: SameBoy and
+ * gambatte give it what was last on the bus, which is not modelled, so it reads
+ * 0xFF, as everything that does not answer does here. An OAM DMA in progress
+ * does not block it, which is assumed.
+ */
+uint8_t bus_vram_dma_read(Bus *bus, uint16_t address);
 
 /* Whether KEY1 asks for the speed to change at the next STOP. */
 bool bus_speed_switch_armed(const Bus *bus);

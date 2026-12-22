@@ -292,6 +292,13 @@ void ppu_oam_bug(Ppu *ppu, PpuOamBug kind);
 
 void ppu_step(Ppu *ppu, CpuCycles cycles);
 
+/*
+ * Whether the CGB's VRAM DMA takes this moment for an HBlank: from 1 dot after
+ * HBlank begins to the end of the line, and always while the LCD is off. The
+ * first line after the LCD is switched on is no HBlank before it is drawn.
+ */
+bool ppu_hblank_for_dma(const Ppu *ppu);
+
 void ppu_sync_state(Ppu *ppu, StateIo *io);
 
 #endif
