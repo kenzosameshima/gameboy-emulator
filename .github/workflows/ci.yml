@@ -56,6 +56,9 @@ jobs:
       - name: Front-end input test
         run: make -j"$(nproc)" build/tests/test_sdl_input && build/tests/test_sdl_input
 
+      - name: Front-end save state test
+        run: make -j"$(nproc)" build/tests/test_sdl_state && build/tests/test_sdl_state
+
   # The Mooneye acceptance ROMs for the DMG. Known failures are listed in
   # tools/mooneye-expected-failures.txt; a new failure fails the job.
   mooneye:

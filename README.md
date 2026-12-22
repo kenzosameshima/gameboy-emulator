@@ -162,7 +162,7 @@ The host's side is a separate module, `AudioOutput` (`audio_output.c`): the samp
 
 ### Save states
 
-`emulator_save_state()` writes the whole machine to a file and `emulator_load_state()` goes on from it, in the same ROM. The front ends do not use them yet.
+`emulator_save_state()` writes the whole machine to a file and `emulator_load_state()` goes on from it, in the same ROM. The SDL front end saves and loads one with `F5` and `F8` (see [Play](#play)); the command-line program does not use them.
 
 - A state can be made between any two instructions: in the middle of a line, an OAM DMA, a serial transfer, HALT or STOP.
 - Loading is all or nothing. A missing, unreadable, damaged or cut-short file, another format version and another ROM are refused with a status of their own kind (`EMULATOR_NO_SAVE_FILE`, `EMULATOR_ERROR_SAVE_IO`, `EMULATOR_ERROR_STATE_INVALID`, `EMULATOR_ERROR_STATE_WRONG_ROM`), and the machine is as it was. The fields are also checked one by one, so a crafted file with a good checksum cannot give an index, count or timer the code does not expect.
@@ -333,11 +333,15 @@ make sdl
 | Right `Shift` or `Backspace` | Back | Select |
 | `Tab` (held) | Right shoulder | Fast-forward |
 | `P` | | Pause or resume |
+| `F5` | | Save state |
+| `F8` | | Load state |
 | `Esc` | | Quit |
 
 Controller buttons are mapped by where they are, as on a Game Boy, whatever letters are printed on them. A controller can be plugged in or removed at any time. Keyboard and controllers work side by side, and opposite directions held together are ignored, since a real D-pad cannot make them.
 
 Options: `--scale N` (window size as a multiple of 160x144, default 4), `--gray` (grayscale instead of the classic green) and `--frames N` (exit after N frames, used for smoke tests; with `SDL_VIDEODRIVER=dummy` it needs no display), `--no-save` and `--mute`. The window can be resized; the picture keeps its shape and grows in whole steps, so every pixel is the same size, with a border around it. On Windows displays scaled above 100% the window size is in scaled points, so it keeps its size on the screen and the picture stays sharp. `P` pauses and resumes, and the game also pauses while the window is out of focus and resumes when it is back; the title says so. While paused the machine stands still, the sound queue is held rather than drained, and battery saves go on. Sound plays through SDL's audio queue at 48 kHz, and the machine is paced by how much is queued, so picture and sound stay together; without an audio device it says so and paces by the clock. Fast-forward runs at up to four times the normal speed and plays the sound of one frame in four, so it does not fall behind. A cartridge with a battery keeps its RAM (and an MBC3 clock) in a `.sav` file next to the ROM, with the same name: it is loaded at start, written every 30 seconds and when the program ends. `--no-save` turns that off.
+
+`F5` saves the whole machine and `F8` goes back to it, also while paused. Every game has one [save state](#save-states), a `.state` file next to the ROM with the same name, which the next `F5` replaces. A load brings back the cartridge RAM of that moment too, and the battery save takes it on. So that in-game saves made since are not lost, the battery is written before a load, and the first load since the game was started keeps that `.sav` as `.sav.bak`, replacing an older one; later loads leave it alone. To go back to it, quit and rename it to `.sav`. If the battery cannot be written, the state is not loaded; if the `.sav` cannot be moved, the battery is no longer saved, so that the file stays as it is. `--no-save` leaves all battery files alone, and save states still work.
 
 The ROM can also be dropped on the window: started without one (as a double click does), the window waits for a drop, and a ROM dropped while a game runs replaces it after the old game's save is written. Errors go to stderr and to a message box, since on Windows the front end is a GUI program with no console.
 
@@ -425,6 +429,7 @@ The test suite includes:
 - `test_acid2`: runs `roms/dmg-acid2.gb` and compares the picture with the reference screenshot pixel by pixel (`tests/data/dmg-acid2-reference.txt`, from the dmg-acid2 repository, MIT licence).
 - `test_memory_bus`: Memory and Bus boundaries, echo RAM.
 - `test_emulator`, `test_emulator_run`: cycle budgets, stall detection, fault reporting, and serial output through the whole machine.
+- `test_sdl_state`: the save state keys of the SDL front end, driven through its loop with scripted key events: a load puts the machine back, the newest battery save stays in `.sav.bak`, and what happens with no state, a damaged one, `--no-save`, a pause, or a file that cannot be written or moved. Built only where SDL2 is installed.
 
 ### Test ROMs
 
