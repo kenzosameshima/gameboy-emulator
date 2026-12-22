@@ -26,11 +26,12 @@
  * 30 seconds and when the program ends.
  *
  * Keys: arrows = D-pad, Z = A, X = B, Enter = Start, Right Shift or
- * Backspace = Select, P = pause or resume, Escape = quit.
+ * Backspace = Select, Tab = fast-forward while held, P = pause or resume,
+ * Escape = quit.
  *
  * Controllers: D-pad or left stick = directions, right face button = A, lower
- * face button = B, Start = Start, Back = Select. They can be plugged in and
- * removed at any time.
+ * face button = B, Start = Start, Back = Select, right shoulder =
+ * fast-forward. They can be plugged in and removed at any time.
  *
  * Errors go to stderr and to a message box: on Windows the front end is a
  * GUI program with no console, so stderr is lost there.
@@ -62,6 +63,8 @@ enum {
     AUDIO_CHUNK_FRAMES = 2048,      /* taken from the emulator per video frame */
     AUDIO_LATENCY_FRAMES = 2400,    /* 50 ms queued ahead of the speakers */
     AUDIO_FRAME_BYTES = 2 * sizeof(int16_t),
+
+    FAST_FORWARD_SPEED = 4,         /* emulated frames per shown one */
 
     MAX_PADS = 4,
     STICK_DEAD_ZONE = 16000         /* of 32767: a lean is not a press */
@@ -158,11 +161,13 @@ typedef struct Pad {
     uint8_t buttons;
     uint8_t stick;          /* apart, so it and the D-pad do not undo
                                each other */
+    bool fast;              /* right shoulder */
 } Pad;
 
 /* What the player holds, kept by source and combined when read. */
 typedef struct Input {
     uint8_t keys;
+    bool fast_key;          /* Tab */
     Pad pads[MAX_PADS];
 } Input;
 
@@ -231,6 +236,12 @@ static void key_event(Input *input, const SDL_KeyboardEvent *key)
 {
     uint8_t button = button_for_key(key->keysym.sym);
 
+    /* Alt+Tab is for switching windows. */
+    if (key->keysym.sym == SDLK_TAB) {
+        input->fast_key = key->type == SDL_KEYDOWN &&
+                          (key->keysym.mod & KMOD_ALT) == 0;
+    }
+
     if (key->type == SDL_KEYDOWN) {
         input->keys |= button;
     } else {
@@ -262,6 +273,11 @@ static void input_event(Input *input, const SDL_Event *event)
             pad = find_pad(input, event->cbutton.which);
 
             if (pad != NULL) {
+                if (event->cbutton.button ==
+                    SDL_CONTROLLER_BUTTON_RIGHTSHOULDER) {
+                    pad->fast = event->type == SDL_CONTROLLERBUTTONDOWN;
+                }
+
                 uint8_t button = button_for_pad(event->cbutton.button);
 
                 if (event->type == SDL_CONTROLLERBUTTONDOWN) {
@@ -298,12 +314,14 @@ static void release_pads(Input *input)
     for (size_t i = 0; i < MAX_PADS; i++) {
         input->pads[i].buttons = 0;
         input->pads[i].stick = 0;
+        input->pads[i].fast = false;
     }
 }
 
 static void release_all(Input *input)
 {
     input->keys = 0;
+    input->fast_key = false;
     release_pads(input);
 }
 
@@ -332,6 +350,17 @@ static uint8_t input_buttons(const Input *input)
     }
 
     return held;
+}
+
+static bool input_fast(const Input *input)
+{
+    bool fast = input->fast_key;
+
+    for (size_t i = 0; i < MAX_PADS; i++) {
+        fast = fast || input->pads[i].fast;
+    }
+
+    return fast;
 }
 
 static void input_close(Input *input)
@@ -717,6 +746,33 @@ static bool audio_queue(Audio *audio, Emulator *emulator)
     return true;
 }
 
+/*
+ * Runs the emulated frames behind one shown frame: several when
+ * fast-forwarding. Only the last one's sound is left to be queued, so the
+ * queue fills as at normal speed. The pacing stays as it is, nothing backs
+ * up, and letting go brings no burst or silence.
+ */
+static EmulatorStatus run_frames(Emulator *emulator, unsigned long count)
+{
+    static int16_t skipped[2 * AUDIO_CHUNK_FRAMES];
+    EmulatorStatus status = EMULATOR_OK;
+
+    for (unsigned long i = 0; i < count; i++) {
+        if (i != 0) {
+            emulator_take_audio(emulator, skipped, AUDIO_CHUNK_FRAMES);
+        }
+
+        status = emulator_run_frame(emulator);
+
+        /* A stalled CPU still clocks the frame; anything else ends it. */
+        if (status != EMULATOR_OK && status != EMULATOR_STALLED) {
+            break;
+        }
+    }
+
+    return status;
+}
+
 /* Waits until the speakers have played the queue down to the latency
  * target. This is what keeps the machine at the real speed. */
 static bool audio_wait(const Audio *audio)
@@ -864,8 +920,17 @@ static int run(
 
         emulator_set_buttons(emulator, input_buttons(&input));
 
-        EmulatorStatus status =
-            paused ? EMULATOR_OK : emulator_run_frame(emulator);
+        unsigned long frames_now = 0;
+
+        if (!paused) {
+            frames_now = input_fast(&input) ? FAST_FORWARD_SPEED : 1;
+
+            if (options->frames != 0 && frames_now > options->frames - frame) {
+                frames_now = options->frames - frame;
+            }
+        }
+
+        EmulatorStatus status = run_frames(emulator, frames_now);
 
         /* A CPU waiting in HALT forever just leaves the picture as it is. */
         if (status != EMULATOR_OK && status != EMULATOR_STALLED) {
@@ -902,9 +967,7 @@ static int run(
         SDL_RenderCopy(renderer, texture, NULL, NULL);
         SDL_RenderPresent(renderer);
 
-        if (!paused) {
-            frame++;
-        }
+        frame += frames_now;
 
         if (options->frames != 0 && frame >= options->frames) {
             break;

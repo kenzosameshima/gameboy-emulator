@@ -48,6 +48,8 @@ static size_t script_length;
 static size_t script_next;
 static unsigned turn;
 static uint8_t buttons_at[MAX_TURNS];
+static uint64_t frames_at[MAX_TURNS];  /* emulated before each turn's */
+static Uint32 sound_at[MAX_TURNS];     /* sample frames queued in it */
 
 static int fake_poll(SDL_Event *event)
 {
@@ -62,8 +64,8 @@ static int fake_poll(SDL_Event *event)
 
 static void fake_set_buttons(Emulator *emulator, uint8_t pressed)
 {
-    (void)emulator;
     buttons_at[turn - 1] = pressed;
+    frames_at[turn - 1] = emulator_frame_count(emulator);
 }
 
 /* The sound device plays everything at once, so run() never waits. */
@@ -77,7 +79,7 @@ static int fake_queue(SDL_AudioDeviceID device, const void *data, Uint32 size)
 {
     (void)device;
     (void)data;
-    (void)size;
+    sound_at[turn - 1] += size / (Uint32)(2 * sizeof(int16_t));
     return 0;
 }
 
@@ -337,10 +339,14 @@ static void play(const Step *steps, size_t count, unsigned long frames)
     script_next = 0;
     turn = 0;
     memset(buttons_at, 0, sizeof(buttons_at));
+    memset(frames_at, 0, sizeof(frames_at));
+    memset(sound_at, 0, sizeof(sound_at));
 
     assert(run(emulator, &options, &audio, &game) == 0);
     assert(script_next == script_length);
     assert(audio.device != 0); /* never gave up on the sound */
+    assert(emulator_frame_count(emulator) == frames);
+    frames_at[turn] = emulator_frame_count(emulator);
 
     emulator_destroy(emulator);
     assert(remove(LOOP_ROM) == 0);
@@ -387,6 +393,75 @@ static void test_focus_loss_releases_everything(void)
     assert(buttons_at[4] == 0);
 }
 
+/* The frames emulated in one turn of the loop, and that it queued the sound
+ * of one of them only, so none backs up. */
+static void assert_turn(unsigned which, uint64_t frames)
+{
+    assert(frames_at[which + 1] - frames_at[which] == frames);
+    assert(sound_at[which] > 700 && sound_at[which] < 900);
+}
+
+static void test_tab_fast_forwards(void)
+{
+    const Step steps[] = {
+        { 1, key(SDL_KEYDOWN, SDLK_TAB) },
+        { 3, key(SDL_KEYUP, SDLK_TAB) },
+    };
+    PLAY(steps, 11);
+    assert_turn(0, 1);
+    assert_turn(1, FAST_FORWARD_SPEED);
+    assert_turn(2, FAST_FORWARD_SPEED);
+    assert_turn(3, 1);
+    assert_turn(4, 1);
+}
+
+static void test_right_shoulder_fast_forwards(void)
+{
+    const SDL_GameControllerButton shoulder =
+        SDL_CONTROLLER_BUTTON_RIGHTSHOULDER;
+    const Step steps[] = {
+        { 0, device(SDL_CONTROLLERDEVICEADDED, 0) },
+        { 0, button(SDL_CONTROLLERBUTTONDOWN, 0, shoulder) },
+        { 0, key(SDL_KEYDOWN, SDLK_TAB) },
+        { 1, key(SDL_KEYUP, SDLK_TAB) },
+        { 2, button(SDL_CONTROLLERBUTTONUP, 0, shoulder) },
+        { 3, button(SDL_CONTROLLERBUTTONDOWN, 0, shoulder) },
+        { 4, device(SDL_CONTROLLERDEVICEREMOVED, 0) },
+    };
+    /* The limit counts emulated frames and is not overshot. */
+    PLAY(steps, 2 * FAST_FORWARD_SPEED + 1 + FAST_FORWARD_SPEED + 1);
+    assert_turn(0, FAST_FORWARD_SPEED);
+    assert_turn(1, FAST_FORWARD_SPEED);
+    assert_turn(2, 1);
+    assert_turn(3, FAST_FORWARD_SPEED);
+    assert_turn(4, 1);
+
+    const Step held[] = {
+        { 0, key(SDL_KEYDOWN, SDLK_TAB) },
+    };
+    PLAY(held, FAST_FORWARD_SPEED + 2);
+    assert_turn(0, FAST_FORWARD_SPEED);
+    assert_turn(1, 2);
+}
+
+static void test_focus_loss_ends_fast_forward(void)
+{
+    SDL_Event alt_tab = key(SDL_KEYDOWN, SDLK_TAB);
+    alt_tab.key.keysym.mod = KMOD_LALT;
+    const Step steps[] = {
+        { 0, key(SDL_KEYDOWN, SDLK_TAB) },
+        { 1, window_event(SDL_WINDOWEVENT_FOCUS_LOST) },
+        { 2, window_event(SDL_WINDOWEVENT_FOCUS_GAINED) },
+        /* Switching windows is not asking for speed. */
+        { 3, alt_tab },
+    };
+    PLAY(steps, FAST_FORWARD_SPEED + 3);
+    assert_turn(0, FAST_FORWARD_SPEED);
+    assert(frames_at[2] == frames_at[1] && sound_at[1] == 0);
+    assert_turn(2, 1);
+    assert_turn(3, 1);
+}
+
 int main(void)
 {
     SDL_setenv("SDL_VIDEODRIVER", "dummy", 1);
@@ -399,6 +474,9 @@ int main(void)
     test_controllers_come_and_go();
     test_pause_releases_the_controller();
     test_focus_loss_releases_everything();
+    test_tab_fast_forwards();
+    test_right_shoulder_fast_forwards();
+    test_focus_loss_ends_fast_forward();
 
     SDL_Quit();
     puts("SDL input tests passed!");
