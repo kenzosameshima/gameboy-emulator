@@ -201,6 +201,7 @@ src/bus.c               Address routing
 src/interrupts.c        IF/IE registers and interrupt requests
 src/memory.c            WRAM and HRAM
 src/cartridge.c         ROM/RAM ownership, loading, header parsing, mapper dispatch
+src/atomic_file.c       Whole-file writes that keep the old file if they fail
 src/cartridge_save.c    Battery saves: the RAM dump and the mapper's extra state
 src/mapper.h            MapperOps: the seam between Cartridge and a mapper
 src/mapper_rom_only.c   ROM-only mapper

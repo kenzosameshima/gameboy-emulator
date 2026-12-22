@@ -68,6 +68,7 @@ CORE_SRC = src/emulator.c \
 	       src/apu.c \
 	       src/audio_output.c \
 	       src/cartridge.c \
+	       src/atomic_file.c \
 	       src/cartridge_save.c \
 	       src/mapper_rom_only.c \
 	       src/mapper_mbc1.c \
