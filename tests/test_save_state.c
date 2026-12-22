@@ -31,7 +31,8 @@ enum {
     AUDIO_FRAMES = 4096,
     SCREEN_SIZE = EMULATOR_SCREEN_WIDTH * EMULATOR_SCREEN_HEIGHT,
 
-    HEADER_SIZE = 28,
+    HEADER_SIZE = 29,
+    MODEL_OFFSET = 24,
     ROM_ONLY_PAYLOAD_SIZE = 40052,
     MAX_STATE_SIZE = 0x40000,
 
@@ -94,11 +95,15 @@ static void capture(Emulator *emulator, File *out)
     read_file(other_path, out);
 }
 
+/* The console that boot() starts. */
+static EmulatorModel model = EMULATOR_MODEL_DMG;
+
 static Emulator *boot(const char *path)
 {
     Emulator *emulator = emulator_create();
 
     assert(emulator != NULL);
+    emulator_set_model(emulator, model);
     assert(emulator_load_rom(emulator, path) == EMULATOR_OK);
 
     return emulator;
@@ -733,10 +738,11 @@ static void test_format(void)
     assert(state.size == HEADER_SIZE + ROM_ONLY_PAYLOAD_SIZE);
     assert(memcmp(state.data, "GBSTATE\x1A", 8) == 0);
 
-    /* Version 1, then the ROM's size, 0x200. */
-    static const uint8_t numbers[12] = { 1, 0, 0, 0, 0, 2 };
+    /* Version 2, then the ROM's size, 0x200. */
+    static const uint8_t numbers[12] = { 2, 0, 0, 0, 0, 2 };
 
     assert(memcmp(state.data + 8, numbers, sizeof(numbers)) == 0);
+    assert(state.data[MODEL_OFFSET] == 0);
 
     /* The cycle counter, then the CPU as the boot ROM leaves it. */
     static const uint8_t start[] = {
@@ -751,6 +757,22 @@ static void test_format(void)
     assert(state_crc32((const uint8_t *)"123456789", 9) == 0xCBF43926);
 
     emulator_destroy(emulator);
+
+    /* The model is 1 for a CGB in compatibility mode, 2 in CGB mode. */
+    model = EMULATOR_MODEL_CGB;
+    emulator = boot(rom_path);
+    capture(emulator, &state);
+    assert(state.size == HEADER_SIZE + ROM_ONLY_PAYLOAD_SIZE);
+    assert(state.data[MODEL_OFFSET] == 1);
+    emulator_destroy(emulator);
+
+    rom[0x0143] = 0x80;
+    test_write_file(rom_path, rom, sizeof(rom));
+    emulator = boot(rom_path);
+    capture(emulator, &state);
+    assert(state.data[MODEL_OFFSET] == 2);
+    emulator_destroy(emulator);
+    model = EMULATOR_MODEL_DMG;
 }
 
 /* ---- Files that are refused ---- */
@@ -799,7 +821,9 @@ static void test_refusals(void)
     bad.data[0] ^= 1;
     assert_refused(emulator, &bad, EMULATOR_ERROR_STATE_INVALID);
     bad = good;
-    bad.data[8] = 2;
+    bad.data[8] = 1;
+    assert_refused(emulator, &bad, EMULATOR_ERROR_STATE_INVALID);
+    bad.data[8] = 3;
     assert_refused(emulator, &bad, EMULATOR_ERROR_STATE_INVALID);
     bad = good;
     bad.data[good.size / 2] ^= 1;
@@ -841,6 +865,83 @@ static void test_refusals(void)
     assert(emulator_save_state(emulator, state_path) == EMULATOR_ERROR_NO_ROM);
     assert(emulator_load_state(emulator, state_path) == EMULATOR_ERROR_NO_ROM);
     emulator_destroy(emulator);
+}
+
+/* A state goes on only on the model, and in the mode, it was made in. */
+static void test_other_model_is_refused(void)
+{
+    static File dmg;
+    static File cgb;
+    static File bad;
+
+    write_rom(TYPE_ROM_ONLY, busy_program, sizeof(busy_program));
+
+    Emulator *on_dmg = boot(rom_path);
+
+    model = EMULATOR_MODEL_CGB;
+
+    Emulator *on_cgb = boot(rom_path);
+
+    model = EMULATOR_MODEL_DMG;
+    assert(emulator_run_cycles(on_dmg, 100000) == EMULATOR_OK);
+    assert(emulator_run_cycles(on_cgb, 100000) == EMULATOR_OK);
+    capture(on_dmg, &dmg);
+    capture(on_cgb, &cgb);
+    assert(emulator_run_cycles(on_dmg, 1234) == EMULATOR_OK);
+    assert(emulator_run_cycles(on_cgb, 1234) == EMULATOR_OK);
+
+    assert_refused(on_dmg, &cgb, EMULATOR_ERROR_STATE_WRONG_MODEL);
+    assert_refused(on_cgb, &dmg, EMULATOR_ERROR_STATE_WRONG_MODEL);
+    assert(!emulator_is_cgb(on_dmg) && emulator_is_cgb(on_cgb));
+
+    /* The same console in the other mode, and a model there is not. */
+    bad = cgb;
+    bad.data[MODEL_OFFSET] = 2;
+    assert_refused(on_cgb, &bad, EMULATOR_ERROR_STATE_WRONG_MODEL);
+    bad.data[MODEL_OFFSET] = 3;
+    assert_refused(on_cgb, &bad, EMULATOR_ERROR_STATE_INVALID);
+
+    /* Asking for a model changes nothing before the next ROM. */
+    emulator_set_model(on_dmg, EMULATOR_MODEL_CGB);
+    test_write_file(state_path, dmg.data, dmg.size);
+    assert(emulator_load_state(on_dmg, state_path) == EMULATOR_OK);
+    assert(emulator_load_rom(on_dmg, rom_path) == EMULATOR_OK);
+    test_write_file(state_path, cgb.data, cgb.size);
+    assert(emulator_load_state(on_dmg, state_path) == EMULATOR_OK);
+
+    /* With another ROM too, the ROM is what the player hears about. */
+    emulator_destroy(on_dmg);
+    on_dmg = boot("roms/dmg-acid2.gb");
+    assert_refused(on_dmg, &cgb, EMULATOR_ERROR_STATE_WRONG_ROM);
+
+    emulator_destroy(on_dmg);
+    emulator_destroy(on_cgb);
+}
+
+/* A CGB goes on as exactly as a DMG, in both modes. */
+static void test_cgb_goes_on_alike(void)
+{
+    static const char *const paths[] = {
+        "roms/cpu_instrs.gb",       /* has the CGB flag */
+        "roms/dmg-acid2.gb"
+    };
+
+    model = EMULATOR_MODEL_CGB;
+
+    for (size_t i = 0; i < 2; i++) {
+        Emulator *emulator = boot(paths[i]);
+
+        assert(emulator_is_cgb(emulator));
+        run_frame(emulator);
+
+        EmulatorStatus status = emulator_run_cycles(emulator, 12345);
+
+        assert(status == EMULATOR_OK || status == EMULATOR_STALLED);
+        assert_round_trip(emulator, paths[i], 10);
+        emulator_destroy(emulator);
+    }
+
+    model = EMULATOR_MODEL_DMG;
 }
 
 /* A state cut short at any length is refused, and changes nothing. */
@@ -903,6 +1004,8 @@ static void test_status_strings(void)
 {
     assert(strstr(emulator_status_string(EMULATOR_ERROR_STATE_WRONG_ROM),
                   "ROM") != NULL);
+    assert(strstr(emulator_status_string(EMULATOR_ERROR_STATE_WRONG_MODEL),
+                  "model") != NULL);
     assert(strstr(emulator_status_string(EMULATOR_ERROR_STATE_INVALID),
                   "version") != NULL);
 }
@@ -921,6 +1024,8 @@ int main(void)
     test_stop_request_survives();
     test_battery_ram_goes_back();
     test_refusals();
+    test_other_model_is_refused();
+    test_cgb_goes_on_alike();
     test_truncation_at_every_length();
     test_failed_save_keeps_the_old_file();
     test_status_strings();

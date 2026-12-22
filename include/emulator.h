@@ -63,8 +63,20 @@ typedef enum {
     EMULATOR_ERROR_STATE_WRONG_ROM,
     /* The save state is damaged, not a save state at all, or in a version of
      * the format this build does not read. */
-    EMULATOR_ERROR_STATE_INVALID
+    EMULATOR_ERROR_STATE_INVALID,
+    /* The save state is fine, but was made on the other model; see
+     * emulator_set_model(). */
+    EMULATOR_ERROR_STATE_WRONG_MODEL
 } EmulatorStatus;
+
+/* The console to be; see emulator_set_model(). */
+typedef enum {
+    /* A CGB for a ROM whose header names it (byte 0x143 is 0x80 or 0xC0),
+     * otherwise a DMG. */
+    EMULATOR_MODEL_AUTO,
+    EMULATOR_MODEL_DMG,
+    EMULATOR_MODEL_CGB
+} EmulatorModel;
 
 typedef struct EmulatorFault {
     uint16_t pc;
@@ -81,6 +93,31 @@ typedef void (*EmulatorSerialFn)(void *context, uint8_t byte);
  * @return Pointer to the emulator, or NULL on failure.
  */
 Emulator *emulator_create(void);
+
+
+/**
+ * Chooses the console the next emulator_load_rom() starts. The machine that
+ * runs now does not change. The choice stays for every later load.
+ *
+ * The default is EMULATOR_MODEL_DMG, because CGB support is incomplete: a CGB
+ * starts as the real one does, but has none of its new features yet.
+ */
+void emulator_set_model(Emulator *emulator, EmulatorModel model);
+
+
+/**
+ * Reads a model's name as a command line gives it: "auto", "dmg" or "cgb".
+ *
+ * @return true and fills `model`, or false if `name` is none of them.
+ */
+bool emulator_model_from_name(const char *name, EmulatorModel *model);
+
+
+/**
+ * Whether the machine that runs now is a Game Boy Color, also when it runs a
+ * ROM for the DMG. False before the first ROM is loaded.
+ */
+bool emulator_is_cgb(const Emulator *emulator);
 
 
 /**
@@ -261,8 +298,9 @@ bool emulator_has_battery(const Emulator *emulator);
 
 /*
  * Whether the loaded ROM's header says it runs only on a Game Boy Color
- * (byte 0x143 is 0xC0). It still loads and runs as on a DMG, where it may
- * not work, so a front end should say so. False for a ROM that also
+ * (byte 0x143 is 0xC0). It still loads and runs on a DMG, where it may not
+ * work, so a front end should say so unless emulator_is_cgb(). This is about
+ * the ROM, not the machine. False for a ROM that also
  * supports the DMG and for one too short to have the byte.
  */
 bool emulator_requires_cgb(const Emulator *emulator);
@@ -328,7 +366,8 @@ EmulatorStatus emulator_save_state(Emulator *emulator, const char *path);
 
 
 /**
- * Loads a state written by emulator_save_state() with the same ROM loaded.
+ * Loads a state written by emulator_save_state() with the same ROM loaded,
+ * on the same model.
  * Nothing changes if it fails. The file is checked field by field, so a
  * damaged or crafted one is refused or at worst runs as a strange machine.
  *
@@ -343,8 +382,9 @@ EmulatorStatus emulator_save_state(Emulator *emulator, const char *path);
  *   own may want to keep a copy of the battery save first.
  *
  * @return EMULATOR_OK; EMULATOR_NO_SAVE_FILE if there is no file (not an
- *         error); EMULATOR_ERROR_STATE_WRONG_ROM; EMULATOR_ERROR_STATE_INVALID;
- *         or EMULATOR_ERROR_SAVE_IO, EMULATOR_ERROR_OUT_OF_MEMORY,
+ *         error); EMULATOR_ERROR_STATE_WRONG_ROM;
+ *         EMULATOR_ERROR_STATE_WRONG_MODEL; EMULATOR_ERROR_STATE_INVALID; or
+ *         EMULATOR_ERROR_SAVE_IO, EMULATOR_ERROR_OUT_OF_MEMORY,
  *         EMULATOR_ERROR_NO_ROM, EMULATOR_ERROR_INVALID_ARGUMENT.
  */
 EmulatorStatus emulator_load_state(Emulator *emulator, const char *path);

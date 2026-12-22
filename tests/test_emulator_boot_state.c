@@ -45,6 +45,7 @@ static void run_program(const uint8_t *code, size_t size, SerialLog *log)
     Emulator *emulator = emulator_create();
 
     assert(emulator != NULL);
+    emulator_set_model(emulator, EMULATOR_MODEL_DMG);
     memset(log, 0, sizeof(*log));
     emulator_set_serial_output(emulator, log_serial, log);
     assert(emulator_load_rom(emulator, rom_path) == EMULATOR_OK);
@@ -169,6 +170,7 @@ static void test_vram_at_entry(void)
     SerialLog log;
 
     assert(emulator != NULL);
+    emulator_set_model(emulator, EMULATOR_MODEL_DMG);
     memset(&log, 0, sizeof(log));
     emulator_set_serial_output(emulator, log_serial, &log);
     assert(emulator_load_rom(emulator, rom_path) == EMULATOR_OK);

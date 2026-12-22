@@ -4,7 +4,9 @@
  * tearoom PPU tests, and Blargg ROMs such as halt_bug.
  *
  * Usage: screen_test <rom> <reference.png> [--frames N] [--max-cycles N]
- *                    [--dump file]
+ *                    [--dump file] [--model auto|dmg|cgb]
+ *
+ * The model is the console to run the ROM on, a DMG unless given.
  *
  * Without --frames the ROM is run until it executes LD B,B (opcode 0x40),
  * which the mealybug tests do when they are finished, and the picture is
@@ -87,6 +89,7 @@ int main(int argc, char **argv)
     uint64_t frames = 0;
     uint64_t max_cycles = DEFAULT_MAX_CYCLES;
     int use_frames = 0;
+    EmulatorModel model = EMULATOR_MODEL_DMG;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc) {
@@ -98,6 +101,11 @@ int main(int argc, char **argv)
             }
         } else if (strcmp(argv[i], "--dump") == 0 && i + 1 < argc) {
             dump = argv[++i];
+        } else if (strcmp(argv[i], "--model") == 0 && i + 1 < argc) {
+            if (!emulator_model_from_name(argv[++i], &model)) {
+                rom = NULL;
+                break;
+            }
         } else if (strcmp(argv[i], "--max-cycles") == 0 && i + 1 < argc) {
             if (!parse_number(argv[++i], &max_cycles)) {
                 rom = NULL;
@@ -117,7 +125,7 @@ int main(int argc, char **argv)
         fprintf(
             stderr,
             "Usage: %s <rom> <reference.png> [--frames N] [--max-cycles N] "
-            "[--dump file]\n",
+            "[--dump file] [--model auto|dmg|cgb]\n",
             argv[0]
         );
         return 1;
@@ -141,6 +149,8 @@ int main(int argc, char **argv)
         free(expected);
         return 1;
     }
+
+    emulator_set_model(emulator, model);
 
     EmulatorStatus status = emulator_load_rom(emulator, rom);
     int run_failed = 0;

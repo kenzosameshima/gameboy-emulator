@@ -56,6 +56,7 @@ int main(void)
     Emulator *emulator = emulator_create();
 
     assert(emulator != NULL);
+    emulator_set_model(emulator, EMULATOR_MODEL_DMG);
     assert(emulator_load_rom(emulator, "roms/dmg-acid2.gb") == EMULATOR_OK);
 
     while (emulator_frame_count(emulator) < FRAMES_TO_RUN) {

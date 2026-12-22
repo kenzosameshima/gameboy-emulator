@@ -18,8 +18,9 @@
 #include "test_util.h"
 
 enum {
-    HEADER_SIZE = 28,
-    CRC_OFFSET = 24,
+    HEADER_SIZE = 29,
+    MODEL_OFFSET = 24,
+    CRC_OFFSET = 25,
     MAX_STATE_SIZE = 0x20000,
 
     /* The registers of every component but the cartridge come first, then the
@@ -428,8 +429,49 @@ static void test_every_limit(void)
     }
 }
 
+/* The model is in the header, outside the checksum: of all values only the
+ * machine's own is loaded, and only the three there are can be another's. */
+static void test_every_model(void)
+{
+    static uint8_t after[MAX_STATE_SIZE];
+    static const EmulatorModel models[] = {
+        EMULATOR_MODEL_DMG, EMULATOR_MODEL_CGB
+    };
+
+    write_rom(0x00);
+
+    for (size_t i = 0; i < sizeof(models) / sizeof(models[0]); i++) {
+        Emulator *emulator = emulator_create();
+
+        assert(emulator != NULL);
+        emulator_set_model(emulator, models[i]);
+        assert(emulator_load_rom(emulator, rom_path) == EMULATOR_OK);
+        assert(emulator_run_cycles(emulator, 123456) == EMULATOR_OK);
+        capture(emulator, good);
+
+        for (unsigned value = 0; value <= 0xFF; value++) {
+            EmulatorStatus want = value > 2
+                ? EMULATOR_ERROR_STATE_INVALID
+                : EMULATOR_ERROR_STATE_WRONG_MODEL;
+
+            if (value == good[MODEL_OFFSET]) {
+                want = EMULATOR_OK;
+            }
+
+            memcpy(bad, good, state_size);
+            bad[MODEL_OFFSET] = (uint8_t)value;
+            assert(load_bad(emulator) == want);
+            capture(emulator, after);
+            assert(memcmp(good, after, state_size) == 0);
+        }
+
+        emulator_destroy(emulator);
+    }
+}
+
 int main(void)
 {
+    test_every_model();
     test_every_limit();
     test_extreme_registers();
     test_random_damage(0x00);

@@ -1489,7 +1489,8 @@ static void test_boot_vram(void)
     };
 
     begin();
-    ppu_load_boot_vram(&ppu, logo);
+    ppu_load_boot_tiles(&ppu, logo);
+    ppu_load_boot_map(&ppu);
 
     assert(memcmp(&ppu.vram[0x0010], tile_1, 16) == 0);
     assert(memcmp(&ppu.vram[0x0190], registered, 16) == 0);

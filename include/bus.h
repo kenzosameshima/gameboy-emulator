@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 
+#include <hardware.h>
 #include <interrupts.h>
 
 typedef struct Cartridge Cartridge;
@@ -24,6 +25,7 @@ typedef struct Bus {
     Dma *dma;
     Joypad *joypad;
     Apu *apu;
+    const HardwareMode *hardware;
 } Bus;
 
 /*
@@ -56,9 +58,9 @@ typedef struct Bus {
  */
 
 /*
- * Every device is required and must outlive the bus. The bus only keeps the
- * pointers, so the devices may be initialised after it; the DMA, which keeps
- * a pointer to the bus, usually is.
+ * Every device is required and must outlive the bus, and so must `hardware`.
+ * The bus only keeps the pointers, so the devices may be initialised after it;
+ * the DMA, which keeps a pointer to the bus, usually is.
  */
 void bus_init(
     Bus *bus,
@@ -70,11 +72,12 @@ void bus_init(
     Ppu *ppu,
     Dma *dma,
     Joypad *joypad,
-    Apu *apu
+    Apu *apu,
+    const HardwareMode *hardware
 );
 
-/* A read or write of FE00-FEFF during the OAM scan corrupts OAM (the OAM
- * bug, see ppu_oam_bug()). */
+/* On a DMG a read or write of FE00-FEFF during the OAM scan corrupts OAM (the
+ * OAM bug, see ppu_oam_bug()). */
 uint8_t bus_read(Bus *bus, uint16_t address);
 void bus_write(Bus *bus, uint16_t address, uint8_t value);
 

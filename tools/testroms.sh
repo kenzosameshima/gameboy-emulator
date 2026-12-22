@@ -151,10 +151,10 @@ while IFS='|' read -r rom reference extra; do
     rel="${rom#"$release"/}"
 
     if [ "$suite_name" = microtest ]; then
-        result="$("$runner" "$rom" ${cycle_args[@]+"${cycle_args[@]}"} --microtest 2>&1 | head -1)"
+        result="$("$runner" "$rom" ${cycle_args[@]+"${cycle_args[@]}"} --microtest --model dmg 2>&1 | head -1)"
     else
         # shellcheck disable=SC2086
-        result="$("$runner" "$rom" "$reference" $extra 2>&1 | head -1)"
+        result="$("$runner" "$rom" "$reference" $extra --model dmg 2>&1 | head -1)"
     fi
 
     case "$result" in

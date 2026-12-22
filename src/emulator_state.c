@@ -12,9 +12,9 @@
  * order change, raise STATE_VERSION: a file in another version is refused.
  */
 enum {
-    STATE_VERSION = 1,
+    STATE_VERSION = 2,
     STATE_MAGIC_SIZE = 8,
-    STATE_HEADER_SIZE = STATE_MAGIC_SIZE + 4 + 8 + 4 + 4
+    STATE_HEADER_SIZE = STATE_MAGIC_SIZE + 4 + 8 + 4 + 1 + 4
 };
 
 static const uint8_t STATE_MAGIC[STATE_MAGIC_SIZE] = {
@@ -29,6 +29,11 @@ typedef struct StateHeader {
     uint64_t rom_size;
     uint32_t rom_crc;
 
+    /* The console, a HardwareMode. Here and not among the fields, so that it
+     * is compared before anything is loaded: a state does not move the
+     * machine to another console. */
+    uint8_t hardware;
+
     uint32_t payload_crc;
 } StateHeader;
 
@@ -38,6 +43,7 @@ static void header_sync(StateHeader *header, StateIo *io)
     state_u32(io, &header->version);
     state_u64(io, &header->rom_size);
     state_u32(io, &header->rom_crc);
+    state_u8(io, &header->hardware);
     state_u32(io, &header->payload_crc);
 }
 
@@ -99,6 +105,7 @@ EmulatorStatus emulator_save_state(Emulator *emulator, const char *path)
             .version = STATE_VERSION,
             .rom_size = cartridge->rom_size,
             .rom_crc = state_crc32(cartridge->rom, cartridge->rom_size),
+            .hardware = (uint8_t)emulator->hardware,
             .payload_crc = state_crc32(payload, size)
         };
 
@@ -142,12 +149,14 @@ static EmulatorStatus read_file(
 
 /* Everything that can be checked before the machine is touched. */
 static EmulatorStatus check_file(
-    const Cartridge *cartridge,
+    const Emulator *emulator,
     uint8_t *file,
     size_t size,
     size_t expected_size
 )
 {
+    const Cartridge *cartridge = &emulator->cartridge;
+
     if (size < STATE_HEADER_SIZE) {
         return EMULATOR_ERROR_STATE_INVALID;
     }
@@ -166,6 +175,14 @@ static EmulatorStatus check_file(
     if (header.rom_size != cartridge->rom_size ||
         header.rom_crc != state_crc32(cartridge->rom, cartridge->rom_size)) {
         return EMULATOR_ERROR_STATE_WRONG_ROM;
+    }
+
+    if (header.hardware > HARDWARE_CGB) {
+        return EMULATOR_ERROR_STATE_INVALID;
+    }
+
+    if (header.hardware != (uint8_t)emulator->hardware) {
+        return EMULATOR_ERROR_STATE_WRONG_MODEL;
     }
 
     if (size != expected_size ||
@@ -226,7 +243,7 @@ EmulatorStatus emulator_load_state(Emulator *emulator, const char *path)
         : read_file(path, file, expected + 1, &size);
 
     if (status == EMULATOR_OK) {
-        status = check_file(&emulator->cartridge, file, size, expected);
+        status = check_file(emulator, file, size, expected);
     }
 
     if (status == EMULATOR_OK &&

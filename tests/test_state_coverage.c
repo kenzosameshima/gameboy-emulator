@@ -52,7 +52,11 @@ static const Field left_out[] = {
     FIELD(dma.bus),
     FIELD(dma.ppu),
 
+    /* In the header of the file: a state is only loaded on the same one. */
+    FIELD(hardware),
+
     /* The host's side. */
+    FIELD(model),
     FIELD(serial.output),
     FIELD(serial.output_context),
     FIELD(joypad.pressed),
@@ -68,6 +72,7 @@ static const Field left_out[] = {
     FIELD(cartridge.ram),
     FIELD(cartridge.ram_size),
     FIELD(cartridge.has_battery),
+    FIELD(cartridge.supports_cgb),
     FIELD(cartridge.requires_cgb),
     FIELD(unsupported_cartridge),
     FIELD(unsupported_cartridge_type),

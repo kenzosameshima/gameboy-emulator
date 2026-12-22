@@ -11,6 +11,7 @@
 #include <cpu.h>
 #include <dma.h>
 #include <emulator.h>
+#include <hardware.h>
 #include <interrupts.h>
 #include <joypad.h>
 #include <memory.h>
@@ -20,6 +21,13 @@
 #include <timer.h>
 
 struct Emulator {
+    /* What the front end asked for; the next ROM load reads it. */
+    EmulatorModel model;
+
+    /* What the machine is, from the last ROM load on. Components read it
+     * through a pointer; see hardware.h. */
+    HardwareMode hardware;
+
     Cartridge cartridge;
     Memory memory;
     InterruptRegisters interrupts;
@@ -50,6 +58,12 @@ static_assert(
     ATOMIC_BOOL_LOCK_FREE == 2,
     "atomic_bool must be lock-free for emulator_stop()"
 );
+
+/*
+ * Changes a machine that was just reset to its DMG boot state, with
+ * `hardware` set, into what the CGB's boot ROM leaves (emulator_boot_cgb.c).
+ */
+void emulator_apply_cgb_boot_state(Emulator *emulator);
 
 /*
  * Saves or loads every component, for save states (emulator_state.c). The
