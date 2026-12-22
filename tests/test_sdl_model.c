@@ -152,7 +152,7 @@ int main(void)
     write_rom();
 
     /* The note is for a machine that is not one. */
-    assert_note(NULL, true);
+    assert_note(NULL, false);
     assert_note("dmg", true);
     assert_note("cgb", false);
     assert_note("auto", false);

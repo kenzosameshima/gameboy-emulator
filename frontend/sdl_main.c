@@ -16,8 +16,8 @@
  *   --frames N  exit after N frames (for smoke tests)
  *   --no-save   do not load or write the battery save
  *   --mute      no sound
- *   --model M   the console: dmg (the default), cgb for a Game Boy Color, whose
- *               support is incomplete, or auto to go by the ROM's header
+ *   --model M   the console: dmg, cgb for a Game Boy Color, or auto (the
+ *               default) for the one the ROM's header asks for
  *
  * Sound is played through SDL's audio queue, and the machine is paced by how
  * much is queued, so picture and sound stay together. Without an audio device
@@ -422,7 +422,7 @@ static int parse_options(int argc, char **argv, Options *options)
     options->palette = PALETTE_GREEN;
     options->save = 1;
     options->audio = 1;
-    options->model = EMULATOR_MODEL_DMG;
+    options->model = EMULATOR_MODEL_AUTO;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--scale") == 0 && i + 1 < argc) {

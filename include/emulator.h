@@ -99,7 +99,8 @@ Emulator *emulator_create(void);
  * Chooses the console the next emulator_load_rom() starts. The machine that
  * runs now does not change. The choice stays for every later load.
  *
- * The default is EMULATOR_MODEL_DMG, because CGB support is incomplete.
+ * The default is EMULATOR_MODEL_AUTO: a Game Boy Color for a ROM that says it
+ * is made for one, and the DMG for every other.
  */
 void emulator_set_model(Emulator *emulator, EmulatorModel model);
 

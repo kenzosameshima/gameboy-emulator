@@ -72,15 +72,20 @@ static void load(Emulator *emulator, uint8_t cgb_flag)
 
 /* ---- Which model ---- */
 
-static void test_default_is_dmg(void)
+/* The default goes by the header, as EMULATOR_MODEL_AUTO does. */
+static void test_default_is_auto(void)
 {
     Emulator *emulator = emulator_create();
 
     assert(emulator != NULL);
     assert(!emulator_is_cgb(NULL));
     assert(!emulator_is_cgb(emulator));
-    load(emulator, CGB_FLAG_ONLY);
+    load(emulator, CGB_FLAG_NONE);
     assert(!emulator_is_cgb(emulator));
+    load(emulator, CGB_FLAG_ENHANCED);
+    assert(emulator_is_cgb(emulator));
+    load(emulator, CGB_FLAG_ONLY);
+    assert(emulator_is_cgb(emulator));
     emulator_destroy(emulator);
 }
 
@@ -470,7 +475,7 @@ static void test_div(void)
 
 int main(void)
 {
-    test_default_is_dmg();
+    test_default_is_auto();
     test_model_is_used_from_the_next_load();
     test_auto_follows_the_header();
     test_model_names();

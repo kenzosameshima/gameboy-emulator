@@ -71,13 +71,13 @@ A bus access therefore sees the machine as it is after all the earlier M-cycles 
 
 ### Models
 
-The machine is a DMG unless a front end asks for something else with `emulator_set_model()`, or the user with `--model`:
+The ROM's header chooses the machine unless a front end asks for one with `emulator_set_model()`, or the user with `--model`:
 
 | Model | The machine |
 | --- | --- |
-| `dmg` | A Game Boy (DMG). The default, for now, because CGB support is incomplete. |
+| `dmg` | A Game Boy (DMG), for every ROM. |
 | `cgb` | A Game Boy Color with a CPU CGB C, for every ROM. |
-| `auto` | A Game Boy Color for a ROM whose header names it (byte `0x143` is `0x80` or `0xC0`), otherwise a DMG. |
+| `auto` | A Game Boy Color for a ROM whose header names it (byte `0x143` is `0x80` or `0xC0`), otherwise a DMG. The default. |
 
 The choice takes effect at the next ROM load and stays for later ones. `emulator_is_cgb()` says what the machine is now.
 
@@ -457,7 +457,7 @@ make sdl
 
 Controller buttons are mapped by where they are, as on a Game Boy, whatever letters are printed on them. A controller can be plugged in or removed at any time. Keyboard and controllers work side by side, and opposite directions held together are ignored, since a real D-pad cannot make them.
 
-Options: `--scale N` (window size as a multiple of 160x144, default 4), `--gray` (grayscale instead of the classic green; it has no effect on a Game Boy Color, which has its own colours) and `--frames N` (exit after N frames, used for smoke tests; with `SDL_VIDEODRIVER=dummy` it needs no display), `--no-save`, `--mute` and `--model auto|dmg|cgb` (the console, for every game of the session, default `dmg`; see [Models](#models)). The window can be resized; the picture keeps its shape and grows in whole steps, so every pixel is the same size, with a border around it. On Windows displays scaled above 100% the window size is in scaled points, so it keeps its size on the screen and the picture stays sharp. `P` pauses and resumes, and the game also pauses while the window is out of focus and resumes when it is back; the title says so. While paused the machine stands still, the sound queue is held rather than drained, and battery saves go on. Sound plays through SDL's audio queue at 48 kHz, and the machine is paced by how much is queued, so picture and sound stay together; without an audio device it says so and paces by the clock. Fast-forward runs at up to four times the normal speed and plays the sound of one frame in four, so it does not fall behind. A cartridge with a battery keeps its RAM (and an MBC3 clock) in a `.sav` file next to the ROM, with the same name: it is loaded at start, written every 30 seconds and when the program ends. `--no-save` turns that off.
+Options: `--scale N` (window size as a multiple of 160x144, default 4), `--gray` (grayscale instead of the classic green; it has no effect on a Game Boy Color, which has its own colours) and `--frames N` (exit after N frames, used for smoke tests; with `SDL_VIDEODRIVER=dummy` it needs no display), `--no-save`, `--mute` and `--model auto|dmg|cgb` (the console, for every game of the session, default `auto`; see [Models](#models)). The window can be resized; the picture keeps its shape and grows in whole steps, so every pixel is the same size, with a border around it. On Windows displays scaled above 100% the window size is in scaled points, so it keeps its size on the screen and the picture stays sharp. `P` pauses and resumes, and the game also pauses while the window is out of focus and resumes when it is back; the title says so. While paused the machine stands still, the sound queue is held rather than drained, and battery saves go on. Sound plays through SDL's audio queue at 48 kHz, and the machine is paced by how much is queued, so picture and sound stay together; without an audio device it says so and paces by the clock. Fast-forward runs at up to four times the normal speed and plays the sound of one frame in four, so it does not fall behind. A cartridge with a battery keeps its RAM (and an MBC3 clock) in a `.sav` file next to the ROM, with the same name: it is loaded at start, written every 30 seconds and when the program ends. `--no-save` turns that off.
 
 `F5` saves the whole machine and `F8` goes back to it, also while paused. Every game has one [save state](#save-states), a `.state` file next to the ROM with the same name, which the next `F5` replaces. A load brings back the cartridge RAM of that moment too, and the battery save takes it on. So that in-game saves made since are not lost, the battery is written before a load, and the first load since the game was started keeps that `.sav` as `.sav.bak`, replacing an older one; later loads leave it alone. To go back to it, quit and rename it to `.sav`. If the battery cannot be written, the state is not loaded; if the `.sav` cannot be moved, the battery is no longer saved, so that the file stays as it is. `--no-save` leaves all battery files alone, and save states still work.
 
@@ -484,7 +484,7 @@ Without a limit the emulator runs until it is interrupted or the CPU stalls. Use
 ./gameboy roms/cpu_instrs.gb -c 250000000
 ```
 
-`--model auto|dmg|cgb` chooses the console (default `dmg`; see [Models](#models)). `rom_test` and `screen_test` take it too:
+`--model auto|dmg|cgb` chooses the console (default `auto`; see [Models](#models)). `rom_test` and `screen_test` take it too, but default to `dmg`:
 
 ```sh
 ./gameboy roms/cpu_instrs.gb -c 250000000 --model cgb
@@ -497,7 +497,7 @@ make build/frame_dump
 ./build/frame_dump roms/dmg-acid2.gb acid2.png 30
 ```
 
-`frame_dump` takes `--model` too. A DMG gives a grayscale PNG, a CGB an RGB one; an output name not ending in `.png` gives the raw picture, one shade a byte on a DMG and three bytes (red, green, blue) a pixel on a CGB.
+`frame_dump` takes `--model` too, and defaults to `auto`. A DMG gives a grayscale PNG, a CGB an RGB one; an output name not ending in `.png` gives the raw picture, one shade a byte on a DMG and three bytes (red, green, blue) a pixel on a CGB.
 
 Hold buttons by frame number to get past title screens (a button is held from the first frame up to, but not including, the second):
 

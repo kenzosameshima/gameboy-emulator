@@ -222,7 +222,7 @@ Emulator *emulator_create(void)
     atomic_init(&emulator->stop_requested, false);
     emulator->unsupported_cartridge = false;
     emulator->unsupported_cartridge_type = 0;
-    emulator->model = EMULATOR_MODEL_DMG;
+    emulator->model = EMULATOR_MODEL_AUTO;
     emulator->hardware = HARDWARE_DMG;
     cartridge_init(&emulator->cartridge);
     interrupts_init(&emulator->interrupts);

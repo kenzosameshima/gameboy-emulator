@@ -13,7 +13,8 @@
  *   --press holds a button from one frame up to, but not including, another;
  *           names are right left up down a b select start, for example
  *           --press start@300-305. May be repeated.
- *   --model the console to run the ROM on, a DMG unless given
+ *   --model the console to run the ROM on; without it, or with auto, the one
+ *           the ROM's header asks for
  *
  * Exit code: 0 on success, 1 on any error.
  */
@@ -314,7 +315,7 @@ int main(int argc, char **argv)
     size_t positional_count = 0;
     Press presses[MAX_PRESSES];
     size_t press_count = 0;
-    EmulatorModel model = EMULATOR_MODEL_DMG;
+    EmulatorModel model = EMULATOR_MODEL_AUTO;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--model") == 0) {

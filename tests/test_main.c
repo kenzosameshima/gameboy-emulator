@@ -84,7 +84,7 @@ static void test_warning_is_for_a_dmg(void)
 {
     write_rom(0xC0);
     assert(RUN(rom_argument, cycles_option, cycles) == 0);
-    assert(warned());
+    assert(output[0] == '\0');
     assert(RUN(rom_argument, model_option, model_dmg, cycles_option,
                cycles) == 0);
     assert(warned());
@@ -96,7 +96,8 @@ static void test_warning_is_for_a_dmg(void)
     assert(output[0] == '\0');
 
     write_rom(0x80);
-    assert(RUN(rom_argument, cycles_option, cycles) == 0);
+    assert(RUN(rom_argument, model_option, model_dmg, cycles_option,
+               cycles) == 0);
     assert(output[0] == '\0');
 }
 
