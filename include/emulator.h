@@ -45,8 +45,9 @@ typedef enum {
     /* The CPU reached one of the undefined opcodes; see emulator_get_fault(). */
     EMULATOR_ERROR_ILLEGAL_OPCODE,
     /*
-     * The CPU is halted (or stopped) and nothing can wake it up, so
-     * running further would spin forever. Not an emulation error.
+     * The CPU is halted with no interrupt that could ever wake it up (HALT
+     * with IE = 0), so running further would spin forever. STOP is never
+     * stalled: a button press ends it. Not an emulation error.
      */
     EMULATOR_STALLED,
     /* Loading a battery save: there is no file yet, which is normal the
