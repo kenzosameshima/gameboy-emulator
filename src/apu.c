@@ -3,8 +3,6 @@
 #include <string.h>
 
 enum {
-    CLOCK_HZ = 4194304,
-
     CHANNEL_PULSE_1 = 0,
     CHANNEL_PULSE_2 = 1,
     CHANNEL_WAVE = 2,
@@ -27,12 +25,7 @@ enum {
 
     LENGTH_ENABLE = 0x40,
     TRIGGER = 0x80,
-    MAX_FREQUENCY = 2047,
-
-    /* The mixer scales a channel's -15..15 DAC value by NR50's 1-8 volume,
-     * for at most 4 * 15 * 8 = 480 of full scale at 32767. */
-    MIX_FULL_SCALE = 4 * 15 * 8,
-    SAMPLE_FULL_SCALE = 32767
+    MAX_FREQUENCY = 2047
 };
 
 /* NR10 (FF10) to NR52 (FF26): the bits that always read as 1. */
@@ -449,7 +442,7 @@ static unsigned digital_output(const Apu *apu, unsigned channel)
 
 /* Each DAC maps 0-15 to -1..+1, so in fifteenths a channel is -15..15, and
  * one with its DAC off adds nothing. The sides are scaled by NR50's volume. */
-static void mix(const Apu *apu, int32_t *left, int32_t *right)
+ApuMix apu_mix(const Apu *apu)
 {
     uint8_t panning = apu->registers[NR51_INDEX];
     uint8_t volume = apu->registers[NR50_INDEX];
@@ -472,66 +465,10 @@ static void mix(const Apu *apu, int32_t *left, int32_t *right)
         }
     }
 
-    *left = sum_left * (int32_t)(((volume >> 4) & 7u) + 1u);
-    *right = sum_right * (int32_t)((volume & 7u) + 1u);
-}
-
-static int16_t scale_sample(int64_t accumulated, uint32_t cycles_x256)
-{
-    return (int16_t)(accumulated * SAMPLE_FULL_SCALE /
-                     ((int64_t)MIX_FULL_SCALE * cycles_x256));
-}
-
-static void push_frame(Apu *apu)
-{
-    size_t index;
-
-    if (apu->sample_count < APU_SAMPLE_BUFFER_FRAMES) {
-        index = (apu->sample_head + apu->sample_count) %
-                APU_SAMPLE_BUFFER_FRAMES;
-        apu->sample_count++;
-    } else {
-        /* Full: drop the oldest frame. */
-        index = apu->sample_head;
-        apu->sample_head = (apu->sample_head + 1) % APU_SAMPLE_BUFFER_FRAMES;
-    }
-
-    apu->samples[2 * index] = scale_sample(apu->accumulated_left,
-                                           apu->cycles_per_sample_x256);
-    apu->samples[2 * index + 1] = scale_sample(apu->accumulated_right,
-                                               apu->cycles_per_sample_x256);
-    apu->accumulated_left = 0;
-    apu->accumulated_right = 0;
-    apu->sample_phase_x256 = 0;
-}
-
-/* Adds `cycles` of the current mix to the frame being averaged. */
-static void accumulate_output(Apu *apu, uint32_t cycles)
-{
-    if (apu->sample_rate == 0) {
-        return;
-    }
-
-    int32_t left;
-    int32_t right;
-
-    mix(apu, &left, &right);
-
-    uint64_t remaining = (uint64_t)cycles * 256;
-
-    while (remaining > 0) {
-        uint32_t needed = apu->cycles_per_sample_x256 - apu->sample_phase_x256;
-        uint32_t chunk = remaining < needed ? (uint32_t)remaining : needed;
-
-        apu->accumulated_left += (int64_t)left * chunk;
-        apu->accumulated_right += (int64_t)right * chunk;
-        apu->sample_phase_x256 += chunk;
-        remaining -= chunk;
-
-        if (apu->sample_phase_x256 == apu->cycles_per_sample_x256) {
-            push_frame(apu);
-        }
-    }
+    return (ApuMix){
+        .left = sum_left * (int32_t)(((volume >> 4) & 7u) + 1u),
+        .right = sum_right * (int32_t)((volume & 7u) + 1u)
+    };
 }
 
 /* ---- Power ---- */
@@ -743,10 +680,6 @@ void apu_step(Apu *apu, CpuCycles cycles, CounterEdges fell)
 {
     bool tick = (fell & FRAME_SEQUENCER_BIT) != 0;
 
-    /* A timer that runs out at the end of the step changes the output for
-     * the next one, so the step is mixed from the state it started in. */
-    accumulate_output(apu, cycles);
-
     if (apu->powered) {
         advance_channels(apu, cycles);
 
@@ -754,40 +687,4 @@ void apu_step(Apu *apu, CpuCycles cycles, CounterEdges fell)
             clock_frame_sequencer(apu);
         }
     }
-}
-
-/* ---- Output ---- */
-
-void apu_set_sample_rate(Apu *apu, unsigned rate)
-{
-    if (rate > CLOCK_HZ) {
-        rate = CLOCK_HZ;
-    }
-
-    apu->sample_rate = rate;
-    apu->cycles_per_sample_x256 =
-        rate == 0 ? 0 : (uint32_t)(((uint64_t)CLOCK_HZ * 256) / rate);
-    apu->sample_phase_x256 = 0;
-    apu->accumulated_left = 0;
-    apu->accumulated_right = 0;
-    apu->sample_head = 0;
-    apu->sample_count = 0;
-}
-
-size_t apu_take_samples(Apu *apu, int16_t *out, size_t max_frames)
-{
-    size_t frames = apu->sample_count < max_frames ? apu->sample_count
-                                                    : max_frames;
-
-    for (size_t i = 0; i < frames; i++) {
-        size_t index = (apu->sample_head + i) % APU_SAMPLE_BUFFER_FRAMES;
-
-        out[2 * i] = apu->samples[2 * index];
-        out[2 * i + 1] = apu->samples[2 * index + 1];
-    }
-
-    apu->sample_head = (apu->sample_head + frames) % APU_SAMPLE_BUFFER_FRAMES;
-    apu->sample_count -= frames;
-
-    return frames;
 }

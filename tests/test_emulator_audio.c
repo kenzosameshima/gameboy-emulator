@@ -117,6 +117,20 @@ static void test_rate_survives_loading_a_rom(void)
     emulator_destroy(emulator);
 }
 
+/* Frames of the old game are not heard in the new one. */
+static void test_loading_a_rom_drops_queued_frames(void)
+{
+    int16_t out[8];
+    Emulator *emulator = boot();
+
+    emulator_set_audio_sample_rate(emulator, RATE);
+    assert(emulator_run_cycles(emulator, CYCLES_PER_VIDEO_FRAME) ==
+           EMULATOR_OK);
+    assert(emulator_load_rom(emulator, rom_path) == EMULATOR_OK);
+    assert(emulator_take_audio(emulator, out, 4) == 0);
+    emulator_destroy(emulator);
+}
+
 static void test_arguments(void)
 {
     int16_t out[8];
@@ -135,6 +149,7 @@ int main(void)
     test_no_rate_no_audio();
     test_frames_come_out_at_the_rate();
     test_rate_survives_loading_a_rom();
+    test_loading_a_rom_drops_queued_frames();
     test_arguments();
 
     assert(remove(rom_path) == 0);

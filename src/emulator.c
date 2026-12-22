@@ -19,6 +19,10 @@ static void emulator_tick(void *context, CpuCycles cycles)
     timer_step(&emulator->timer, cycles);
     CounterEdges fell = timer_take_falling_edges(&emulator->timer);
     serial_step(&emulator->serial, fell);
+
+    /* A channel that moves on at the end of the M-cycle is heard from the
+     * next one, so the output takes the mix before the APU steps. */
+    audio_output_step(&emulator->audio_output, cycles);
     apu_step(&emulator->apu, cycles, fell);
     dma_step(&emulator->dma, cycles);
     ppu_step(&emulator->ppu, cycles);
@@ -41,8 +45,8 @@ static void emulator_load_boot_vram(Emulator *emulator)
 }
 
 /*
- * Starts a new machine execution state. Does not touch the cartridge or
- * the serial output callback.
+ * Starts a new machine execution state. Does not touch the cartridge, the
+ * serial output callback or the audio sample rate.
  */
 static void emulator_reset(Emulator *emulator)
 {
@@ -60,7 +64,7 @@ static void emulator_reset(Emulator *emulator)
     dma_init(&emulator->dma, &emulator->bus, &emulator->ppu);
     joypad_init(&emulator->joypad, &emulator->interrupts);
     apu_init(&emulator->apu);
-    apu_set_sample_rate(&emulator->apu, emulator->audio_sample_rate);
+    audio_output_reset(&emulator->audio_output);
     serial_reset(&emulator->serial);
     cpu_init(&emulator->cpu, &emulator->bus, &emulator->interrupts);
     cpu_set_tick_handler(&emulator->cpu, emulator_tick, emulator);
@@ -89,10 +93,10 @@ Emulator *emulator_create(void)
     atomic_init(&emulator->stop_requested, false);
     emulator->unsupported_cartridge = false;
     emulator->unsupported_cartridge_type = 0;
-    emulator->audio_sample_rate = 0;
     cartridge_init(&emulator->cartridge);
     interrupts_init(&emulator->interrupts);
     serial_init(&emulator->serial, &emulator->interrupts);
+    audio_output_init(&emulator->audio_output, &emulator->apu);
 
     bus_init(
         &emulator->bus,
@@ -320,8 +324,7 @@ void emulator_set_audio_sample_rate(Emulator *emulator, unsigned rate)
         return;
     }
 
-    emulator->audio_sample_rate = rate;
-    apu_set_sample_rate(&emulator->apu, rate);
+    audio_output_set_rate(&emulator->audio_output, rate);
 }
 
 
@@ -335,7 +338,7 @@ size_t emulator_take_audio(
         return 0;
     }
 
-    return apu_take_samples(&emulator->apu, out, max_frames);
+    return audio_output_take(&emulator->audio_output, out, max_frames);
 }
 
 

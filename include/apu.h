@@ -2,7 +2,6 @@
 #define APU_H
 
 #include <stdbool.h>
-#include <stddef.h>
 #include <stdint.h>
 
 #include <cycles.h>
@@ -37,8 +36,9 @@ enum {
 
     APU_WAVE_RAM_SIZE = 16,
 
-    /* Room for about 0.17 s of audio at 48 kHz before the oldest is lost. */
-    APU_SAMPLE_BUFFER_FRAMES = 8192
+    /* The largest magnitude of either side of the mix: four channels at 15,
+     * scaled by NR50's highest volume, 8. */
+    APU_MIX_FULL_SCALE = 4 * 15 * 8
 };
 
 /* One of the four sound channels. Fields not used by a channel stay 0. */
@@ -58,6 +58,12 @@ typedef struct ApuChannel {
     bool wave_just_read;        /* it read a sample in the last M-cycle */
 } ApuChannel;
 
+/* The mixer's output, each side within +/-APU_MIX_FULL_SCALE. */
+typedef struct ApuMix {
+    int32_t left;
+    int32_t right;
+} ApuMix;
+
 typedef struct Apu {
     uint8_t registers[APU_REGISTERS_END - APU_REGISTERS_START + 1];
     uint8_t wave_ram[APU_WAVE_RAM_SIZE];
@@ -66,16 +72,6 @@ typedef struct Apu {
     uint8_t frame_step;        /* the step the next frame sequencer tick runs */
 
     ApuChannel channel[4];
-
-    /* Sample output. */
-    unsigned sample_rate;       /* frames per second; 0 means no output */
-    uint32_t cycles_per_sample_x256;
-    uint32_t sample_phase_x256;
-    int64_t accumulated_left;   /* mixer output times x256 cycles so far */
-    int64_t accumulated_right;
-    int16_t samples[APU_SAMPLE_BUFFER_FRAMES * 2];
-    size_t sample_head;         /* next frame to read */
-    size_t sample_count;        /* frames waiting */
 } Apu;
 
 /*
@@ -109,19 +105,12 @@ void apu_write(Apu *apu, uint16_t address, uint8_t value);
 void apu_step(Apu *apu, CpuCycles cycles, CounterEdges fell);
 
 /*
- * Audio output. With a sample rate set, the mixer produces one stereo frame
- * every 4194304 / rate T-cycles, averaging the output over that time. The
- * frames are the plain mix of the four channel DACs scaled by NR50, with no
- * filtering: real hardware also removes the DC offset with a high-pass
- * filter, which a front end can apply. A rate of 0, the default, produces
- * nothing and costs nothing.
+ * What the mixer puts out now: the four channel DACs panned by NR51 and
+ * scaled by NR50. It holds until the next register write or apu_step().
  *
- * Setting the rate, even to the same value, discards the queued frames.
- * apu_take_samples() copies up to `max_frames` interleaved left, right
- * frames into `out` and returns how many it copied. If the buffer fills up
- * the oldest frames are dropped.
+ * There is no filtering: real hardware also removes the DC offset with a
+ * high-pass filter, which a front end can apply.
  */
-void apu_set_sample_rate(Apu *apu, unsigned rate);
-size_t apu_take_samples(Apu *apu, int16_t *out, size_t max_frames);
+ApuMix apu_mix(const Apu *apu);
 
 #endif

@@ -2,7 +2,7 @@
 
 An incremental C23 Game Boy emulator core. It has a complete SM83 CPU, a Bus, Memory, a Cartridge with ROM-only, MBC1, MBC2, MBC3 and MBC5 mappers, interrupts, a Timer, a Serial port, a PPU, OAM DMA, a joypad and an APU (sound), and it passes Blargg's CPU instruction, memory timing, sound, `halt_bug`, `instr_timing` and `oam_bug` test ROMs, the dmg-acid2 picture test, all 94 DMG Mooneye acceptance ROMs, and 475 of the 513 gbmicrotest ROMs that were checked on a real DMG.
 
-The core is headless: the PPU draws into a framebuffer that a front end reads with `emulator_framebuffer()`, and the front end reports held buttons with `emulator_set_buttons()`. `frontend/sdl_main.c` is such a front end (SDL2, built with `make sdl`), so Tetris and Pokémon Red can be played with sound. The APU queues mixed stereo frames at a rate the front end chooses (`emulator_set_audio_sample_rate()`, `emulator_take_audio()`). Test ROMs run because they report their results through the serial port, and `tools/frame_dump` saves the screen as a PNG, optionally with scripted button presses.
+The core is headless: the PPU draws into a framebuffer that a front end reads with `emulator_framebuffer()`, and the front end reports held buttons with `emulator_set_buttons()`. `frontend/sdl_main.c` is such a front end (SDL2, built with `make sdl`), so Tetris and Pokémon Red can be played with sound. The core queues mixed stereo frames at a rate the front end chooses (`emulator_set_audio_sample_rate()`, `emulator_take_audio()`). Test ROMs run because they report their results through the serial port, and `tools/frame_dump` saves the screen as a PNG, optionally with scripted button presses.
 
 ## Current Architecture
 
@@ -25,6 +25,8 @@ main.c            tools/rom_test.c
               +-- Ppu (ppu.c, ppu_render.c)
               +-- Dma (dma.c)
               +-- Joypad (joypad.c)
+              +-- Apu (apu.c)
+              +-- AudioOutput (audio_output.c)   host side: resamples the Apu's mix, queues frames
 ```
 
 `main.c` and `tools/rom_test.c` only use the opaque `Emulator` API. `Emulator` owns the machine components by value. The Bus routes accesses to Cartridge, Memory, Timer, Serial, and the interrupt registers; the CPU uses the Bus for memory and takes the interrupt registers as its own dependency (`cpu_init(cpu, bus, interrupts)`), so it never reaches through the Bus.
@@ -44,7 +46,8 @@ emulator_step()
                             |
                             +--> emulator_tick(): timer_step, then the
                                  counter edges it took to serial_step and
-                                 apu_step, then dma_step, ppu_step and
+                                 apu_step (with audio_output_step just
+                                 before it), then dma_step, ppu_step and
                                  cartridge_step
 ```
 
@@ -152,7 +155,9 @@ Writing a page number XX to `FF46` copies the 160 bytes at `XX00` into OAM, one 
 
 The audio processing unit (`apu.c`) has the four channels (two pulse channels, the first with a frequency sweep, a wave channel and a noise channel), each with a length counter, envelopes on all but the wave channel, and the mixer with `NR50` and `NR51`. The 512 Hz frame sequencer is clocked by the falling edge of bit 12 of the timer's divider, so writing `DIV` clocks it as on hardware. Registers read with their unused bits set, powering off (`NR52` bit 7) clears them and ignores writes except to the length counters, which survive as on the DMG, and wave RAM stays accessible. The DMG's quirks are modelled: the extra length clock when a length counter is enabled before a step that does not clock lengths, the counter reloading one short on a trigger, the sweep's negate and overflow rules, and wave RAM, which while the channel plays can only be read or written in the cycle the channel fetches a sample (it reads `0xFF` otherwise) and is damaged by a retrigger just as it fetches.
 
-The channels advance in whole M-cycles, and the mixer averages the output over each output frame, so an edge that falls inside an M-cycle takes effect on the next. With a sample rate set, the core produces the plain mix of the four DACs; it does not high-pass filter it, which the SDL front end does with the hardware's capacitor constants. A rate of 0, the default, produces nothing.
+The channels advance in whole M-cycles, so an edge that falls inside an M-cycle takes effect on the next. `apu_mix()` gives the plain mix of the four DACs; the core does not high-pass filter it, which the SDL front end does with the hardware's capacitor constants.
+
+The host's side is a separate module, `AudioOutput` (`audio_output.c`): the sample rate, the resampling, which averages the mix over each output frame, and the queue of finished frames. All it uses of the APU is `apu_mix()`, which it reads each M-cycle just before the APU steps, so the APU holds only hardware state. A rate of 0, the default, mixes and produces nothing. Resetting the machine drops the queued frames and keeps the rate.
 
 ## Memory Map Currently Used
 
@@ -208,7 +213,8 @@ src/ppu.c               PPU state machine, registers, interrupts, VRAM/OAM acces
 src/ppu_render.c        PPU scanline renderer
 src/dma.c               OAM DMA
 src/joypad.c            Joypad register and interrupt
-src/apu.c               Sound channels, frame sequencer, mixer and sample queue
+src/apu.c               Sound channels, frame sequencer and mixer
+src/audio_output.c      Resampling to the host's rate and the sample queue
 tools/rom_test.c        Headless test ROM runner (serial text, Mooneye registers, cartridge RAM, gbmicrotest verdict)
 tools/screen_test.c     Runs a ROM and compares the LCD picture with a reference PNG
 tools/png_read.c        The small PNG reader screen_test uses
@@ -346,8 +352,9 @@ The test suite includes:
 - `test_ppu`: line and frame timing, the mode order, VBlank and STAT interrupts (including STAT blocking), LY = LYC, VRAM and OAM access rules, and LCD on/off. Also the dot-level windows when VRAM and OAM can be read and written, `LY` advancing at dot 452 with the `LY = LYC` flag lagging, the mode 3 length with `SCX` and sprites, and the LCD-on first line. Also the mode 2 pulse, the STAT write glitch, line 153, the boot phase, the late requests, and the window's and the OBJ layer's effect on the mode 3 length. Also the OAM bug's write, read and read-with-increment corruptions, worked out bit by bit, which row an access in each M-cycle of the scan hits, and that nothing outside the scan is hit.
 - `test_ppu_render`: backgrounds, scrolling and wrap, both tile addressing modes and maps, window, palettes, sprites (flips, priority, 8x16, the ten-per-line limit); expected pixels are worked out by hand from the tile bytes. Also palette and `LCDC` writes during a line (the dot where they take hold and the one-dot ORed glitch), the delay a sprite adds to its pixels, the sprite fetch rules (the X 0 cost, the size read per byte, the OBJ layer read while a sprite waits), and the VRAM the boot ROM leaves.
 - `test_dma`: what OAM DMA copies and from where (ROM, VRAM, the work RAM mirror), one byte per M-cycle after a two-cycle start-up, which bus the CPU loses for a work RAM source and for a VRAM source, and restarts.
-- `test_apu`: the register read masks and boot values, power on and off, status and DAC rules, the frame sequencer's length, sweep and envelope steps (including a DIV write clocking it), the length quirks, the noise generator, the wave RAM access rules and retrigger damage, and the mixed output (duty cycles, panning, NR50, the sample queue); expected values come from the documented hardware behaviour, not from the code.
-- `test_emulator_audio`: a program plays a note and the frames come out of `emulator_take_audio()` at the requested rate, which survives loading a ROM.
+- `test_apu`: the register read masks and boot values, power on and off, status and DAC rules, the frame sequencer's length and sweep steps (including a DIV write clocking it), the length quirks, the noise generator, and the wave RAM access rules and retrigger damage; expected values come from the documented hardware behaviour, not from the code.
+- `test_audio_output`: the mixed output as output frames (duty cycles, envelope, wave volume, panning, NR50, a DAC that is off), the resampling, the sample queue and its overflow, and a reset that keeps the rate.
+- `test_emulator_audio`: a program plays a note and the frames come out of `emulator_take_audio()` at the requested rate, which survives loading a ROM while the queued frames do not.
 - `test_joypad`: the P1 groups and active-low lines, which bit each key lands on, and when the joypad interrupt fires.
 - `test_emulator_input_dma`: real programs through the whole machine that poll the joypad, wake from `STOP` on a button, and start a DMA from a routine in high RAM.
 - `test_emulator_oam_bug`: programs that run one instruction with an address in `FE00-FEFF` during the OAM scan and send OAM over the serial port. The shape of the damage tells what each instruction does: `INC rr`, `DEC rr` and stores one write, a load one read, `LD A,[HL+]`/`[HL-]` a read with increment, `POP` that and a read, `PUSH` three writes, and nothing when only the value after the increment is in range.
