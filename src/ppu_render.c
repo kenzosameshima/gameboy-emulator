@@ -410,7 +410,7 @@ static unsigned run_fifo(
             if (match == WINDOW_MATCH_START) {
                 fetcher = (Fetcher){
                     .window = true,
-                    .window_row = ppu->window_line + window_starts
+                    .window_row = (uint8_t)(ppu->window_line + window_starts)
                 };
                 window_starts++;
                 size = 0;
