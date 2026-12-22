@@ -28,26 +28,64 @@ enum {
     CARTRIDGE_TYPE_MBC5_RUMBLE_RAM = 0x1D,
     CARTRIDGE_TYPE_MBC5_RUMBLE_RAM_BATTERY = 0x1E,
 
+    /* The CGB flag of a game that only runs on a Game Boy Color. */
+    CGB_FLAG_CGB_ONLY = 0xC0,
+
     /* MBC2 has 512 half-bytes of RAM inside the chip, whatever the header says. */
     MBC2_RAM_SIZE = 0x200
 };
 
-static bool cartridge_type_has_battery(uint8_t type)
-{
-    switch (type) {
-        case CARTRIDGE_TYPE_MBC1_RAM_BATTERY:
-        case CARTRIDGE_TYPE_MBC2_BATTERY:
-        case CARTRIDGE_TYPE_MBC3_TIMER_BATTERY:
-        case CARTRIDGE_TYPE_MBC3_TIMER_RAM_BATTERY:
-        case CARTRIDGE_TYPE_MBC3_RAM_BATTERY:
-        case CARTRIDGE_TYPE_MBC5_RAM_BATTERY:
-        case CARTRIDGE_TYPE_MBC5_RUMBLE_RAM_BATTERY:
-            return true;
+/* Where a cartridge type gets its RAM from. */
+typedef enum {
+    RAM_NONE,
+    RAM_FROM_HEADER,    /* the size the RAM size byte names */
+    RAM_MBC2_BUILT_IN
+} RamSource;
 
-        default:
-            return false;
-    }
-}
+typedef struct CartridgeType {
+    uint8_t type;       /* header byte 0x147 */
+    CartridgeMapper mapper;
+    RamSource ram;
+    bool has_battery;
+} CartridgeType;
+
+/* Every supported cartridge type. A type without a row is rejected. */
+static const CartridgeType CARTRIDGE_TYPES[] = {
+    { CARTRIDGE_TYPE_ROM_ONLY,
+      CARTRIDGE_MAPPER_NONE, RAM_NONE, false },
+    { CARTRIDGE_TYPE_MBC1,
+      CARTRIDGE_MAPPER_MBC1, RAM_NONE, false },
+    { CARTRIDGE_TYPE_MBC1_RAM,
+      CARTRIDGE_MAPPER_MBC1, RAM_FROM_HEADER, false },
+    { CARTRIDGE_TYPE_MBC1_RAM_BATTERY,
+      CARTRIDGE_MAPPER_MBC1, RAM_FROM_HEADER, true },
+    { CARTRIDGE_TYPE_MBC2,
+      CARTRIDGE_MAPPER_MBC2, RAM_MBC2_BUILT_IN, false },
+    { CARTRIDGE_TYPE_MBC2_BATTERY,
+      CARTRIDGE_MAPPER_MBC2, RAM_MBC2_BUILT_IN, true },
+    { CARTRIDGE_TYPE_MBC3_TIMER_BATTERY,
+      CARTRIDGE_MAPPER_MBC3, RAM_NONE, true },
+    { CARTRIDGE_TYPE_MBC3_TIMER_RAM_BATTERY,
+      CARTRIDGE_MAPPER_MBC3, RAM_FROM_HEADER, true },
+    { CARTRIDGE_TYPE_MBC3,
+      CARTRIDGE_MAPPER_MBC3, RAM_NONE, false },
+    { CARTRIDGE_TYPE_MBC3_RAM,
+      CARTRIDGE_MAPPER_MBC3, RAM_FROM_HEADER, false },
+    { CARTRIDGE_TYPE_MBC3_RAM_BATTERY,
+      CARTRIDGE_MAPPER_MBC3, RAM_FROM_HEADER, true },
+    { CARTRIDGE_TYPE_MBC5,
+      CARTRIDGE_MAPPER_MBC5, RAM_NONE, false },
+    { CARTRIDGE_TYPE_MBC5_RAM,
+      CARTRIDGE_MAPPER_MBC5, RAM_FROM_HEADER, false },
+    { CARTRIDGE_TYPE_MBC5_RAM_BATTERY,
+      CARTRIDGE_MAPPER_MBC5, RAM_FROM_HEADER, true },
+    { CARTRIDGE_TYPE_MBC5_RUMBLE,
+      CARTRIDGE_MAPPER_MBC5, RAM_NONE, false },
+    { CARTRIDGE_TYPE_MBC5_RUMBLE_RAM,
+      CARTRIDGE_MAPPER_MBC5, RAM_FROM_HEADER, false },
+    { CARTRIDGE_TYPE_MBC5_RUMBLE_RAM_BATTERY,
+      CARTRIDGE_MAPPER_MBC5, RAM_FROM_HEADER, true }
+};
 
 static size_t cartridge_ram_size_from_header(uint8_t code)
 {
@@ -72,75 +110,62 @@ static size_t cartridge_ram_size_from_header(uint8_t code)
     }
 }
 
+/* The row for a type byte, or NULL if the type is not supported. */
+static const CartridgeType *cartridge_type_find(uint8_t type)
+{
+    size_t count = sizeof(CARTRIDGE_TYPES) / sizeof(CARTRIDGE_TYPES[0]);
+
+    for (size_t i = 0; i < count; i++) {
+        if (CARTRIDGE_TYPES[i].type == type) {
+            return &CARTRIDGE_TYPES[i];
+        }
+    }
+
+    return NULL;
+}
+
 /* Reads the header. Returns false for unsupported cartridge types. */
 static bool cartridge_configure(
     const uint8_t *rom,
     size_t rom_size,
     CartridgeMapper *mapper,
-    size_t *ram_size
+    size_t *ram_size,
+    bool *has_battery
 )
 {
     *mapper = CARTRIDGE_MAPPER_NONE;
     *ram_size = 0;
+    *has_battery = false;
 
     if (rom_size <= CARTRIDGE_HEADER_RAM_SIZE) {
         return true;
     }
 
-    switch (rom[CARTRIDGE_HEADER_TYPE]) {
-        case CARTRIDGE_TYPE_ROM_ONLY:
-            return true;
+    const CartridgeType *type = cartridge_type_find(rom[CARTRIDGE_HEADER_TYPE]);
 
-        case CARTRIDGE_TYPE_MBC1:
-            *mapper = CARTRIDGE_MAPPER_MBC1;
-            return true;
-
-        case CARTRIDGE_TYPE_MBC1_RAM:
-        case CARTRIDGE_TYPE_MBC1_RAM_BATTERY:
-            *mapper = CARTRIDGE_MAPPER_MBC1;
-            *ram_size = cartridge_ram_size_from_header(
-                rom[CARTRIDGE_HEADER_RAM_SIZE]
-            );
-            return true;
-
-        case CARTRIDGE_TYPE_MBC2:
-        case CARTRIDGE_TYPE_MBC2_BATTERY:
-            *mapper = CARTRIDGE_MAPPER_MBC2;
-            *ram_size = MBC2_RAM_SIZE;
-            return true;
-
-        case CARTRIDGE_TYPE_MBC5:
-        case CARTRIDGE_TYPE_MBC5_RUMBLE:
-            *mapper = CARTRIDGE_MAPPER_MBC5;
-            return true;
-
-        case CARTRIDGE_TYPE_MBC5_RAM:
-        case CARTRIDGE_TYPE_MBC5_RAM_BATTERY:
-        case CARTRIDGE_TYPE_MBC5_RUMBLE_RAM:
-        case CARTRIDGE_TYPE_MBC5_RUMBLE_RAM_BATTERY:
-            *mapper = CARTRIDGE_MAPPER_MBC5;
-            *ram_size = cartridge_ram_size_from_header(
-                rom[CARTRIDGE_HEADER_RAM_SIZE]
-            );
-            return true;
-
-        case CARTRIDGE_TYPE_MBC3_TIMER_BATTERY:
-        case CARTRIDGE_TYPE_MBC3:
-            *mapper = CARTRIDGE_MAPPER_MBC3;
-            return true;
-
-        case CARTRIDGE_TYPE_MBC3_TIMER_RAM_BATTERY:
-        case CARTRIDGE_TYPE_MBC3_RAM:
-        case CARTRIDGE_TYPE_MBC3_RAM_BATTERY:
-            *mapper = CARTRIDGE_MAPPER_MBC3;
-            *ram_size = cartridge_ram_size_from_header(
-                rom[CARTRIDGE_HEADER_RAM_SIZE]
-            );
-            return true;
-
-        default:
-            return false;
+    if (type == NULL) {
+        return false;
     }
+
+    *mapper = type->mapper;
+    *has_battery = type->has_battery;
+
+    switch (type->ram) {
+        case RAM_NONE:
+            break;
+
+        case RAM_FROM_HEADER:
+            *ram_size = cartridge_ram_size_from_header(
+                rom[CARTRIDGE_HEADER_RAM_SIZE]
+            );
+            break;
+
+        case RAM_MBC2_BUILT_IN:
+            *ram_size = MBC2_RAM_SIZE;
+            break;
+    }
+
+    return true;
 }
 
 /* Number of 16 KiB banks, rounded up to a power of two, minus one. */
@@ -186,6 +211,7 @@ void cartridge_init(Cartridge *cartridge)
     cartridge->ram = NULL;
     cartridge->ram_size = 0;
     cartridge->has_battery = false;
+    cartridge->requires_cgb = false;
     memset(&cartridge->state, 0, sizeof(cartridge->state));
 }
 
@@ -245,8 +271,10 @@ CartridgeLoadStatus cartridge_load(
 
     CartridgeMapper mapper;
     size_t ram_size;
+    bool has_battery;
 
-    if (!cartridge_configure(rom, rom_size, &mapper, &ram_size)) {
+    if (!cartridge_configure(rom, rom_size, &mapper, &ram_size,
+                             &has_battery)) {
         /* Only a ROM with a complete header can be unsupported. */
         if (unsupported_type != NULL) {
             *unsupported_type = rom[CARTRIDGE_HEADER_TYPE];
@@ -277,8 +305,9 @@ CartridgeLoadStatus cartridge_load(
     cartridge->mapper = mapper;
     cartridge->ram = ram;
     cartridge->ram_size = ram_size;
-    cartridge->has_battery = rom_size > CARTRIDGE_HEADER_RAM_SIZE &&
-                             cartridge_type_has_battery(rom[CARTRIDGE_HEADER_TYPE]);
+    cartridge->has_battery = has_battery;
+    cartridge->requires_cgb = rom_size > CARTRIDGE_HEADER_CGB_FLAG &&
+                              rom[CARTRIDGE_HEADER_CGB_FLAG] == CGB_FLAG_CGB_ONLY;
     cartridge_mapper_ops(mapper)->reset(cartridge);
 
     return CARTRIDGE_LOAD_OK;
@@ -299,6 +328,7 @@ void cartridge_destroy(Cartridge *cartridge)
     cartridge->ram = NULL;
     cartridge->ram_size = 0;
     cartridge->has_battery = false;
+    cartridge->requires_cgb = false;
 }
 
 uint8_t cartridge_read(

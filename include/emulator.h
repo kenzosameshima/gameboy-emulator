@@ -45,8 +45,9 @@ typedef enum {
     /* The CPU reached one of the undefined opcodes; see emulator_get_fault(). */
     EMULATOR_ERROR_ILLEGAL_OPCODE,
     /*
-     * The CPU is halted (or stopped) and nothing can wake it up, so
-     * running further would spin forever. Not an emulation error.
+     * The CPU is halted with no interrupt that could ever wake it up (HALT
+     * with IE = 0), so running further would spin forever. STOP is never
+     * stalled: a button press ends it. Not an emulation error.
      */
     EMULATOR_STALLED,
     /* Loading a battery save: there is no file yet, which is normal the
@@ -249,6 +250,15 @@ void emulator_set_buttons(Emulator *emulator, uint8_t pressed);
  * cartridges a clock, that a real console keeps while it is off.
  */
 bool emulator_has_battery(const Emulator *emulator);
+
+
+/*
+ * Whether the loaded ROM's header says it runs only on a Game Boy Color
+ * (byte 0x143 is 0xC0). It still loads and runs as on a DMG, where it may
+ * not work, so a front end should say so. False for a ROM that also
+ * supports the DMG and for one too short to have the byte.
+ */
+bool emulator_requires_cgb(const Emulator *emulator);
 
 
 /**

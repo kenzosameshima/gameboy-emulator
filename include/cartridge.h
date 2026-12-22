@@ -19,6 +19,7 @@ enum {
     CARTRIDGE_ROM_BANK_SIZE = 0x4000,
     CARTRIDGE_RAM_BANK_SIZE = 0x2000,
 
+    CARTRIDGE_HEADER_CGB_FLAG = 0x0143,
     CARTRIDGE_HEADER_TYPE = 0x0147,
     CARTRIDGE_HEADER_RAM_SIZE = 0x0149
 };
@@ -85,6 +86,7 @@ typedef struct Cartridge {
     uint8_t *ram;
     size_t ram_size;
     bool has_battery;    /* the RAM (and clock) survive power off */
+    bool requires_cgb;   /* the header says it does not run on a DMG */
 
     union {
         Mbc1State mbc1;
@@ -111,9 +113,10 @@ typedef enum {
  * Loads a ROM file and configures the mapper from the header.
  * Supported cartridge types: 00 (ROM only), 01-03 (MBC1, +RAM, +BATTERY),
  * 05-06 (MBC2, +BATTERY), 0F-13 (MBC3, +TIMER, +RAM, +BATTERY) and 19-1E
- * (MBC5, +RUMBLE, +RAM, +BATTERY; rumble is ignored). Battery contents and the clock
- * are not persisted. Files too small to
- * contain a header are loaded as ROM only.
+ * (MBC5, +RUMBLE, +RAM, +BATTERY; rumble is ignored). Loading a ROM does not
+ * load its battery save; see cartridge_save_battery() and
+ * cartridge_load_battery(). Files too small to contain a header are loaded as
+ * ROM only.
  *
  * A failed load leaves the cartridge unchanged. For
  * CARTRIDGE_LOAD_UNSUPPORTED_TYPE, `unsupported_type` (which may be NULL)

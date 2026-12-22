@@ -392,6 +392,12 @@ static EmulatorStatus emulator_save_status(CartridgeSaveStatus status)
 }
 
 
+bool emulator_requires_cgb(const Emulator *emulator)
+{
+    return emulator != NULL && emulator->cartridge.rom != NULL &&
+           emulator->cartridge.requires_cgb;
+}
+
 bool emulator_has_battery(const Emulator *emulator)
 {
     return emulator != NULL && emulator->cartridge.rom != NULL &&
@@ -455,7 +461,7 @@ const char *emulator_status_string(EmulatorStatus status)
             return "ROM file could not be read or is empty";
 
         case EMULATOR_ERROR_UNSUPPORTED_CARTRIDGE:
-            return "unsupported cartridge type (supported: ROM-only, MBC1, MBC3)";
+            return "unsupported cartridge type (supported: ROM-only, MBC1, MBC2, MBC3, MBC5)";
 
         case EMULATOR_ERROR_OUT_OF_MEMORY:
             return "out of memory";

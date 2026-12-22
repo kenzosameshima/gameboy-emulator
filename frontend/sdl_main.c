@@ -25,7 +25,7 @@
  * 30 seconds and when the program ends.
  *
  * Keys: arrows = D-pad, Z = A, X = B, Enter = Start, Right Shift or
- * Backspace = Select, Escape = quit.
+ * Backspace = Select, P = pause or resume, Escape = quit.
  *
  * Errors go to stderr and to a message box: on Windows the front end is a
  * GUI program with no console, so stderr is lost there.
@@ -291,6 +291,13 @@ static bool load_game(Emulator *emulator, Game *game, const char *rom,
     game->loaded = true;
     game->saving = false;
 
+    /* Not a message box: the game still runs, and a smoke test must not
+     * wait for someone to close it. The window title says it too. */
+    if (emulator_requires_cgb(emulator)) {
+        fprintf(stderr, "Warning: %s needs a Game Boy Color and may not work\n",
+                rom);
+    }
+
     if (!options->save || !emulator_has_battery(emulator)) {
         return true;
     }
@@ -315,7 +322,7 @@ static bool load_game(Emulator *emulator, Game *game, const char *rom,
     return true;
 }
 
-static void set_title(SDL_Window *window, const char *rom)
+static void set_title(SDL_Window *window, const char *rom, bool requires_cgb)
 {
     char title[256];
 
@@ -324,7 +331,9 @@ static void set_title(SDL_Window *window, const char *rom)
         return;
     }
 
-    snprintf(title, sizeof(title), "Game Boy - %s", base_name(rom));
+    /* The name is cut short so the note and the pause mark still fit. */
+    snprintf(title, sizeof(title), "Game Boy - %.180s%s", base_name(rom),
+             requires_cgb ? " (needs Game Boy Color)" : "");
     SDL_SetWindowTitle(window, title);
 }
 
@@ -363,7 +372,7 @@ static void change_game(Emulator *emulator, Game *game, const char *rom,
     }
 
     if (load_game(emulator, game, rom, options, window)) {
-        set_title(window, rom);
+        set_title(window, rom, emulator_requires_cgb(emulator));
     }
 }
 
@@ -495,7 +504,8 @@ static int run(
         return 1;
     }
 
-    set_title(window, game->loaded ? options->rom : NULL);
+    set_title(window, game->loaded ? options->rom : NULL,
+              emulator_requires_cgb(emulator));
 
     SDL_Renderer *renderer = SDL_CreateRenderer(
         window, -1, SDL_RENDERER_ACCELERATED
