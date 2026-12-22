@@ -138,10 +138,10 @@ enum {
     /*
      * A fetch step takes 2 dots and reads in the second: LCDC (the map select
      * for the number, the tile data select for the bytes), SCX (the tile
-     * column) and SCY are read 1 dot into their step. Registers take hold 2
-     * dots into the write's M-cycle, so a write in the M-cycle starting at dot
-     * D is seen by the steps that begin at D + 1 or later (exactly that, for
-     * SCX and SCY: the mealybug m3_scx_high_5_bits and m3_scy_change
+     * column) and SCY are read 1 dot into their step. Registers take hold on
+     * the dot the write's M-cycle starts, so a write in the M-cycle starting
+     * at dot D is seen by the steps that begin at D - 1 or later (exactly that,
+     * for SCX and SCY: the mealybug m3_scx_high_5_bits and m3_scy_change
      * pictures). The number of pixels to throw away and WX are read at fitted
      * dots instead: the first from SCX 3 dots after the start of drawing (82
      * to 85 fit m3_scx_low_3_bits), and WX is compared one dot earlier than
@@ -771,32 +771,10 @@ void ppu_render_scanline(Ppu *ppu)
 
 unsigned ppu_drawing_dots(const Ppu *ppu)
 {
-    /*
-     * Two fitted terms remain. Turning the OBJ layer on shortens mode 3 by 3
-     * dots even with no sprite on the line (the gbmicrotest ppu_sprite0
-     * ROMs), and a window start, which holds the pixels back 6 dots, makes it
-     * only 3 longer (the gbmicrotest win ROMs put it 2 to 4 dots later).
-     */
-    enum {
-        OBJ_LAYER_SAVING = 3,
-        WINDOW_SAVING = 3
-    };
-
     LineRun run;
 
     run_line(ppu, &run);
 
     /* Drawing ends in the dot after the last pixel comes out. */
-    unsigned end = run.dots[PPU_SCREEN_WIDTH - 1] + 1;
-
-    if ((ppu_register_at(ppu, PPU_LOGGED_LCDC, DRAW_START_DOT) &
-         PPU_LCDC_OBJ_ENABLE) != 0) {
-        end -= OBJ_LAYER_SAVING;
-    }
-
-    if (run.window_starts > 0) {
-        end -= WINDOW_SAVING;
-    }
-
-    return end - DRAW_START_DOT;
+    return run.dots[PPU_SCREEN_WIDTH - 1] + 1 - DRAW_START_DOT;
 }

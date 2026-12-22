@@ -17,15 +17,38 @@ enum {
     OAM_SCAN_LAST_CYCLE_DOT = 76,
 
     /*
-     * A register write reaches the pixels this many dots into its M-cycle. A
-     * palette write is seen 1 dot in, and for that dot reads as the old and the
-     * new value ORed; LCDC, SCX, SCY and WX all take hold 2 dots in, and the
-     * renderer reads each at its own dot (see ppu_render.c).
+     * The first line after the LCD is switched on is this much shorter than
+     * the others. It starts on an M-cycle boundary, so every later line starts
+     * 2 dots into an M-cycle, the alignment the boot ROM leaves too (see
+     * ppu_enter_boot_phase). The gbmicrotest ROMs that time HBlank on that
+     * line (int_hblank_*) and on the next (hblank_int_scx*) show it: SCX
+     * 0 | 1-4 | 5-7 end in the same M-cycle on one, 0-2 | 3-6 | 7 on the other.
      */
-    PALETTE_WRITE_DOT_OFFSET = 1,
-    REGISTER_WRITE_DOT_OFFSET = 2
+    LCD_ON_LINE_SHORTFALL = 2,
+
+    /*
+     * STAT reads mode 0 from the dot of the last pixel, 1 dot before the HBlank
+     * interrupt condition: on the line where SCX 0-2 | 3-6 | 7 share the
+     * interrupt's M-cycle, 0-3 | 4-7 share the mode's (gbmicrotest
+     * ppu_sprite0_*).
+     */
+    STAT_HBLANK_LEAD = 1,
+
+    /*
+     * A palette write is seen by the pixel 1 dot before the write's M-cycle
+     * begins, and for that dot reads as the old and the new value ORed; LCDC,
+     * SCX, SCY and WX take hold on the dot it begins, and the renderer reads
+     * each at its own dot (see ppu_render.c).
+     */
+    PALETTE_WRITE_LEAD = 1
 };
 
+/* How many dots the current line lasts. */
+static unsigned ppu_line_dots(const Ppu *ppu)
+{
+    return ppu->lcd_on_line ? PPU_DOTS_PER_LINE - LCD_ON_LINE_SHORTFALL
+                            : PPU_DOTS_PER_LINE;
+}
 
 static bool ppu_lcd_on(const Ppu *ppu)
 {
@@ -82,7 +105,8 @@ static uint8_t ppu_compared_ly(const Ppu *ppu)
 
 /*
  * The mode bits STAT reads. They are the mode, except in the last M-cycle of
- * line 153, which reads as HBlank before line 0 starts in the scan.
+ * line 153, which reads as HBlank before line 0 starts in the scan, and in the
+ * last dot of drawing, which reads as HBlank too.
  */
 static unsigned ppu_stat_mode(const Ppu *ppu)
 {
@@ -91,6 +115,11 @@ static unsigned ppu_stat_mode(const Ppu *ppu)
     }
 
     if (ppu->ly == PPU_LINES_PER_FRAME - 1 && ppu->line_dot >= LY_ADVANCE_DOT) {
+        return PPU_MODE_HBLANK;
+    }
+
+    if (ppu->mode == PPU_MODE_DRAWING &&
+        ppu->line_dot + STAT_HBLANK_LEAD >= ppu->drawing_end_dot) {
         return PPU_MODE_HBLANK;
     }
 
@@ -248,13 +277,14 @@ static void ppu_log_write(
 )
 {
     if (palette) {
-        unsigned dot = ppu->line_dot + PALETTE_WRITE_DOT_OFFSET;
+        unsigned dot = ppu->line_dot < PALETTE_WRITE_LEAD
+            ? 0
+            : ppu->line_dot - PALETTE_WRITE_LEAD;
 
         ppu_log_entry(ppu, dot, reg, (uint8_t)(old_value | value));
         ppu_log_entry(ppu, dot + 1, reg, value);
     } else {
-        ppu_log_entry(
-            ppu, ppu->line_dot + REGISTER_WRITE_DOT_OFFSET, reg, value);
+        ppu_log_entry(ppu, ppu->line_dot, reg, value);
     }
 }
 
@@ -282,6 +312,8 @@ static void ppu_start_frame(Ppu *ppu)
     ppu->window_line = 0;
     ppu->mode = PPU_MODE_OAM_SCAN;
     ppu->pre_draw = false;
+    ppu->lcd_on_line = false;
+    ppu->render_pending = false;
     ppu->ly_advanced = false;
     ppu->oam_pulse = false;
     ppu->ly153_stage = 0;
@@ -455,13 +487,27 @@ static void ppu_write_lcdc(Ppu *ppu, uint8_t value)
         ppu_start_frame(ppu);
         ppu->mode = PPU_MODE_HBLANK;
         ppu->pre_draw = true;
+        ppu->lcd_on_line = true;
         ppu_update_lyc_flag(ppu);
         ppu_update_stat_line(ppu);
     }
 }
 
+/* Draws the line whose drawing has just ended, if it is still to be drawn. */
+static void ppu_render_pending_line(Ppu *ppu)
+{
+    if (ppu->render_pending) {
+        ppu->render_pending = false;
+        ppu_render_scanline(ppu);
+    }
+}
+
 void ppu_write(Ppu *ppu, uint16_t address, uint8_t value)
 {
+    if (address < PPU_BGP_ADDRESS || address > PPU_OBP1_ADDRESS) {
+        ppu_render_pending_line(ppu);
+    }
+
     if (address >= PPU_VRAM_START && address <= PPU_VRAM_END) {
         if (!ppu_vram_write_blocked(ppu)) {
             ppu->vram[address - PPU_VRAM_START] = value;
@@ -550,6 +596,8 @@ void ppu_write(Ppu *ppu, uint16_t address, uint8_t value)
 
 void ppu_oam_dma_write(Ppu *ppu, uint8_t index, uint8_t value)
 {
+    ppu_render_pending_line(ppu);
+
     if (index < PPU_OAM_SIZE) {
         ppu->oam[index] = value;
     }
@@ -619,6 +667,7 @@ void ppu_oam_bug(Ppu *ppu, PpuOamBug kind)
 static void ppu_finish_line(Ppu *ppu)
 {
     ppu->ly++;
+    ppu->lcd_on_line = false;
     ppu->ly_advanced = false;
     ppu->oam_pulse = false;
     ppu->ly153_stage = 0;
@@ -654,6 +703,7 @@ void ppu_step(Ppu *ppu, CpuCycles cycles)
         return;
     }
 
+    ppu_render_pending_line(ppu);
     ppu->line_dot = (uint16_t)(ppu->line_dot + cycles);
 
     for (;;) {
@@ -684,9 +734,15 @@ void ppu_step(Ppu *ppu, CpuCycles cycles)
             /*
              * The mode changes at drawing_end_dot, which can be anywhere in
              * the M-cycle that ends at line_dot; a request in its last 2 dots
-             * is met late by a halted CPU.
+             * is met late by a halted CPU. The last pixel is 1 dot back, where
+             * a palette write made now still reaches it, so when no dot has
+             * passed since the line is drawn on the next access or step.
              */
-            ppu_render_scanline(ppu);
+            ppu->render_pending = true;
+
+            if (ppu->line_dot >= ppu->drawing_end_dot + PALETTE_WRITE_LEAD) {
+                ppu_render_pending_line(ppu);
+            }
 
             ppu->mode = PPU_MODE_HBLANK;
             ppu->hblank_late = ppu->line_dot - ppu->drawing_end_dot < 2;
@@ -723,11 +779,11 @@ void ppu_step(Ppu *ppu, CpuCycles cycles)
                 ppu_update_stat_line(ppu);
             }
 
-            if (ppu->line_dot < PPU_DOTS_PER_LINE) {
+            if (ppu->line_dot < ppu_line_dots(ppu)) {
                 return;
             }
 
-            uint16_t carried = (uint16_t)(ppu->line_dot - PPU_DOTS_PER_LINE);
+            uint16_t carried = (uint16_t)(ppu->line_dot - ppu_line_dots(ppu));
 
             ppu_finish_line(ppu);
             ppu->line_dot = carried;

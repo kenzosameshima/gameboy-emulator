@@ -814,16 +814,15 @@ static void test_boot_phase(void)
     assert(ppu.frames == 1);
 }
 
-/* Dot of the first tick at which line 0 is in HBlank, with the window set up. */
-static unsigned window_hblank_start(uint8_t lcdc, uint8_t wy, uint8_t wx)
+/*
+ * The first M-cycle of line 1 that finds STAT in mode 0 after drawing, as 4
+ * times its number (252 is the 63rd). Line 1 starts 2 dots into an M-cycle,
+ * because the line before it, the first with the LCD on, is 2 dots short; the
+ * gbmicrotest and Mooneye ROMs the figures come from measure such lines.
+ */
+static unsigned line_1_hblank_cycle(void)
 {
-    setup();
-    ppu_write(&ppu, PPU_LCDC_ADDRESS, 0x00);
-    ppu_write(&ppu, PPU_WY_ADDRESS, wy);
-    ppu_write(&ppu, PPU_WX_ADDRESS, wx);
-    ppu_write(&ppu, PPU_LCDC_ADDRESS, lcdc);
-
-    while (mode() != PPU_MODE_DRAWING) {
+    while (ppu.ly != 1 || mode() != PPU_MODE_DRAWING) {
         run(4);
     }
 
@@ -832,12 +831,26 @@ static unsigned window_hblank_start(uint8_t lcdc, uint8_t wy, uint8_t wx)
         assert(ppu.line_dot < 456);
     }
 
-    return ppu.line_dot;
+    assert(ppu.line_dot % 4 == 2);
+    return ppu.line_dot - 2u;
+}
+
+/* The same, with the window set up. */
+static unsigned window_hblank_start(uint8_t lcdc, uint8_t wy, uint8_t wx)
+{
+    setup();
+    ppu_write(&ppu, PPU_LCDC_ADDRESS, 0x00);
+    ppu_write(&ppu, PPU_WY_ADDRESS, wy);
+    ppu_write(&ppu, PPU_WX_ADDRESS, wx);
+    ppu_write(&ppu, PPU_LCDC_ADDRESS, lcdc);
+
+    return line_1_hblank_cycle();
 }
 
 /*
- * Starting the window restarts the fetcher and lengthens mode 3 by 3 dots,
- * whatever WX from 0 to 15 (the gbmicrotest win ROMs measure it at 2 to 4).
+ * Starting the window restarts the fetcher and lengthens mode 3 by 6 dots,
+ * whatever WX from 0 to 15: the gbmicrotest win*_a and _b ROMs find line 1
+ * still drawing at one M-cycle and in mode 0 at the next, 256 here.
  * Nothing changes if the window is off, below the line, past the right edge,
  * or hidden because the background is off.
  */
@@ -851,18 +864,18 @@ static void test_window_lengthens_mode3(void)
     assert(window_hblank_start(LCD_ON, 0, 7) == 252);
     assert(window_hblank_start(LCD_ON | WINDOW_ON, 0, 7) == 256);
 
-    /* 252 + 3 = 255 reaches the tick that ends at 256 for every WX. */
+    /* STAT's mode 0 comes at dot 251 + 6 = 257, in the M-cycle up to 258. */
     for (uint8_t wx = 0; wx <= 15; wx++) {
         assert(window_hblank_start(LCD_ON | WINDOW_ON, 0, wx) == 256);
     }
 
     /* The window is not on this line, or not drawn at all. */
-    assert(window_hblank_start(LCD_ON | WINDOW_ON, 1, 7) == 252);
+    assert(window_hblank_start(LCD_ON | WINDOW_ON, 2, 7) == 252);
     assert(window_hblank_start(LCD_ON | WINDOW_ON, 0, 167) == 252);
     assert(window_hblank_start((LCD_ON | WINDOW_ON) & ~PPU_LCDC_BG_ENABLE,
                                0, 7) == 252);
 
-    /* It adds to SCX: 252 + 3 + 3 = 258 ends in the tick at 260. */
+    /* It adds to SCX: 251 + 6 + 3 = 260, in the M-cycle up to 262. */
     setup();
     ppu_write(&ppu, PPU_LCDC_ADDRESS, 0x00);
     ppu_write(&ppu, PPU_SCX_ADDRESS, 3);
@@ -870,15 +883,7 @@ static void test_window_lengthens_mode3(void)
     ppu_write(&ppu, PPU_WX_ADDRESS, 7);
     ppu_write(&ppu, PPU_LCDC_ADDRESS, LCD_ON | WINDOW_ON);
 
-    while (mode() != PPU_MODE_DRAWING) {
-        run(4);
-    }
-
-    while (mode() != PPU_MODE_HBLANK) {
-        run(4);
-    }
-
-    assert(ppu.line_dot == 260);
+    assert(line_1_hblank_cycle() == 260);
 }
 
 static void test_late_requests(void)
@@ -932,7 +937,7 @@ static void put_oam_sprite(unsigned index, uint8_t x)
     ppu_write(&ppu, (uint16_t)(PPU_OAM_START + index * 4 + 1), x);
 }
 
-/* Dot of the first tick at which line 0 is in HBlank. */
+/* line_1_hblank_cycle() with `sprites` (OAM X) on the line. */
 static unsigned hblank_start(uint8_t lcdc, uint8_t scx, const uint8_t *sprites,
                              size_t count)
 {
@@ -946,56 +951,35 @@ static unsigned hblank_start(uint8_t lcdc, uint8_t scx, const uint8_t *sprites,
 
     ppu_write(&ppu, PPU_LCDC_ADDRESS, lcdc);
 
-    /* Line 0 starts in mode 0; the first HBlank is the one after drawing. */
-    while (mode() != PPU_MODE_DRAWING) {
-        run(4);
-    }
-
-    while (mode() != PPU_MODE_HBLANK) {
-        run(4);
-        assert(ppu.line_dot < 456);
-    }
-
-    return ppu.line_dot;
+    return line_1_hblank_cycle();
 }
 
 /*
  * Mode 3 lasts 172 dots, plus SCX mod 8, plus, when sprites are on the line,
- * the sum of their penalties minus 3: 6 per sprite with X < 168, and for the
- * first sprite in each 8-pixel column of the picture another max(0, 5 -
- * (X + SCX) mod 8). The figures below are rows of the Mooneye
- * intr_2_mode0_timing_sprites table, worked out by hand.
+ * their penalties: 6 per sprite with X < 168, and for the first sprite in
+ * each 8-pixel column of the picture another max(0, 5 - (X + SCX) mod 8). STAT
+ * shows its end 1 dot early, at dot 251 + n, and the M-cycles of line 1 end at
+ * dots 254, 258 and so on, so n extra dots cost n / 4 M-cycles, rounded down.
+ * The figures below are rows of the Mooneye intr_2_mode0_timing_sprites
+ * table, worked out by hand.
  */
 static void test_mode3_length(void)
 {
     enum { OBJ = 0x93, NO_OBJ = 0x91 };
 
-    /* SCX: 0 adds nothing, 1-4 one M-cycle, 5-7 two. */
-    assert(hblank_start(NO_OBJ, 0, NULL, 0) == 252);
-
-    for (uint8_t scx = 1; scx <= 4; scx++) {
-        assert(hblank_start(NO_OBJ, scx, NULL, 0) == 256);
-    }
-
-    for (uint8_t scx = 5; scx <= 7; scx++) {
-        assert(hblank_start(NO_OBJ, scx, NULL, 0) == 260);
-    }
-
     /*
-     * Turning the OBJ layer on takes 3 dots off mode 3 even with no sprite on
-     * the line (the gbmicrotest ppu_sprite0 ROMs keep an all-zero sprite in
-     * OAM, whose Y puts it above every line): SCX 1-3 then ends in the tick
-     * at 252 rather than 256, and 5-7 in 256 rather than 260.
+     * SCX 0-3 add nothing, 4-7 one M-cycle. The gbmicrotest ppu_sprite0 ROMs
+     * show it on line 1 with the OBJ layer on and no sprite on the line; the
+     * layer by itself changes nothing here.
      */
-    for (uint8_t scx = 0; scx <= 3; scx++) {
-        assert(hblank_start(OBJ, scx, NULL, 0) == 252);
+    for (uint8_t scx = 0; scx <= 7; scx++) {
+        unsigned expected = scx <= 3 ? 252 : 256;
+
+        assert(hblank_start(OBJ, scx, NULL, 0) == expected);
+        assert(hblank_start(NO_OBJ, scx, NULL, 0) == expected);
     }
 
-    for (uint8_t scx = 4; scx <= 7; scx++) {
-        assert(hblank_start(OBJ, scx, NULL, 0) == 256);
-    }
-
-    /* One sprite: 11 dots at X = 0 down to 6 dots from X = 5, minus 3. */
+    /* One sprite: 11 dots at X = 0 down to 6 dots from X = 5. */
     static const uint8_t x0[] = { 0 };
     static const uint8_t x3[] = { 3 };
     static const uint8_t x4[] = { 4 };
@@ -1043,10 +1027,47 @@ static void test_mode3_length(void)
 }
 
 /*
+ * The first M-cycle that finds the HBlank interrupt requested, as 4 times its
+ * number, on line 0 or 1 after the LCD is switched on. The interrupt comes at
+ * dot 252 + SCX mod 8 of both, but the M-cycles end 2 dots apart. The groups
+ * are those of the gbmicrotest int_hblank_incs_scx* ROMs for line 0 and
+ * hblank_int_scx* for line 1.
+ */
+static void test_hblank_interrupt_cycle_after_lcd_on(void)
+{
+    static const unsigned expected[2][8] = {
+        { 252, 256, 256, 256, 256, 260, 260, 260 },
+        { 252, 252, 252, 256, 256, 256, 256, 260 }
+    };
+
+    for (uint8_t ly = 0; ly < 2; ly++) {
+        for (uint8_t scx = 0; scx < 8; scx++) {
+            setup_quiet();
+            ppu_write(&ppu, PPU_LCDC_ADDRESS, 0x00);
+            ppu_write(&ppu, PPU_SCX_ADDRESS, scx);
+            ppu_write(&ppu, PPU_LCDC_ADDRESS, 0x91);
+
+            while (ppu.ly != ly || mode() != PPU_MODE_DRAWING) {
+                run(4);
+            }
+
+            ppu_write(&ppu, PPU_STAT_ADDRESS, PPU_STAT_HBLANK_INTERRUPT);
+            clear_irqs();
+
+            while (!irq(INTERRUPT_LCD_STAT)) {
+                run(4);
+            }
+
+            assert(ppu.line_dot / 4 * 4 == expected[ly][scx]);
+        }
+    }
+}
+
+/*
  * The mode 3 length rule, as hardware measured it (Mooneye
  * intr_2_mode0_timing_sprites, the gbmicrotest win and ppu_sprite0 ROMs):
- * 172 dots, plus SCX mod 8, plus 3 when the window starts on the line, and
- * with the OBJ layer on, minus 3 plus the stall of each of the first ten
+ * 172 dots, plus SCX mod 8, plus 6 when the window starts on the line, and
+ * with the OBJ layer on, plus the stall of each of the first ten
  * sprites on the line, taken in drawing order (lower X first, then OAM
  * order): 6 for X below 168, and max(0, 5 - (X + SCX) mod 8) more for the
  * first sprite over each 8-pixel column of the picture, where X = 0 counts as
@@ -1055,7 +1076,7 @@ static void test_mode3_length(void)
 static unsigned mode3_length_rule(uint8_t scx, bool obj, bool window,
                                   const uint8_t *xs, size_t count)
 {
-    unsigned dots = 172 + (scx & 7u) + (window ? 3u : 0u);
+    unsigned dots = 172 + (scx & 7u) + (window ? 6u : 0u);
 
     if (!obj) {
         return dots;
@@ -1093,11 +1114,12 @@ static unsigned mode3_length_rule(uint8_t scx, bool obj, bool window,
         }
     }
 
-    return dots - 3;
+    return dots;
 }
 
 /* Steps one dot at a time until line `ly` is in HBlank after drawing, and
- * returns the exact dot of the line where drawing ended. */
+ * returns the exact dot of the line where drawing ended. STAT reads mode 0
+ * from the dot before. */
 static unsigned drawing_end_on_line(uint8_t ly)
 {
     while (ppu.ly != ly || mode() != PPU_MODE_DRAWING) {
@@ -1107,6 +1129,10 @@ static unsigned drawing_end_on_line(uint8_t ly)
     while (mode() == PPU_MODE_DRAWING) {
         ppu_step(&ppu, 1);
     }
+
+    assert(ppu.mode == PPU_MODE_DRAWING);
+    ppu_step(&ppu, 1);
+    assert(ppu.mode == PPU_MODE_HBLANK);
 
     return ppu.line_dot;
 }
@@ -1417,6 +1443,7 @@ int main(void)
     test_window_lengthens_mode3();
     test_late_requests();
     test_mode3_length();
+    test_hblank_interrupt_cycle_after_lcd_on();
     test_mode3_length_rule();
     test_oam_bug_write();
     test_oam_bug_read();
