@@ -36,6 +36,17 @@ enum {
     PPU_WX_ADDRESS = 0xFF4B,
     /* The CGB's video RAM bank. */
     PPU_VBK_ADDRESS = 0xFF4F,
+    /* The CGB's palette memory: an index and a data register for the
+     * background's (BCPS, BCPD) and for the sprites' (OCPS, OCPD). */
+    PPU_BCPS_ADDRESS = 0xFF68,
+    PPU_BCPD_ADDRESS = 0xFF69,
+    PPU_OCPS_ADDRESS = 0xFF6A,
+    PPU_OCPD_ADDRESS = 0xFF6B,
+    /* The CGB's sprite priority mode. */
+    PPU_OPRI_ADDRESS = 0xFF6C,
+
+    /* 8 palettes of 4 colours of 2 bytes. */
+    PPU_PALETTE_MEMORY_SIZE = 64,
 
     PPU_DOTS_PER_LINE = 456,
     PPU_LINES_PER_FRAME = 154
@@ -96,9 +107,17 @@ enum {
 };
 
 typedef struct Ppu {
-    /* Bank 0, then bank 1. The renderer reads bank 0 only. */
+    /* Bank 0, then bank 1, whose maps hold the CGB's tile attributes. */
     uint8_t vram[PPU_VRAM_BANKS * PPU_VRAM_SIZE];
     uint8_t oam[PPU_OAM_SIZE];
+
+    /*
+     * The CGB's palette memory. A colour is RGB555, low byte first; bit 15 is
+     * kept but not shown. Compatibility mode draws with background palette 0
+     * and sprite palettes 0 and 1. A DMG does not have it.
+     */
+    uint8_t bg_palettes[PPU_PALETTE_MEMORY_SIZE];
+    uint8_t obj_palettes[PPU_PALETTE_MEMORY_SIZE];
 
     /* One value per pixel, row-major, as emulator_framebuffer() gives it. */
     uint16_t framebuffer[PPU_SCREEN_WIDTH * PPU_SCREEN_HEIGHT];
@@ -115,6 +134,9 @@ typedef struct Ppu {
     uint8_t wy;
     uint8_t wx;
     uint8_t vbk;            /* the bank the CPU and the OAM DMA see */
+    uint8_t bcps;           /* index in bits 0-5, bit 7 to move on by itself */
+    uint8_t ocps;
+    uint8_t opri;           /* bit 0 as written; it changes nothing else */
 
     PpuMode mode;
     uint16_t line_dot;      /* dots into the current line, 0-455 */
@@ -167,8 +189,14 @@ typedef struct Ppu {
  * while drawing and OAM while scanning or drawing, as on hardware: reads give
  * 0xFF and writes are dropped, unless the LCD is off.
  *
+ * On a CGB the colours come from palette memory. In CGB mode a tile has
+ * attributes, at its place on the map in VRAM bank 1, which the fetcher reads
+ * with the tile number. The CPU can write neither while a line is drawn, so
+ * they need no log: the line is drawn before the first write that reaches
+ * them.
+ *
  * Reset state is the DMG after its boot ROM: LCD on, BGP 0xFC, at the
- * start of line 0.
+ * start of line 0. The CGB's palette memory is all 0, black.
  */
 
 void ppu_init(
@@ -177,7 +205,8 @@ void ppu_init(
     const HardwareMode *hardware
 );
 
-/* Back to the reset state; VRAM and OAM are cleared, the picture is white. */
+/* Back to the reset state; VRAM, OAM and palette memory are cleared, the
+ * picture is white. */
 void ppu_reset(Ppu *ppu);
 
 /*
@@ -205,8 +234,8 @@ void ppu_load_boot_tiles(Ppu *ppu, const uint8_t logo[PPU_LOGO_SIZE]);
 void ppu_load_boot_map(Ppu *ppu);
 
 /*
- * VRAM, OAM and the registers FF40-FF45, FF47-FF4B and FF4F. `address` must
- * be one of those; the Bus routes only those.
+ * VRAM, OAM and the registers FF40-FF45, FF47-FF4B, FF4F and FF68-FF6C.
+ * `address` must be one of those; the Bus routes only those.
  */
 uint8_t ppu_read(const Ppu *ppu, uint16_t address);
 void ppu_write(Ppu *ppu, uint16_t address, uint8_t value);

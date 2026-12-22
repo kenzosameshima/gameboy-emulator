@@ -11,8 +11,17 @@
  *
  * Tiles are 8x8 pixels of 2 bits, stored as 16 bytes: each row is a low
  * bitplane byte followed by a high bitplane byte, with the leftmost pixel
- * in bit 7. A pixel's color number (0-3) goes through a palette register
- * to become a shade (0 lightest to 3 darkest).
+ * in bit 7. On a DMG a pixel's color number (0-3) goes through a palette
+ * register to become a shade (0 lightest to 3 darkest).
+ *
+ * A CGB shows RGB555 colours from palette memory. In CGB mode the color number
+ * picks one of the 4 in the palette that the tile's attributes or the sprite's
+ * flags name, and BGP, OBP0 and OBP1 do nothing. In compatibility mode the
+ * shade picks it: in background palette 0, or in sprite palette 0 for OBP0 and
+ * 1 for OBP1 (Pan Docs, "Power Up Sequence", "Compatibility palettes").
+ *
+ * Sources for the CGB, by the names used below: Pan Docs (gbdev.io/pandocs),
+ * and SameBoy, the emulator, Core/display.c.
  */
 
 enum {
@@ -34,6 +43,28 @@ enum {
     SPRITE_X_FLIP = 0x20,
     SPRITE_PALETTE_1 = 0x10,
 
+    /* CGB mode's own bits of a sprite's flags (Pan Docs, "OAM"). */
+    SPRITE_BANK_1 = 0x08,
+    SPRITE_CGB_PALETTE = 0x07,
+
+    /* A tile's attributes (Pan Docs, "Tile Maps"). Bit 4 is not used. */
+    TILE_OVER_SPRITES = 0x80,
+    TILE_Y_FLIP = 0x40,
+    TILE_X_FLIP = 0x20,
+    TILE_BANK_1 = 0x08,
+    TILE_PALETTE = 0x07,
+
+    /*
+     * What the FIFO holds for a background or window pixel: the color number,
+     * and above it the two attributes that matter once the tile is read. So
+     * it is the bare color number wherever tiles have no attributes.
+     */
+    PIXEL_COLOR = 0x03,
+    PIXEL_PALETTE_SHIFT = 2,
+    PIXEL_OVER_SPRITES = 0x80,
+
+    RGB555_BITS = 0x7FFF,
+
     /* Where drawing starts, and the dot pixel 0 comes out at (before SCX). */
     DRAW_START_DOT = 80,
     FIRST_PIXEL_DOT = 92
@@ -42,6 +73,32 @@ enum {
 static uint8_t palette_shade(uint8_t palette, uint8_t color)
 {
     return (uint8_t)((palette >> (color * 2)) & 0x03);
+}
+
+/* A colour in palette memory. Its bit 15 is not used (Pan Docs). */
+static uint16_t palette_memory_color(
+    const uint8_t memory[PPU_PALETTE_MEMORY_SIZE],
+    unsigned palette,
+    unsigned color
+)
+{
+    const uint8_t *bytes = &memory[palette * 8 + color * 2];
+
+    return (uint16_t)((bytes[0] | bytes[1] << 8) & RGB555_BITS);
+}
+
+/* The framebuffer value for a shade: the shade itself on a DMG, and in
+ * compatibility mode the colour it picks. */
+static uint16_t shade_pixel(
+    HardwareMode mode,
+    const uint8_t memory[PPU_PALETTE_MEMORY_SIZE],
+    unsigned palette,
+    uint8_t shade
+)
+{
+    return hardware_is_cgb(mode)
+        ? palette_memory_color(memory, palette, shade)
+        : shade;
 }
 
 typedef struct LineSprite {
@@ -183,6 +240,7 @@ typedef struct Fetcher {
     unsigned window_row;    /* the window's row on this line */
     unsigned age;       /* non-stalled dots since this fetch began */
     uint8_t number;     /* the tile number, once read */
+    uint8_t attributes; /* read with the number; 0 outside CGB mode */
     uint8_t low;
     uint8_t high;
 } Fetcher;
@@ -204,9 +262,11 @@ static size_t tile_row_address(
 }
 
 /*
- * Reads the number of the tile being fetched. `pixel` is the screen column its
- * first pixel is for, which matters when the window turns out to be off: the
- * background goes on from the tile at that column.
+ * Reads the number of the tile being fetched, and in CGB mode its attributes,
+ * which are at the same place in VRAM bank 1 and read at the same time
+ * (SameBoy). `pixel` is the screen column its first pixel is for, which
+ * matters when the window turns out to be off: the background goes on from the
+ * tile at that column.
  */
 static void fetch_tile_number(
     const Ppu *ppu,
@@ -233,9 +293,12 @@ static void fetch_tile_number(
         ? fetcher->window_row
         : (unsigned)(ppu->ly + ppu_register_at(ppu, PPU_LOGGED_SCY, dot)) & 0xFF;
 
-    fetcher->number = ppu->vram[
-        map + (y / 8) * TILEMAP_COLUMNS + (column & (TILEMAP_COLUMNS - 1))
-    ];
+    size_t entry =
+        map + (y / 8) * TILEMAP_COLUMNS + (column & (TILEMAP_COLUMNS - 1));
+
+    fetcher->number = ppu->vram[entry];
+    fetcher->attributes = hardware_in_cgb_mode(*ppu->hardware)
+        ? ppu->vram[PPU_VRAM_SIZE + entry] : 0;
 }
 
 /* Reads one byte (0 low, 1 high) of the tile being fetched. */
@@ -249,9 +312,56 @@ static uint8_t fetch_tile_byte(
     unsigned y = fetcher->window
         ? fetcher->window_row
         : (unsigned)(ppu->ly + ppu_register_at(ppu, PPU_LOGGED_SCY, dot));
+    unsigned row = y % 8;
+    size_t bank = 0;
 
-    return ppu->vram[tile_row_address(
-        ppu_register_at(ppu, PPU_LOGGED_LCDC, dot), fetcher->number, y % 8, byte)];
+    if (fetcher->attributes != 0) {
+        row = (fetcher->attributes & TILE_Y_FLIP) != 0 ? 7 - row : row;
+        bank = (fetcher->attributes & TILE_BANK_1) != 0 ? PPU_VRAM_SIZE : 0;
+    }
+
+    uint8_t lcdc = ppu_register_at(ppu, PPU_LOGGED_LCDC, dot);
+
+    return ppu->vram[bank + tile_row_address(lcdc, fetcher->number, row, byte)];
+}
+
+/* The bits of a byte in the opposite order. */
+static uint8_t mirrored(uint8_t byte)
+{
+    unsigned bits = byte;
+
+    bits = (bits & 0x0Fu) << 4 | (bits & 0xF0u) >> 4;
+    bits = (bits & 0x33u) << 2 | (bits & 0xCCu) >> 2;
+    bits = (bits & 0x55u) << 1 | (bits & 0xAAu) >> 1;
+
+    return (uint8_t)bits;
+}
+
+/*
+ * Turns the tile the fetcher has read into the FIFO's next 8 pixels. A flip
+ * is done on the bytes, which keeps the loop fast: its shifts are constants.
+ */
+static void push_tile(const Fetcher *fetcher, uint8_t fifo[FIFO_PIXELS])
+{
+    uint8_t attributes = fetcher->attributes;
+    unsigned low = fetcher->low;
+    unsigned high = fetcher->high;
+    unsigned above =
+        (unsigned)(attributes & TILE_PALETTE) << PIXEL_PALETTE_SHIFT |
+        ((attributes & TILE_OVER_SPRITES) != 0 ? PIXEL_OVER_SPRITES : 0u);
+
+    if ((attributes & TILE_X_FLIP) != 0) {
+        low = mirrored(fetcher->low);
+        high = mirrored(fetcher->high);
+    }
+
+    for (unsigned i = 0; i < FIFO_PIXELS; i++) {
+        unsigned bit = 7 - i;
+
+        fifo[i] = (uint8_t)(above |
+                            (((high >> bit) & 1u) << 1) |
+                            ((low >> bit) & 1u));
+    }
 }
 
 /* Does the step of the fetch in progress that falls on this dot, if any. */
@@ -314,10 +424,10 @@ static WindowMatch window_match(
 }
 
 /*
- * Runs the fetcher and the FIFO over the line. Fills `colors` with the
- * background or window color number of each pixel and `dots` with the dot
- * each one comes out at, and for each sprite whether it was fetched and the
- * dot its fetch began. Returns how many times the window started.
+ * Runs the fetcher and the FIFO over the line. Fills `pixels` with the
+ * background or window pixel in each column (see PIXEL_COLOR) and `dots` with
+ * the dot each one comes out at, and for each sprite whether it was fetched
+ * and the dot its fetch began. Returns how many times the window started.
  */
 static unsigned run_fifo(
     const Ppu *ppu,
@@ -326,7 +436,7 @@ static unsigned run_fifo(
     unsigned sprite_count,
     bool fetched[SPRITES_PER_LINE],
     unsigned fetch_dots[SPRITES_PER_LINE],
-    uint8_t colors[PPU_SCREEN_WIDTH],
+    uint8_t pixels[PPU_SCREEN_WIDTH],
     unsigned dots[PPU_SCREEN_WIDTH]
 )
 {
@@ -345,8 +455,13 @@ static unsigned run_fifo(
     bool sprite_waiting = false;
     unsigned next_sprite = 0;
     unsigned stall = 0;
-    const bool window_line =
-        (lcdc & PPU_LCDC_BG_ENABLE) != 0 && ppu->ly >= ppu->wy;
+    /* In CGB mode LCDC bit 0 does not switch the background and the window
+     * off (Pan Docs, "LCDC"). */
+    const bool layers_on = (lcdc & PPU_LCDC_BG_ENABLE) != 0 ||
+                           hardware_in_cgb_mode(*ppu->hardware);
+    const bool window_line = layers_on && ppu->ly >= ppu->wy;
+    /* Read once: the compiler cannot tell that it stays the same. */
+    const bool is_cgb = hardware_is_cgb(*ppu->hardware);
     bool window_deferred = false;
     unsigned window_starts = 0;
 
@@ -358,13 +473,7 @@ static unsigned run_fifo(
         }
 
         if (size == 0 && fetcher.age >= FETCH_DOTS) {
-            for (unsigned i = 0; i < FIFO_PIXELS; i++) {
-                unsigned bit = 7 - i;
-
-                fifo[i] = (uint8_t)((((fetcher.high >> bit) & 1) << 1) |
-                                    ((fetcher.low >> bit) & 1));
-            }
-
+            push_tile(&fetcher, fifo);
             size = FIFO_PIXELS;
             fetcher.tile++;
             fetcher.age = 0;
@@ -402,9 +511,13 @@ static unsigned run_fifo(
             /*
              * WX matching with the window off or already running, on the dot
              * a tile is pushed, puts a blank pixel in and pushes the rest 1
-             * pixel right.
+             * pixel right. A CGB has only the second kind: cgb-acid2 rules
+             * out the first (SameBoy says so for compatibility mode too), and
+             * mealybug's m3_wx_4_change_sprites_cgb_c.png shows the second,
+             * in compatibility mode.
              */
             blank_pixel = match == WINDOW_MATCH_DISABLED &&
+                          (fetcher.window || !is_cgb) &&
                           size == FIFO_PIXELS && position >= SPRITE_X_OFFSET;
 
             if (match == WINDOW_MATCH_START) {
@@ -463,10 +576,10 @@ static unsigned run_fifo(
         }
 
         /* The pixel goes out. */
-        uint8_t color = 0;
+        uint8_t pixel = 0;
 
         if (!blank_pixel) {
-            color = fifo[FIFO_PIXELS - size];
+            pixel = fifo[FIFO_PIXELS - size];
             size--;
         }
 
@@ -474,7 +587,7 @@ static unsigned run_fifo(
 
         if (position >= SPRITE_X_OFFSET) {
             dots[position - SPRITE_X_OFFSET] = dot;
-            colors[position - SPRITE_X_OFFSET] = color;
+            pixels[position - SPRITE_X_OFFSET] = pixel;
         }
 
         /* The position stays at 0 for the first SCX mod 8 pixels. */
@@ -485,10 +598,10 @@ static unsigned run_fifo(
         }
     }
 
-    if ((lcdc & PPU_LCDC_BG_ENABLE) == 0) {
+    if (!layers_on) {
         /* With the background off, it and the window are blank. */
         for (unsigned x = 0; x < PPU_SCREEN_WIDTH; x++) {
-            colors[x] = 0;
+            pixels[x] = 0;
         }
     }
 
@@ -522,6 +635,8 @@ static uint8_t sprite_row_byte(
             ? 16 : 8;
     unsigned row = sprite->row;
     uint8_t tile_number = sprite->tile;
+    size_t bank = hardware_in_cgb_mode(*ppu->hardware) &&
+                  (sprite->flags & SPRITE_BANK_1) != 0 ? PPU_VRAM_SIZE : 0;
 
     if ((sprite->flags & SPRITE_Y_FLIP) != 0) {
         row = (height - 1 - row) & (height - 1);
@@ -534,7 +649,84 @@ static uint8_t sprite_row_byte(
         tile_number = (uint8_t)((tile_number & 0xFE) | (row >= 8 ? 1 : 0));
     }
 
-    return ppu->vram[(size_t)tile_number * TILE_BYTES + (row % 8) * 2 + byte];
+    return ppu->vram[
+        bank + (size_t)tile_number * TILE_BYTES + (row % 8) * 2 + byte
+    ];
+}
+
+/*
+ * The order in which sprites claim pixels, as places in the line's list. That
+ * list goes by X, then OAM order, which is also the DMG's priority and that of
+ * compatibility mode; in CGB mode only OAM order counts (Pan Docs, "OAM").
+ */
+static void rank_sprites(
+    const Ppu *ppu,
+    const LineSprite sprites[SPRITES_PER_LINE],
+    unsigned count,
+    uint8_t order[SPRITES_PER_LINE]
+)
+{
+    bool by_index = hardware_in_cgb_mode(*ppu->hardware);
+
+    for (unsigned i = 0; i < count; i++) {
+        unsigned place = i;
+
+        while (by_index && place > 0 &&
+               sprites[order[place - 1]].index > sprites[i].index) {
+            order[place] = order[place - 1];
+            place--;
+        }
+
+        order[place] = (uint8_t)i;
+    }
+}
+
+/*
+ * Whether the background or window pixel hides an opaque sprite pixel, with
+ * LCDC as it is at that pixel. Color 0 never does. In CGB mode LCDC bit 0
+ * clear takes all priority from the background, and otherwise either the
+ * tile or the sprite can give it (Pan Docs, "Tile Maps").
+ */
+static bool background_hides_sprite(
+    const Ppu *ppu,
+    uint8_t lcdc,
+    uint8_t pixel,
+    uint8_t sprite_flags
+)
+{
+    if ((pixel & PIXEL_COLOR) == 0) {
+        return false;
+    }
+
+    bool behind = (sprite_flags & SPRITE_BEHIND_BG) != 0;
+
+    if (!hardware_in_cgb_mode(*ppu->hardware)) {
+        return behind;
+    }
+
+    return (lcdc & PPU_LCDC_BG_ENABLE) != 0 &&
+           (behind || (pixel & PIXEL_OVER_SPRITES) != 0);
+}
+
+/* The framebuffer value of a sprite's opaque pixel that comes out at `dot`. */
+static uint16_t sprite_pixel(
+    const Ppu *ppu,
+    uint8_t flags,
+    unsigned dot,
+    uint8_t color
+)
+{
+    if (hardware_in_cgb_mode(*ppu->hardware)) {
+        return palette_memory_color(ppu->obj_palettes,
+                                    flags & SPRITE_CGB_PALETTE, color);
+    }
+
+    bool second = (flags & SPRITE_PALETTE_1) != 0;
+    uint8_t palette = ppu_register_at(
+        ppu, second ? PPU_LOGGED_OBP1 : PPU_LOGGED_OBP0, dot);
+
+    return shade_pixel(*ppu->hardware, ppu->obj_palettes, second ? 1 : 0,
+                       palette_shade(palette, color));
 }
 
 static void render_sprites(
@@ -544,13 +736,17 @@ static void render_sprites(
     const unsigned fetch_dots[SPRITES_PER_LINE],
     unsigned count,
     const unsigned dots[PPU_SCREEN_WIDTH],
-    const uint8_t background_colors[PPU_SCREEN_WIDTH],
+    const uint8_t background[PPU_SCREEN_WIDTH],
     uint16_t *line
 )
 {
     bool claimed[PPU_SCREEN_WIDTH] = {false};
+    uint8_t order[SPRITES_PER_LINE] = {0};
 
-    for (unsigned i = 0; i < count; i++) {
+    rank_sprites(ppu, sprites, count, order);
+
+    for (unsigned rank = 0; rank < count; rank++) {
+        unsigned i = order[rank];
         const LineSprite *sprite = &sprites[i];
 
         if (!fetched[i]) {
@@ -562,11 +758,6 @@ static void render_sprites(
         uint8_t high = sprite_row_byte(ppu, sprite,
                                        fetch_dots[i] + SPRITE_HIGH_READ_DOT, 1);
 
-        PpuLoggedRegister palette_register =
-            (sprite->flags & SPRITE_PALETTE_1) != 0
-                ? PPU_LOGGED_OBP1
-                : PPU_LOGGED_OBP0;
-
         for (unsigned column = 0; column < 8; column++) {
             int x = sprite->x + (int)column;
 
@@ -576,10 +767,10 @@ static void render_sprites(
 
             /* The OBJ layer and the palette are those at the pixel's dot. */
             unsigned dot = dots[x];
+            uint8_t lcdc = ppu_register_at(ppu, PPU_LOGGED_LCDC,
+                                           dot + enable_delay((unsigned)x));
 
-            if ((ppu_register_at(ppu, PPU_LOGGED_LCDC,
-                                 dot + enable_delay((unsigned)x)) &
-                 PPU_LCDC_OBJ_ENABLE) == 0) {
+            if ((lcdc & PPU_LCDC_OBJ_ENABLE) == 0) {
                 continue;
             }
 
@@ -597,15 +788,12 @@ static void render_sprites(
              * the background hides it. */
             claimed[x] = true;
 
-            if ((sprite->flags & SPRITE_BEHIND_BG) != 0 &&
-                background_colors[x] != 0) {
+            if (background_hides_sprite(ppu, lcdc, background[x],
+                                        sprite->flags)) {
                 continue;
             }
 
-            line[x] = ppu_pixel(ppu, palette_shade(
-                ppu_register_at(ppu, palette_register, dot),
-                color
-            ));
+            line[x] = sprite_pixel(ppu, sprite->flags, dot, color);
         }
     }
 }
@@ -616,7 +804,7 @@ typedef struct LineRun {
     unsigned sprite_count;
     bool fetched[SPRITES_PER_LINE];
     unsigned fetch_dots[SPRITES_PER_LINE];
-    uint8_t colors[PPU_SCREEN_WIDTH];
+    uint8_t pixels[PPU_SCREEN_WIDTH];
     unsigned dots[PPU_SCREEN_WIDTH];
     unsigned window_starts;
 } LineRun;
@@ -635,8 +823,39 @@ static void run_line(const Ppu *ppu, LineRun *run)
     run->sprite_count = select_sprites(ppu, lcdc, run->sprites);
     run->window_starts = run_fifo(
         ppu, lcdc, run->sprites, run->sprite_count, run->fetched,
-        run->fetch_dots, run->colors, run->dots
+        run->fetch_dots, run->pixels, run->dots
     );
+}
+
+/*
+ * The framebuffer value of the background or window pixel in column `x`, which
+ * comes out at `dot`. With the background off it is shade 0; that this goes
+ * through background palette 0 in compatibility mode is assumed, since the
+ * boot ROM only leaves palettes there whose first colour is white.
+ */
+static uint16_t background_pixel(
+    const Ppu *ppu,
+    HardwareMode mode,
+    unsigned x,
+    unsigned dot,
+    uint8_t pixel
+)
+{
+    if (hardware_in_cgb_mode(mode)) {
+        return palette_memory_color(
+            ppu->bg_palettes,
+            (pixel >> PIXEL_PALETTE_SHIFT) & TILE_PALETTE,
+            pixel & PIXEL_COLOR
+        );
+    }
+
+    uint8_t lcdc = ppu_register_at(ppu, PPU_LOGGED_LCDC,
+                                   dot + enable_delay(x));
+    uint8_t shade = (lcdc & PPU_LCDC_BG_ENABLE) != 0
+        ? palette_shade(ppu_register_at(ppu, PPU_LOGGED_BGP, dot), pixel)
+        : 0;
+
+    return shade_pixel(mode, ppu->bg_palettes, 0, shade);
 }
 
 void ppu_render_scanline(Ppu *ppu)
@@ -654,23 +873,14 @@ void ppu_render_scanline(Ppu *ppu)
 
     run_line(ppu, &run);
 
+    const HardwareMode mode = *ppu->hardware;
+
     for (unsigned x = 0; x < PPU_SCREEN_WIDTH; x++) {
-        unsigned dot = run.dots[x];
-
-        uint8_t shade = (ppu_register_at(ppu, PPU_LOGGED_LCDC,
-                                         dot + enable_delay(x)) &
-                         PPU_LCDC_BG_ENABLE) != 0
-            ? palette_shade(
-                ppu_register_at(ppu, PPU_LOGGED_BGP, dot),
-                run.colors[x]
-            )
-            : 0;
-
-        line[x] = ppu_pixel(ppu, shade);
+        line[x] = background_pixel(ppu, mode, x, run.dots[x], run.pixels[x]);
     }
 
     render_sprites(ppu, run.sprites, run.fetched, run.fetch_dots,
-                   run.sprite_count, run.dots, run.colors, line);
+                   run.sprite_count, run.dots, run.pixels, line);
 
     if (run.window_starts > 0) {
         ppu->window_line = (uint8_t)(ppu->window_line + run.window_starts);

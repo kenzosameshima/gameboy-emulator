@@ -3,18 +3,6 @@
 
 #include <ppu.h>
 
-/*
- * The framebuffer value that shows `shade` (0 lightest to 3 darkest): the
- * shade itself on a DMG. A CGB holds RGB555 colours, and until its palettes
- * give them it shows the four shades as grey.
- */
-static inline uint16_t ppu_pixel(const Ppu *ppu, uint8_t shade)
-{
-    static const uint16_t grey[4] = { 0x7FFF, 0x56B5, 0x294A, 0x0000 };
-
-    return hardware_is_cgb(*ppu->hardware) ? grey[shade] : shade;
-}
-
 /* The value of a logged register at `dot` of the line being drawn. */
 uint8_t ppu_register_at(const Ppu *ppu, PpuLoggedRegister reg, unsigned dot);
 

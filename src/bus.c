@@ -91,6 +91,9 @@ static BusRegion bus_decode(uint16_t address)
     if (address == PPU_VBK_ADDRESS) {
         return BUS_REGION_LCD;
     }
+    if (address >= PPU_BCPS_ADDRESS && address <= PPU_OPRI_ADDRESS) {
+        return BUS_REGION_LCD;
+    }
     if (address == MEM_SVBK_ADDRESS ||
         (address >= MEM_FF72_ADDRESS && address <= MEM_FF75_ADDRESS)) {
         return BUS_REGION_CGB_MEMORY;

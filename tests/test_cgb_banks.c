@@ -303,50 +303,6 @@ static void test_dma_reads_the_selected_video_ram_bank(void)
     }
 }
 
-/*
- * Background and sprites come from bank 0, whatever VBK holds: what is in
- * bank 1 does not show yet.
- */
-static void test_renderer_reads_bank_0_only(void)
-{
-    TestMachine m;
-
-    machine_init(&m, HARDWARE_CGB);
-
-    /* Tile 1, solid darkest, first on the map and as a sprite at x = 32. */
-    for (uint16_t a = 0x8010; a < 0x8020; a++) {
-        write(&m, a, 0xFF);
-    }
-
-    write(&m, 0x9800, 1);
-    write(&m, 0xFE00, 16);
-    write(&m, 0xFE01, 8 + 32);
-    write(&m, 0xFE02, 1);
-
-    /* Bank 1 has that tile blank and another tile number on the map. */
-    write(&m, VBK, 1);
-
-    for (uint16_t a = 0x8010; a < 0x8020; a++) {
-        write(&m, a, 0x00);
-    }
-
-    write(&m, 0x9800, 2);
-
-    write(&m, PPU_BGP_ADDRESS, 0xE4);
-    write(&m, PPU_OBP0_ADDRESS, 0xE4);
-    write(&m, PPU_LCDC_ADDRESS, 0x93);
-
-    while (m.ppu.frames == 0) {
-        ppu_step(&m.ppu, 4);
-    }
-
-    assert(m.ppu.framebuffer[0] == 0x0000);
-    assert(m.ppu.framebuffer[8] == 0x7FFF);
-    assert(m.ppu.framebuffer[32] == 0x0000);
-
-    test_machine_destroy(&m);
-}
-
 /* A reset selects the first banks and clears them all. */
 static void test_reset_clears_every_bank(void)
 {
@@ -387,7 +343,6 @@ int main(void)
     test_undocumented_registers_are_separate();
     test_dma_reads_the_selected_work_ram_bank();
     test_dma_reads_the_selected_video_ram_bank();
-    test_renderer_reads_bank_0_only();
     test_reset_clears_every_bank();
 
     printf("CGB bank and register tests passed!\n");

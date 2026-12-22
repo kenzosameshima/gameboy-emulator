@@ -19,10 +19,18 @@
 #   blargg      the Blargg ROMs that show their result on screen (halt_bug,
 #               oam_bug) or in timing (instr_timing, mem_timing-2), compared
 #               with their screenshots. Runner: build/screen_test.
+#   cgb-acid2   the two acid2 ROMs on a Game Boy Color, each run to LD B,B:
+#               cgb-acid2 for CGB mode, and dmg-acid2 for compatibility mode
+#               with the colours the boot ROM gives a game it does not know.
+#               Every colour must match exactly. Runner: build/screen_test.
+#
+# All suites but cgb-acid2 run on a DMG.
 #
 # The collection is downloaded once into roms/testroms/ (ignored by git), from
 # a fixed release and checked against a SHA-256, so every run sees the same
-# ROMs. Needs bash, curl, unzip and sha256sum.
+# ROMs. A copy that lacks a directory the suite needs, because it was made
+# before the suite was added, is downloaded again to complete it. Needs bash,
+# curl, unzip and sha256sum.
 #
 # tools/<suite>-expected-failures.txt lists the ROMs that are known to fail,
 # one path per line relative to the release (# starts a comment). The script
@@ -47,22 +55,28 @@ suite_name="${1:-}"
 runner="$2"
 dir="${TESTROMS_DIR:-$root/roms/testroms}"
 release="$dir/$VERSION"
+model=dmg
 
 case "$suite_name" in
     microtest)
-        rom_dir="gbmicrotest"
+        rom_dirs=(gbmicrotest)
         runner="${runner:-$root/build/rom_test}"
         ;;
     mealybug)
-        rom_dir="mealybug-tearoom-tests"
+        rom_dirs=(mealybug-tearoom-tests)
         runner="${runner:-$root/build/screen_test}"
         ;;
     blargg)
-        rom_dir="blargg"
+        rom_dirs=(blargg)
         runner="${runner:-$root/build/screen_test}"
         ;;
+    cgb-acid2)
+        rom_dirs=(cgb-acid2 dmg-acid2)
+        runner="${runner:-$root/build/screen_test}"
+        model=cgb
+        ;;
     *)
-        echo "Usage: $0 microtest|mealybug|blargg [runner binary]" >&2
+        echo "Usage: $0 microtest|mealybug|blargg|cgb-acid2 [runner binary]" >&2
         exit 2
         ;;
 esac
@@ -95,13 +109,18 @@ fetch() {
     # Only the suites run here: name them one by one, since unzip's wildcards
     # do not reliably cross directory levels.
     unzip -Z1 "$archive" |
-        grep -E '^(gbmicrotest|mealybug-tearoom-tests|blargg)/' |
+        grep -E '^(gbmicrotest|mealybug-tearoom-tests|blargg|cgb-acid2|dmg-acid2)/' |
         tr '\n' '\0' |
         xargs -0 unzip -q -o "$archive" -d "$release"
     rm -f "$archive"
 }
 
-[ -d "$release/$rom_dir" ] || fetch
+for rom_dir in "${rom_dirs[@]}"; do
+    if [ ! -d "$release/$rom_dir" ]; then
+        fetch
+        break
+    fi
+done
 
 declare -A expected
 if [ -f "$expected_file" ]; then
@@ -125,11 +144,11 @@ cycle_args=()
 list_roms() {
     case "$suite_name" in
         microtest)
-            find "$release/$rom_dir" -name '*.gb' | sort | sed 's/$/||/'
+            find "$release/gbmicrotest" -name '*.gb' | sort | sed 's/$/||/'
             ;;
         mealybug)
             local rom base ref
-            for rom in "$release/$rom_dir"/ppu/*.gb; do
+            for rom in "$release/mealybug-tearoom-tests"/ppu/*.gb; do
                 base="${rom%.gb}"
                 ref="${base}_dmg_blob.png"
                 [ -f "$ref" ] || ref="${base}_dmg_b.png"
@@ -138,11 +157,15 @@ list_roms() {
             done
             ;;
         blargg)
-            local b="$release/$rom_dir"
+            local b="$release/blargg"
             echo "$b/halt_bug.gb|$b/halt_bug-dmg-cgb.png|--frames 150"
             echo "$b/instr_timing/instr_timing.gb|$b/instr_timing/instr_timing-dmg-cgb.png|--frames 150"
             echo "$b/mem_timing-2/mem_timing.gb|$b/mem_timing-2/mem_timing-dmg-cgb.png|--frames 300"
             echo "$b/oam_bug/oam_bug.gb|$b/oam_bug/oam_bug-dmg.png|--frames 1500"
+            ;;
+        cgb-acid2)
+            echo "$release/cgb-acid2/cgb-acid2.gbc|$release/cgb-acid2/cgb-acid2.png|"
+            echo "$release/dmg-acid2/dmg-acid2.gb|$release/dmg-acid2/dmg-acid2-cgb.png|"
             ;;
     esac
 }
@@ -151,10 +174,10 @@ while IFS='|' read -r rom reference extra; do
     rel="${rom#"$release"/}"
 
     if [ "$suite_name" = microtest ]; then
-        result="$("$runner" "$rom" ${cycle_args[@]+"${cycle_args[@]}"} --microtest --model dmg 2>&1 | head -1)"
+        result="$("$runner" "$rom" ${cycle_args[@]+"${cycle_args[@]}"} --microtest --model "$model" 2>&1 | head -1)"
     else
         # shellcheck disable=SC2086
-        result="$("$runner" "$rom" "$reference" $extra --model dmg 2>&1 | head -1)"
+        result="$("$runner" "$rom" "$reference" $extra --model "$model" 2>&1 | head -1)"
     fi
 
     case "$result" in

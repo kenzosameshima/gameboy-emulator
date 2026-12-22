@@ -43,6 +43,31 @@ enum {
     PALETTE_WRITE_LEAD = 1
 };
 
+/*
+ * The CGB's palette and sprite priority registers. A DMG has none of them:
+ * they read FF and ignore writes. Sources, by the names used below:
+ *
+ *   Pan Docs  gbdev.io/pandocs, "Palettes" and "CGB Registers"
+ *   Mooneye   misc/boot_hwio-C and misc/bits/unused_hwio-C of the Mooneye
+ *             test suite, checked on real consoles. Their ROMs have no CGB
+ *             flag, so they show compatibility mode only
+ *   SameBoy   the emulator, Core/memory.c
+ *
+ *                CGB mode                      compatibility mode
+ *   BCPS, OCPS   40 | bit 7 and the index      the same
+ *   BCPD, OCPD   the byte at the index         FF, writes do nothing
+ *   OPRI         FE | bit 0                    FF, writes do nothing
+ */
+enum {
+    PALETTE_INDEX_BITS = 0x3F,
+    PALETTE_INDEX_UNUSED_BIT = 0x40,
+    PALETTE_INDEX_INCREMENT = 0x80,
+    OPRI_UNUSED_BITS = 0xFE,
+
+    /* Every channel at its highest, so white. */
+    RGB555_WHITE = 0x7FFF
+};
+
 /* How many dots the current line lasts. */
 static unsigned ppu_line_dots(const Ppu *ppu)
 {
@@ -184,6 +209,84 @@ static bool ppu_oam_write_blocked(const Ppu *ppu)
     return ppu->mode == PPU_MODE_DRAWING ||
            (ppu->mode == PPU_MODE_OAM_SCAN &&
             ppu->line_dot < OAM_SCAN_LAST_CYCLE_DOT);
+}
+
+/*
+ * Palette memory is closed to the CPU while the PPU draws (Pan Docs). SameBoy
+ * closes it a few dots off mode 3's ends; here it is mode 3 exactly, until
+ * the CGB's own timing is modelled.
+ */
+static bool ppu_palettes_blocked(const Ppu *ppu)
+{
+    return ppu_lcd_on(ppu) && ppu->mode == PPU_MODE_DRAWING;
+}
+
+/*
+ * BCPS and OCPS. Bit 6 is unused and reads 1 (Mooneye). Pan Docs says that
+ * they read FF in compatibility mode, but Mooneye's boot_hwio-C reads C8 and
+ * D0 there on a real console.
+ */
+static uint8_t ppu_read_palette_index(const Ppu *ppu, uint8_t index)
+{
+    return hardware_is_cgb(*ppu->hardware)
+        ? (uint8_t)(PALETTE_INDEX_UNUSED_BIT | index) : 0xFF;
+}
+
+/* A write is accepted in compatibility mode too (SameBoy). */
+static void ppu_write_palette_index(
+    const Ppu *ppu,
+    uint8_t *index,
+    uint8_t value
+)
+{
+    if (hardware_is_cgb(*ppu->hardware)) {
+        *index = (uint8_t)(value & ~PALETTE_INDEX_UNUSED_BIT);
+    }
+}
+
+/*
+ * BCPD and OCPD. A read does not move the index and gives FF while the PPU
+ * draws (Pan Docs). In compatibility mode it always gives FF (Mooneye, both
+ * ROMs), although Pan Docs says that the register works there.
+ */
+static uint8_t ppu_read_palette(
+    const Ppu *ppu,
+    const uint8_t memory[PPU_PALETTE_MEMORY_SIZE],
+    uint8_t index
+)
+{
+    if (!hardware_in_cgb_mode(*ppu->hardware) || ppu_palettes_blocked(ppu)) {
+        return 0xFF;
+    }
+
+    return memory[index & PALETTE_INDEX_BITS];
+}
+
+/*
+ * With bit 7 of the index set, a write moves it on, from 63 to 0, even one
+ * that is ignored because the PPU is drawing (Pan Docs, SameBoy). In
+ * compatibility mode a write does nothing (SameBoy); Mooneye's
+ * unused_hwio-C only shows that nothing can be read back.
+ */
+static void ppu_write_palette(
+    const Ppu *ppu,
+    uint8_t memory[PPU_PALETTE_MEMORY_SIZE],
+    uint8_t *index,
+    uint8_t value
+)
+{
+    if (!hardware_in_cgb_mode(*ppu->hardware)) {
+        return;
+    }
+
+    if (!ppu_palettes_blocked(ppu)) {
+        memory[*index & PALETTE_INDEX_BITS] = value;
+    }
+
+    if ((*index & PALETTE_INDEX_INCREMENT) != 0) {
+        *index = (uint8_t)(PALETTE_INDEX_INCREMENT |
+                           ((*index + 1) & PALETTE_INDEX_BITS));
+    }
 }
 
 /*
@@ -390,10 +493,10 @@ void ppu_load_boot_map(Ppu *ppu)
     ppu->vram[0x1910] = 0x19;
 }
 
-/* A white picture. Not all zeros: that is black to a CGB. */
+/* A white picture: shade 0 on a DMG. To a CGB 0 is black. */
 static void ppu_blank_screen(Ppu *ppu)
 {
-    uint16_t white = ppu_pixel(ppu, 0);
+    uint16_t white = hardware_is_cgb(*ppu->hardware) ? RGB555_WHITE : 0;
 
     for (size_t i = 0; i < PPU_SCREEN_WIDTH * PPU_SCREEN_HEIGHT; i++) {
         ppu->framebuffer[i] = white;
@@ -415,6 +518,8 @@ void ppu_reset(Ppu *ppu)
 {
     memset(ppu->vram, 0, sizeof(ppu->vram));
     memset(ppu->oam, 0, sizeof(ppu->oam));
+    memset(ppu->bg_palettes, 0, sizeof(ppu->bg_palettes));
+    memset(ppu->obj_palettes, 0, sizeof(ppu->obj_palettes));
     ppu_blank_screen(ppu);
 
     ppu->lcdc = 0x91;
@@ -428,6 +533,9 @@ void ppu_reset(Ppu *ppu)
     ppu->wy = 0;
     ppu->wx = 0;
     ppu->vbk = 0;
+    ppu->bcps = 0;
+    ppu->ocps = 0;
+    ppu->opri = 0;
     ppu->stat_line = false;
     ppu->frames = 0;
 
@@ -499,6 +607,24 @@ uint8_t ppu_read(const Ppu *ppu, uint16_t address)
              * (Mooneye misc/boot_hwio-C). */
             return hardware_is_cgb(*ppu->hardware)
                 ? (uint8_t)(0xFE | ppu->vbk) : 0xFF;
+
+        case PPU_BCPS_ADDRESS:
+            return ppu_read_palette_index(ppu, ppu->bcps);
+
+        case PPU_BCPD_ADDRESS:
+            return ppu_read_palette(ppu, ppu->bg_palettes, ppu->bcps);
+
+        case PPU_OCPS_ADDRESS:
+            return ppu_read_palette_index(ppu, ppu->ocps);
+
+        case PPU_OCPD_ADDRESS:
+            return ppu_read_palette(ppu, ppu->obj_palettes, ppu->ocps);
+
+        case PPU_OPRI_ADDRESS:
+            /* CGB mode: SameBoy. Compatibility mode: Pan Docs; Mooneye, both
+             * ROMs. */
+            return hardware_in_cgb_mode(*ppu->hardware)
+                ? (uint8_t)(OPRI_UNUSED_BITS | ppu->opri) : 0xFF;
 
         default:
             return 0xFF;
@@ -630,6 +756,35 @@ void ppu_write(Ppu *ppu, uint16_t address, uint8_t value)
              * ROM shows it, and Pan Docs only says what a read gives. */
             if (hardware_in_cgb_mode(*ppu->hardware)) {
                 ppu->vbk = value & 0x01;
+            }
+            break;
+
+        case PPU_BCPS_ADDRESS:
+            ppu_write_palette_index(ppu, &ppu->bcps, value);
+            break;
+
+        case PPU_BCPD_ADDRESS:
+            ppu_write_palette(ppu, ppu->bg_palettes, &ppu->bcps, value);
+            break;
+
+        case PPU_OCPS_ADDRESS:
+            ppu_write_palette_index(ppu, &ppu->ocps, value);
+            break;
+
+        case PPU_OCPD_ADDRESS:
+            ppu_write_palette(ppu, ppu->obj_palettes, &ppu->ocps, value);
+            break;
+
+        case PPU_OPRI_ADDRESS:
+            /*
+             * Only the boot ROM's write picks how sprites are ranked: 0 in
+             * CGB mode, 1 in compatibility mode. After it a write is kept in
+             * CGB mode but changes nothing, and is ignored in compatibility
+             * mode (SameBoy; Pan Docs has this as still to be verified). So
+             * the renderer asks for the mode, not for this register.
+             */
+            if (hardware_in_cgb_mode(*ppu->hardware)) {
+                ppu->opri = value & 0x01;
             }
             break;
 
@@ -882,6 +1037,18 @@ void ppu_sync_state(Ppu *ppu, StateIo *io)
     state_require(io,
                   ppu->vbk <= (hardware_in_cgb_mode(*ppu->hardware) ? 1 : 0));
 
+    /* A DMG has no palette index registers, and only CGB mode has OPRI. */
+    unsigned index_bits = hardware_is_cgb(*ppu->hardware)
+        ? PALETTE_INDEX_INCREMENT | PALETTE_INDEX_BITS : 0;
+
+    state_u8(io, &ppu->bcps);
+    state_require(io, (ppu->bcps & ~index_bits) == 0);
+    state_u8(io, &ppu->ocps);
+    state_require(io, (ppu->ocps & ~index_bits) == 0);
+    state_u8(io, &ppu->opri);
+    state_require(io,
+                  ppu->opri <= (hardware_in_cgb_mode(*ppu->hardware) ? 1 : 0));
+
     state_bytes(io, ppu->line_registers, sizeof(ppu->line_registers));
 
     uint8_t write_count = (uint8_t)ppu->write_count;
@@ -903,6 +1070,8 @@ void ppu_sync_state(Ppu *ppu, StateIo *io)
 
     state_bytes(io, ppu->vram, sizeof(ppu->vram));
     state_bytes(io, ppu->oam, sizeof(ppu->oam));
+    state_bytes(io, ppu->bg_palettes, sizeof(ppu->bg_palettes));
+    state_bytes(io, ppu->obj_palettes, sizeof(ppu->obj_palettes));
 
     /* A front end looks its colours up with these: a shade on a DMG, RGB555
      * on a CGB. */

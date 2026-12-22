@@ -1,0 +1,2 @@
+# acid2 ROMs that are known to fail on a Game Boy Color, one path per line
+# relative to the release. Both pass. See tools/testroms.sh.

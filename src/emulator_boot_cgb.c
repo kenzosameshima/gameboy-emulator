@@ -11,6 +11,8 @@
  *                Mooneye test suite, checked on real consoles. Their ROMs have
  *                no CGB flag, so they show compatibility mode only
  *   disassembly  codeberg.org/ISSOtm/gb-bootroms, src/cgb.asm
+ *   collection   github.com/c-sp/game-boy-test-roms: the pictures of DMG ROMs
+ *                on a CGB, dmg-acid2-cgb.png and mealybug's *_cgb_c.png
  *
  * The PPU keeps the DMG's position in the frame: Pan Docs says that LY and
  * STAT depend on the header, and the Mooneye ROMs skip them.
@@ -37,6 +39,59 @@ enum {
     OLD_LICENSEE_NINTENDO = 0x01,
     OLD_LICENSEE_USE_NEW = 0x33
 };
+
+/* Writes the four colours of palette `palette`, RGB555 with red lowest. */
+static void set_palette(
+    uint8_t memory[PPU_PALETTE_MEMORY_SIZE],
+    unsigned palette,
+    const uint16_t colors[4]
+)
+{
+    for (unsigned i = 0; i < 4; i++) {
+        memory[palette * 8 + i * 2] = (uint8_t)colors[i];
+        memory[palette * 8 + i * 2 + 1] = (uint8_t)(colors[i] >> 8);
+    }
+}
+
+/*
+ * Palette memory and its index registers.
+ *
+ * The boot ROM fades its logo out to an all white background, and writes just
+ * the first byte of the sprites' palettes, 00 (Pan Docs, "Palettes";
+ * disassembly). What the rest holds is random on a real console. Here it is 0,
+ * so that every run is the same.
+ *
+ * For a DMG game it then writes background palette 0 and sprite palettes 0
+ * and 1. It picks them by the title; that is left out, and every game gets
+ * the ones of a title it does not know (disassembly, combination 0: palette
+ * 29 for the background and 4 for both kinds of sprites). The pictures of the
+ * collection show the same colours.
+ *
+ * The index registers are left where those writes ended (disassembly; Mooneye
+ * boot_hwio-C for compatibility mode, C8 and D0 with the unused bit).
+ */
+static void load_boot_palettes(Ppu *ppu, HardwareMode mode)
+{
+    static const uint16_t white[4] = { 0x7FFF, 0x7FFF, 0x7FFF, 0x7FFF };
+    static const uint16_t background[4] = { 0x7FFF, 0x1BEF, 0x6180, 0x0000 };
+    static const uint16_t sprites[4] = { 0x7FFF, 0x421F, 0x1CF2, 0x0000 };
+
+    for (unsigned palette = 0; palette < 8; palette++) {
+        set_palette(ppu->bg_palettes, palette, white);
+    }
+
+    /* 64 bytes, which brings the index back to 0, and 1 byte. */
+    ppu->bcps = 0x80;
+    ppu->ocps = 0x81;
+
+    if (!hardware_in_cgb_mode(mode)) {
+        set_palette(ppu->bg_palettes, 0, background);
+        set_palette(ppu->obj_palettes, 0, sprites);
+        set_palette(ppu->obj_palettes, 1, sprites);
+        ppu->bcps = 0x88;
+        ppu->ocps = 0x90;
+    }
+}
 
 static uint8_t header_byte(const Emulator *emulator, unsigned address)
 {
@@ -109,6 +164,8 @@ void emulator_apply_cgb_boot_state(Emulator *emulator)
          * them like this each time it has read them (disassembly). */
         joypad_write(&emulator->joypad, 0x30);
     }
+
+    load_boot_palettes(&emulator->ppu, emulator->hardware);
 
     emulator->timer.divider = CGB_BOOT_DIVIDER;
 
