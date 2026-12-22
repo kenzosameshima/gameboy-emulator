@@ -13,7 +13,8 @@
  * emulator_cycles() count real time, 2 for each M-cycle. emulator_tick() hands
  * each component its own; see speed.h.
  *
- * A single instruction never takes more than 24 T-cycles.
+ * A single instruction never takes more than 24 T-cycles of its own. A CGB's
+ * VRAM DMA that falls in it adds up to 4100, for 128 blocks; see hdma.h.
  */
 typedef uint32_t CpuCycles;
 

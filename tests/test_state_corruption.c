@@ -35,7 +35,11 @@ enum {
     /* Double speed, and whether a switch is armed. */
     SPEED_AT = 96791,
 
-    CARTRIDGE_OFFSET = 96793,
+    /* Source, destination, length, transfer, request, HBlank seen. */
+    HDMA_AT = 96793,
+    HDMA_SIZE = 8,
+
+    CARTRIDGE_OFFSET = 96801,
     CARTRIDGE_REGISTERS_SIZE = 22,      /* the most: the MBC3 and its clock */
 
     ROM_SIZE = 0x200,
@@ -185,6 +189,7 @@ static void test_random_damage(uint8_t type)
     Emulator *emulator = emulator_create();
 
     assert(emulator != NULL);
+    emulator_set_model(emulator, EMULATOR_MODEL_DMG);
     assert(emulator_load_rom(emulator, rom_path) == EMULATOR_OK);
     emulator_set_audio_sample_rate(emulator, 48000);
 
@@ -313,6 +318,7 @@ static void assert_all_refused(
     Emulator *emulator = emulator_create();
 
     assert(emulator != NULL);
+    emulator_set_model(emulator, EMULATOR_MODEL_DMG);
     assert(emulator_load_rom(emulator, rom_path) == EMULATOR_OK);
     assert(emulator_run_cycles(emulator, 123456) == EMULATOR_OK);
     capture(emulator, good);
@@ -390,6 +396,13 @@ static void test_every_limit(void)
         { "double speed on a DMG", SPEED_AT, 1, 0, 0 },
         { "armed switch on a DMG", SPEED_AT + 1, 1, 0, 0 },
         { "switch on a DMG", CPU_AT + 12, 1, SPEED_WAIT_AT, 1 },
+        /* Nor its VRAM DMA, which reads as after a transfer. */
+        { "hdma source on a DMG", HDMA_AT, 0x10, 0, 0 },
+        { "hdma destination on a DMG", HDMA_AT + 3, 0x01, 0, 0 },
+        { "hdma length on a DMG", HDMA_AT + 4, 0x7E, 0, 0 },
+        { "hdma transfer on a DMG", HDMA_AT + 5, 1, 0, 0 },
+        { "hdma request on a DMG", HDMA_AT + 6, 2, 0, 0 },
+        { "hdma in HBlank on a DMG", HDMA_AT + 7, 1, 0, 0 },
         { "write_count", LOG_AT, 33, 0, 0 },
         { "logged dot", LOG_AT + 1, 0xC8, LOG_AT + 2, 1 },
         { "logged register", LOG_AT + 3, 7, 0, 0 },
@@ -610,6 +623,51 @@ static void test_speed_switch_limits(void)
     emulator_destroy(emulator);
 }
 
+/* The VRAM DMA of a CGB, in CGB mode and out of it. */
+static void test_hdma_limits(void)
+{
+    /* Source, destination, length, transfer, request, HBlank seen. */
+    static const struct {
+        uint8_t bytes[HDMA_SIZE];
+        bool good;
+    } cases[] = {
+        { { 0xF0, 0xFF, 0xF0, 0xFF, 0x7F, 0, 0, 0 }, true },
+        { { 0x01, 0x00, 0x00, 0x00, 0x7F, 0, 0, 0 }, false },
+        { { 0x00, 0x00, 0x08, 0x00, 0x7F, 0, 0, 0 }, false },
+        { { 0x00, 0x00, 0x00, 0x00, 0x80, 0, 0, 0 }, false },
+        { { 0x00, 0x00, 0x00, 0x00, 0x00, 1, 1, 1 }, true },
+        { { 0x00, 0x00, 0x00, 0x00, 0x00, 2, 0, 0 }, false },
+        { { 0x00, 0x00, 0x00, 0x00, 0x00, 0, 2, 0 }, true },
+        { { 0x00, 0x00, 0x00, 0x00, 0x00, 0, 3, 0 }, false },
+        { { 0x00, 0x00, 0x00, 0x00, 0x00, 1, 2, 0 }, false },
+        { { 0x00, 0x00, 0x00, 0x00, 0x00, 1, 0, 2 }, false }
+    };
+    static uint8_t rom[ROM_SIZE];
+
+    for (unsigned cgb_mode = 0; cgb_mode < 2; cgb_mode++) {
+        rom[0x0143] = cgb_mode ? 0x80 : 0x00;
+        test_write_file(rom_path, rom, sizeof(rom));
+
+        Emulator *emulator = emulator_create();
+
+        assert(emulator != NULL);
+        emulator_set_model(emulator, EMULATOR_MODEL_CGB);
+        assert(emulator_load_rom(emulator, rom_path) == EMULATOR_OK);
+        capture(emulator, good);
+
+        for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+            bool want = cgb_mode && cases[i].good;
+
+            memcpy(bad, good, state_size);
+            memcpy(bad + HEADER_SIZE + HDMA_AT, cases[i].bytes, HDMA_SIZE);
+            assert(load_bad(emulator) ==
+                   (want ? EMULATOR_OK : EMULATOR_ERROR_STATE_INVALID));
+        }
+
+        emulator_destroy(emulator);
+    }
+}
+
 /* The model is in the header, outside the checksum: of all values only the
  * machine's own is loaded, and only the three there are can be another's. */
 static void test_every_model(void)
@@ -657,6 +715,7 @@ int main(void)
     test_pixel_limits();
     test_register_limits();
     test_speed_switch_limits();
+    test_hdma_limits();
     test_extreme_registers();
     test_random_damage(0x00);
     test_random_damage(0x03);

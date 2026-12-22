@@ -1060,6 +1060,21 @@ void ppu_step(Ppu *ppu, CpuCycles cycles)
     }
 }
 
+/*
+ * The 1 dot is what mealybug's hdma_timing-C shows on a real CGB. Mode 0 and
+ * the M-cycle it is seen in are the same for SCX 1 and 2, but at SCX 2, where
+ * drawing ends on the last dot of that M-cycle, the block comes an M-cycle
+ * later. It does so at both speeds.
+ */
+bool ppu_hblank_for_dma(const Ppu *ppu)
+{
+    if (ppu->mode != PPU_MODE_HBLANK || ppu->pre_draw) {
+        return false;
+    }
+
+    return !ppu_lcd_on(ppu) || ppu->line_dot > ppu->drawing_end_dot;
+}
+
 void ppu_sync_state(Ppu *ppu, StateIo *io)
 {
     state_u8(io, &ppu->lcdc);

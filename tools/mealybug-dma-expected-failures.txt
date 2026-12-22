@@ -1,0 +1,2 @@
+# mealybug DMA ROMs that are known to fail on a Game Boy Color, one path per
+# line relative to the release. Both that run pass. See tools/testroms.sh.

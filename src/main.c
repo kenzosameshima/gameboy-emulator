@@ -42,7 +42,7 @@ static int parse_options(int argc, char **argv, Options *options)
 {
     options->rom = NULL;
     options->max_cycles = UINT64_MAX;
-    options->model = EMULATOR_MODEL_DMG;
+    options->model = EMULATOR_MODEL_AUTO;
 
     int valid = 1;
 

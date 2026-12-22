@@ -56,6 +56,9 @@ static const Field left_out[] = {
     FIELD(memory.hardware),
     FIELD(serial.hardware),
     FIELD(speed.hardware),
+    FIELD(hdma.bus),
+    FIELD(hdma.ppu),
+    FIELD(hdma.hardware),
 
     /* In the header of the file: a state is only loaded on the same one. */
     FIELD(hardware),
@@ -180,6 +183,7 @@ static void load_over(
     emulator->memory.hardware = &emulator->hardware;
     emulator->serial.hardware = &emulator->hardware;
     emulator->speed.hardware = &emulator->hardware;
+    emulator->hdma.hardware = &emulator->hardware;
 
     StateIo io = state_io_reader(payload, size);
 
@@ -202,6 +206,7 @@ static void test_mapper(uint8_t type, CartridgeMapper mapper)
     Emulator *emulator = emulator_create();
 
     assert(emulator != NULL);
+    emulator_set_model(emulator, EMULATOR_MODEL_DMG);
     assert(emulator_load_rom(emulator, rom_path) == EMULATOR_OK);
     assert(emulator->cartridge.mapper == mapper);
     assert(remove(rom_path) == 0);

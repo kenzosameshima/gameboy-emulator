@@ -33,7 +33,7 @@ enum {
 
     HEADER_SIZE = 29,
     MODEL_OFFSET = 24,
-    ROM_ONLY_PAYLOAD_SIZE = 96793,
+    ROM_ONLY_PAYLOAD_SIZE = 96801,
     SPEED_WAIT_AT = 29,         /* the last of the CPU, two bytes */
     VBK_AT = 207,               /* all of these are in the payload */
     BCPS_AT = 208,              /* then ocps and opri */
@@ -41,6 +41,7 @@ enum {
     FRAMEBUFFER_AT = 17811,     /* two bytes a pixel */
     MEMORY_AT = 63891,
     SPEED_AT = 96791,           /* doubled, then armed */
+    HDMA_AT = 96793,            /* source, destination, then 4 bytes */
     MAX_STATE_SIZE = 0x40000,
 
     ROM_SIZE = 0x10000,
@@ -918,8 +919,8 @@ static void test_format(void)
     assert(state.size == HEADER_SIZE + ROM_ONLY_PAYLOAD_SIZE);
     assert(memcmp(state.data, "GBSTATE\x1A", 8) == 0);
 
-    /* Version 6, then the ROM's size, 0x200. */
-    static const uint8_t numbers[12] = { 6, 0, 0, 0, 0, 2 };
+    /* Version 7, then the ROM's size, 0x200. */
+    static const uint8_t numbers[12] = { 7, 0, 0, 0, 0, 2 };
 
     assert(memcmp(state.data + 8, numbers, sizeof(numbers)) == 0);
     assert(state.data[MODEL_OFFSET] == 0);
@@ -1018,7 +1019,9 @@ static void test_refusals(void)
     assert_refused(emulator, &bad, EMULATOR_ERROR_STATE_INVALID);
     bad.data[8] = 5;
     assert_refused(emulator, &bad, EMULATOR_ERROR_STATE_INVALID);
-    bad.data[8] = 7;
+    bad.data[8] = 6;
+    assert_refused(emulator, &bad, EMULATOR_ERROR_STATE_INVALID);
+    bad.data[8] = 8;
     assert_refused(emulator, &bad, EMULATOR_ERROR_STATE_INVALID);
     bad = good;
     bad.data[good.size / 2] ^= 1;
@@ -1173,6 +1176,65 @@ static void test_speed_switch_is_saved(void)
     model = EMULATOR_MODEL_DMG;
 }
 
+/* A VRAM DMA goes on from every step of a loop that starts one of each kind,
+ * also from the step between the write and the transfer. */
+static void test_hdma_is_saved(void)
+{
+    static const uint8_t code[] = {
+        0x3E, 0xC0, 0xE0, 0x51,     /* from C000 to 8000 */
+        0xAF, 0xE0, 0x52, 0xE0, 0x53, 0xE0, 0x54,
+        /* loop: */
+        0x3E, 0x02, 0xE0, 0x55,     /* 3 blocks at once */
+        0x3E, 0x85, 0xE0, 0x55,     /* and 6 by HBlank */
+        0x04, 0x78, 0xE0, 0x43,     /* SCX = INC B */
+        0xF0, 0x55, 0x3C, 0x20, 0xFB,   /* until HDMA5 reads FF */
+        0x18, 0xED
+    };
+    static File state;
+
+    model = EMULATOR_MODEL_CGB;
+    rom_cgb_flag = 0x80;
+    write_rom(TYPE_ROM_ONLY, code, sizeof(code));
+
+    Emulator *emulator = boot(rom_path);
+    const uint8_t *hdma = state.data + HEADER_SIZE + HDMA_AT;
+
+    emulator->interrupts.interrupt_enable = 0;
+
+    /* A general transfer is asked for by the write and not yet done. */
+    while (emulator->cpu.registers.pc != 0x015F) {
+        assert(emulator_step(emulator) == EMULATOR_OK);
+    }
+
+    static const uint8_t asked[] = { 0x00, 0xC0, 0x00, 0x00, 0x02, 0, 2, 0 };
+
+    capture(emulator, &state);
+    assert(memcmp(hdma, asked, sizeof(asked)) == 0);
+    assert_round_trip(emulator, rom_path, 2);
+
+    /* Some loops on, 2 of the 6 blocks are copied. */
+    while (emulator->hdma.length != 3 || !emulator->hdma.hblank_transfer) {
+        assert(emulator_step(emulator) == EMULATOR_OK);
+    }
+
+    static const uint8_t halfway[] = { 0x03, 1, 0, 1 };
+
+    capture(emulator, &state);
+    assert(memcmp(hdma + 4, halfway, sizeof(halfway)) == 0);
+
+    for (unsigned i = 0; i < 300; i++) {
+        assert(emulator_step(emulator) == EMULATOR_OK);
+
+        if (i % 10 == 0) {
+            assert_round_trip(emulator, rom_path, 1);
+        }
+    }
+
+    emulator_destroy(emulator);
+    rom_cgb_flag = 0x00;
+    model = EMULATOR_MODEL_DMG;
+}
+
 /* A CGB goes on as exactly as a DMG, in both modes. */
 static void test_cgb_goes_on_alike(void)
 {
@@ -1284,6 +1346,7 @@ int main(void)
     test_other_model_is_refused();
     test_cgb_goes_on_alike();
     test_speed_switch_is_saved();
+    test_hdma_is_saved();
     test_truncation_at_every_length();
     test_failed_save_keeps_the_old_file();
     test_status_strings();
