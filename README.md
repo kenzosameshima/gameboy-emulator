@@ -59,7 +59,7 @@ A bus access therefore sees the machine as it is after all the earlier M-cycles 
 - `emulator_run_cycles(n)` runs for a T-cycle budget. `emulator_run()` runs until stopped, stalled, or an error occurs. `emulator_stop()` is async-signal-safe and can be called from the serial callback. A request made before the loop starts is not lost: the next run returns immediately and consumes it.
 - Typed results (`EmulatorStatus`) instead of bare integers. `EMULATOR_OK` is zero.
 - An undefined opcode reports the exact instruction through `emulator_get_fault()` (PC of the opcode and the opcode itself).
-- `EMULATOR_STALLED` reports a CPU halted with nothing able to wake it (HALT with `IE = 0`, or STOP), instead of spinning forever. The rule lives in `cpu_is_stalled()`, next to the wake rules in `cpu_step()`.
+- `EMULATOR_STALLED` reports a CPU halted with nothing able to wake it (HALT with `IE = 0`), instead of spinning forever. STOP is never reported, because a button press can end it. The rule lives in `cpu_is_stalled()`, next to the wake rules in `cpu_step()`.
 - `emulator_set_serial_output()` receives every byte the program sends over the serial port.
 - Loading a ROM resets CPU, Memory, Timer, Serial, interrupt state, and the cycle counter. A failed load preserves the previously loaded Cartridge.
 
