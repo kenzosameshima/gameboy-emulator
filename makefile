@@ -36,7 +36,9 @@ LDFLAGS =
 
 # Sanitizer build: make clean && make SANITIZE=1 test
 ifdef SANITIZE
-CFLAGS += -fsanitize=address,undefined -fno-omit-frame-pointer
+# Undefined behaviour ends the run, so that a test cannot pass with it.
+CFLAGS += -fsanitize=address,undefined -fno-sanitize-recover=all \
+	  -fno-omit-frame-pointer
 LDFLAGS += -fsanitize=address,undefined
 endif
 
