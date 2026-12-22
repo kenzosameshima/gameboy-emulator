@@ -55,6 +55,7 @@ static const Field left_out[] = {
     FIELD(ppu.speed),
     FIELD(memory.hardware),
     FIELD(serial.hardware),
+    FIELD(apu.hardware),
     FIELD(speed.hardware),
     FIELD(hdma.bus),
     FIELD(hdma.ppu),

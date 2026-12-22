@@ -115,6 +115,9 @@ static BusRegion bus_decode(uint16_t address)
         (address >= MEM_FF72_ADDRESS && address <= MEM_FF75_ADDRESS)) {
         return BUS_REGION_CGB_MEMORY;
     }
+    if (address >= APU_PCM12_ADDRESS && address <= APU_PCM34_ADDRESS) {
+        return BUS_REGION_APU;
+    }
     if (address == INTERRUPT_ENABLE_ADDRESS) {
         return BUS_REGION_IE;
     }

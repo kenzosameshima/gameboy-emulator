@@ -57,6 +57,7 @@ typedef struct Bus {
  * FF6C      OPRI, the sprite priority mode (CGB)
  * FF70      SVBK, the work RAM bank (CGB)
  * FF72-FF75 undocumented registers (CGB)
+ * FF76-FF77 PCM12 and PCM34, the sound channels' output (CGB)
  * FF80-FFFE high RAM
  * FFFF      interrupt enable (IE)
  * Everything else (FEA0-FEFF and the unused I/O addresses) reads 0xFF and

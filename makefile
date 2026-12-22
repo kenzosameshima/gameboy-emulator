@@ -249,7 +249,7 @@ blargg: $(SCREEN_TEST)
 cgb-acid2: $(SCREEN_TEST)
 	tools/testroms.sh cgb-acid2 $(SCREEN_TEST)
 
-# Blargg's interrupt_time on a Game Boy Color, at both CPU speeds.
+# Blargg's interrupt_time, at both CPU speeds, and cgb_sound on a Game Boy Color.
 blargg-cgb: $(SCREEN_TEST)
 	tools/testroms.sh blargg-cgb $(SCREEN_TEST)
 

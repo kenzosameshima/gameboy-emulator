@@ -3,16 +3,7 @@
 # exits 1 only for a failure that is not listed here, and reports listed ROMs
 # that now pass: delete their lines.
 #
-# Baseline when the CGB model was added: 83 of 86 ROMs pass.
-
-# Reads registers only the CGB has. FF76 and FF77 (PCM12, PCM34) are not
-# implemented: they read FF and must read 00. Every other register it checks is
-# right, and with those two read as 00 the ROM passes.
-misc/boot_hwio-C.gb
-
-# Writes such registers and reads them back. It stops at FF76, for the same
-# reason, and passes with those two read as 00.
-misc/bits/unused_hwio-C.gb
+# 85 of 86 ROMs pass.
 
 # On a CGB the mode 2 STAT interrupt of line 144 comes one M-cycle before the
 # VBlank interrupt. The PPU still has the DMG's timing.

@@ -1,2 +1,2 @@
 # Blargg ROMs that are known to fail on a Game Boy Color, one path per line
-# relative to the release. The one that runs passes. See tools/testroms.sh.
+# relative to the release. Both that run pass. See tools/testroms.sh.

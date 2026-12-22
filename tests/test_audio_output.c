@@ -23,6 +23,7 @@ enum {
     FRAME_TICK = 8192
 };
 
+static const HardwareMode hardware = HARDWARE_DMG;
 static Apu apu;
 static AudioOutput output;
 
@@ -53,7 +54,7 @@ static void write(uint16_t address, uint8_t value)
  * with no rate. */
 static void fresh(void)
 {
-    apu_init(&apu);
+    apu_init(&apu, &hardware);
     audio_output_init(&output, &apu);
     interrupts_init(&timer_interrupts);
     timer_init(&timer, &timer_interrupts);

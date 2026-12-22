@@ -21,6 +21,9 @@ enum {
 
 static Apu apu;
 
+/* The console, a DMG but in the tests that change it. */
+static HardwareMode hardware = HARDWARE_DMG;
+
 /* The frame sequencer is clocked from the system counter. As the Emulator
  * does, each M-cycle steps a real Timer and hands the APU the counter bits
  * that fell. */
@@ -64,7 +67,7 @@ static bool channel_on(unsigned channel)
  * sequencer at step 0, and a counter that starts a tick from zero. */
 static void fresh(void)
 {
-    apu_init(&apu);
+    apu_init(&apu, &hardware);
     counter_at(0);
     write(APU_NR52_ADDRESS, 0x00);
     write(APU_NR52_ADDRESS, 0x80);
@@ -72,7 +75,7 @@ static void fresh(void)
 
 static void test_registers_after_the_boot_rom(void)
 {
-    apu_init(&apu);
+    apu_init(&apu, &hardware);
 
     static const struct {
         uint16_t address;
@@ -716,6 +719,215 @@ static void test_wave_fetch_timing(void)
     }
 }
 
+/*
+ * What a CGB does otherwise, whatever it runs. Expected values come from Pan
+ * Docs ("Audio registers", "Audio details") and from Blargg's cgb_sound ROMs,
+ * named with each test.
+ */
+static const HardwareMode cgb_modes[] = {
+    HARDWARE_CGB, HARDWARE_CGB_COMPATIBILITY
+};
+
+enum { CGB_MODES = sizeof(cgb_modes) / sizeof(cgb_modes[0]) };
+
+/* 09-wave read while on: the CPU gets the byte being played, at any time and
+ * whatever the address. */
+static void test_cgb_wave_ram_while_playing(void)
+{
+    /* Bytes 0, 0 and 1 are played at these times; see
+     * start_wave_with_period_6(). A DMG gives FF at the first and the last. */
+    static const struct {
+        unsigned cycles;
+        unsigned byte;
+    } reads[] = { { 8, 0 }, { 12, 0 }, { 20, 1 } };
+
+    for (size_t mode = 0; mode < CGB_MODES; mode++) {
+        hardware = cgb_modes[mode];
+
+        for (size_t i = 0; i < sizeof(reads) / sizeof(reads[0]); i++) {
+            unsigned playing = reads[i].byte;
+
+            start_wave_with_period_6();
+            run(reads[i].cycles);
+            assert(read(APU_WAVE_RAM_START) == (uint8_t)(0x11 * playing + 1));
+            assert(read(APU_WAVE_RAM_START + 9) ==
+                   (uint8_t)(0x11 * playing + 1));
+
+            /* A write lands there too. */
+            write(APU_WAVE_RAM_START + 7, 0xAB);
+            write(APU_NR30_ADDRESS, 0x00);
+
+            for (unsigned byte = 0; byte < APU_WAVE_RAM_SIZE; byte++) {
+                assert(read((uint16_t)(APU_WAVE_RAM_START + byte)) ==
+                       (byte == playing ? 0xAB : (uint8_t)(0x11 * byte + 1)));
+            }
+        }
+    }
+
+    hardware = HARDWARE_DMG;
+}
+
+/* 10-wave trigger while on: no retrigger damages wave RAM. The two positions
+ * are those that do so on a DMG; see test_retrigger_corrupts_wave_ram(). */
+static void test_cgb_retrigger_keeps_wave_ram(void)
+{
+    static const uint8_t positions[] = { 5, 17 };
+
+    for (size_t mode = 0; mode < CGB_MODES; mode++) {
+        hardware = cgb_modes[mode];
+
+        for (size_t i = 0; i < sizeof(positions); i++) {
+            start_wave_with_period_6();
+            apu.channel[2].position = positions[i];
+            apu.channel[2].timer = 2;
+            write(APU_NR34_ADDRESS, 0x87);
+
+            for (unsigned byte = 0; byte < APU_WAVE_RAM_SIZE; byte++) {
+                assert(apu.wave_ram[byte] == (uint8_t)(0x11 * byte + 1));
+            }
+        }
+    }
+
+    hardware = HARDWARE_DMG;
+}
+
+/* 08-len ctr during power and 11-regs after power: powering off clears the
+ * length counters, and writes to them are ignored until it is on again. */
+static void test_cgb_power_off_clears_the_lengths(void)
+{
+    static const struct {
+        uint16_t length;
+        uint16_t dac;
+        uint8_t dac_on;
+        uint16_t control;
+    } channels[] = {
+        { APU_NR11_ADDRESS, APU_NR12_ADDRESS, 0xF0, APU_NR14_ADDRESS },
+        { APU_NR21_ADDRESS, APU_NR22_ADDRESS, 0xF0, APU_NR24_ADDRESS },
+        { APU_NR31_ADDRESS, APU_NR30_ADDRESS, 0x80, APU_NR34_ADDRESS },
+        { APU_NR41_ADDRESS, APU_NR42_ADDRESS, 0xF0, APU_NR44_ADDRESS }
+    };
+
+    for (size_t mode = 0; mode < CGB_MODES; mode++) {
+        hardware = cgb_modes[mode];
+
+        for (unsigned channel = 0; channel < 4; channel++) {
+            /* Length 1, once before powering off and once while off. */
+            fresh();
+            write(channels[channel].length, 0xFF);
+            write(APU_NR52_ADDRESS, 0x00);
+            write(channels[channel].length, 0xFF);
+            assert(apu.channel[channel].length == 0);
+            write(APU_NR52_ADDRESS, 0x80);
+
+            /* The trigger finds 0 and so loads the longest. */
+            write(channels[channel].dac, channels[channel].dac_on);
+            write(channels[channel].control, 0xC0);
+            run((channel == 2 ? 2 * 255 : 2 * 63) * FRAME_TICK);
+            assert(channel_on(channel));
+            run(FRAME_TICK);
+            assert(!channel_on(channel));
+        }
+    }
+
+    hardware = HARDWARE_DMG;
+}
+
+/* Wave RAM takes writes while the APU is off, on a CGB too (Pan Docs). */
+static void test_cgb_wave_ram_while_off(void)
+{
+    hardware = HARDWARE_CGB;
+    fresh();
+    write(APU_NR52_ADDRESS, 0x00);
+    write(APU_WAVE_RAM_START + 3, 0xAB);
+    assert(read(APU_WAVE_RAM_START + 3) == 0xAB);
+    write(APU_NR52_ADDRESS, 0x80);
+    assert(read(APU_WAVE_RAM_START + 3) == 0xAB);
+    hardware = HARDWARE_DMG;
+}
+
+/*
+ * PCM12 and PCM34 hold what each channel puts out now, 0 to 15: channels 1 and
+ * 3 in the low nibble, 2 and 4 in the high one (Pan Docs, "Audio details").
+ */
+static void test_pcm_registers(void)
+{
+    for (size_t mode = 0; mode < CGB_MODES; mode++) {
+        hardware = cgb_modes[mode];
+        fresh();
+        assert(read(APU_PCM12_ADDRESS) == 0x00);
+        assert(read(APU_PCM34_ADDRESS) == 0x00);
+
+        /* Duty 3 is 01111110: low in step 0 and high in steps 1 to 6. A step
+         * is 4 cycles long at frequency 7FF. */
+        write(APU_NR11_ADDRESS, 0xC0);
+        write(APU_NR12_ADDRESS, 0xA0);
+        write(APU_NR13_ADDRESS, 0xFF);
+        write(APU_NR14_ADDRESS, 0x87);
+        assert(read(APU_PCM12_ADDRESS) == 0x00);
+        run(4);
+        assert(read(APU_PCM12_ADDRESS) == 0x0A);
+        run(24);                     /* step 7 */
+        assert(read(APU_PCM12_ADDRESS) == 0x00);
+        run(8);                      /* step 1 again */
+        assert(read(APU_PCM12_ADDRESS) == 0x0A);
+
+        /* Channel 2, at the slowest frequency, so that channel 1 can come
+         * round to the same step while it stays in step 1. */
+        write(APU_NR21_ADDRESS, 0xC0);
+        write(APU_NR22_ADDRESS, 0x50);
+        write(APU_NR24_ADDRESS, 0x80);
+        run(8192);
+        assert(read(APU_PCM12_ADDRESS) == 0x5A);
+
+        /* NR50 and NR51 come after it, and a write does nothing. */
+        write(APU_NR50_ADDRESS, 0x00);
+        write(APU_NR51_ADDRESS, 0x00);
+        write(APU_PCM12_ADDRESS, 0xFF);
+        assert(read(APU_PCM12_ADDRESS) == 0x5A);
+
+        /* A channel that is off gives 0. */
+        write(APU_NR12_ADDRESS, 0x00);
+        assert(read(APU_PCM12_ADDRESS) == 0x50);
+
+        /* The wave channel's samples are C and 3 in turn. The first one it
+         * reads is sample 1; at half volume it gives 1. */
+        for (unsigned byte = 0; byte < APU_WAVE_RAM_SIZE; byte++) {
+            write((uint16_t)(APU_WAVE_RAM_START + byte), 0xC3);
+        }
+
+        write(APU_NR30_ADDRESS, 0x80);
+        write(APU_NR32_ADDRESS, 0x20);
+        write(APU_NR33_ADDRESS, 0xFE);
+        write(APU_NR34_ADDRESS, 0x87);      /* 4 cycles a sample */
+        run(12);
+        assert(read(APU_PCM34_ADDRESS) == 0x03);
+        run(4);
+        assert(read(APU_PCM34_ADDRESS) == 0x0C);
+        write(APU_NR32_ADDRESS, 0x40);
+        assert(read(APU_PCM34_ADDRESS) == 0x06);
+
+        /* The noise starts with all ones, which is low, and is high once a 0
+         * has come down to bit 0, after 15 shifts of 8 cycles. */
+        write(APU_NR42_ADDRESS, 0x70);
+        write(APU_NR44_ADDRESS, 0x80);
+        assert((read(APU_PCM34_ADDRESS) & 0xF0) == 0x00);
+        run(8 * 14);
+        assert((read(APU_PCM34_ADDRESS) & 0xF0) == 0x00);
+        run(8);
+        assert((read(APU_PCM34_ADDRESS) & 0xF0) == 0x70);
+
+        write(APU_NR52_ADDRESS, 0x00);
+        assert(read(APU_PCM12_ADDRESS) == 0x00);
+        assert(read(APU_PCM34_ADDRESS) == 0x00);
+    }
+
+    /* A DMG has neither. */
+    hardware = HARDWARE_DMG;
+    fresh();
+    assert(read(APU_PCM12_ADDRESS) == 0xFF);
+    assert(read(APU_PCM34_ADDRESS) == 0xFF);
+}
+
 /* The channels take any step: 2 T-cycles is an M-cycle of a CGB in double
  * speed. The first fetch, at cycle 12, is met at the end of the 6th step. */
 static void test_steps_of_2(void)
@@ -762,6 +974,11 @@ int main(void)
     test_power_on_restarts_the_sequencer();
     test_wave_fetch_timing();
     test_steps_of_2();
+    test_cgb_wave_ram_while_playing();
+    test_cgb_retrigger_keeps_wave_ram();
+    test_cgb_power_off_clears_the_lengths();
+    test_cgb_wave_ram_while_off();
+    test_pcm_registers();
 
     printf("APU tests passed!\n");
 
