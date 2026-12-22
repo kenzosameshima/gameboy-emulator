@@ -6,6 +6,7 @@
 #include <stddef.h>
 
 #include <cycles.h>
+#include <state_io.h>
 
 typedef enum {
     CARTRIDGE_MAPPER_NONE,
@@ -179,5 +180,11 @@ void cartridge_step(Cartridge *cartridge, CpuCycles cycles);
 /* A000-BFFF. Reads 0xFF and ignores writes without enabled RAM. */
 uint8_t cartridge_read_ram(const Cartridge *cartridge, uint16_t address);
 void cartridge_write_ram(Cartridge *cartridge, uint16_t address, uint8_t value);
+
+/*
+ * The mapper registers, the MBC3 clock and the RAM. The rest of a Cartridge
+ * follows from its ROM, which must be the one the state was saved with.
+ */
+void cartridge_sync_state(Cartridge *cartridge, StateIo *io);
 
 #endif

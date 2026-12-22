@@ -76,3 +76,16 @@ void dma_step(Dma *dma, CpuCycles cycles)
         dma_tick(dma);
     }
 }
+
+void dma_sync_state(Dma *dma, StateIo *io)
+{
+    state_u8(io, &dma->register_value);
+    state_bool(io, &dma->copying);
+    state_u8(io, &dma->active_page);
+    state_u8(io, &dma->copied);
+    state_require(io, dma->copied <= DMA_BYTES);
+    state_require(io, !dma->copying || dma->copied < DMA_BYTES);
+    state_u8(io, &dma->startup);
+    state_require(io, dma->startup <= DMA_STARTUP_CYCLES);
+    state_u8(io, &dma->requested_page);
+}

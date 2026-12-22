@@ -111,10 +111,22 @@ static void mbc5_write_ram(
     cartridge->ram[mbc5_ram_offset(cartridge, address)] = value;
 }
 
+static void mbc5_sync_state(Cartridge *cartridge, StateIo *io)
+{
+    Mbc5State *mbc5 = &cartridge->state.mbc5;
+
+    state_bool(io, &mbc5->ram_enabled);
+    state_u16(io, &mbc5->rom_bank);
+    state_require(io, mbc5->rom_bank <= 0x1FF);
+    state_u8(io, &mbc5->ram_bank);
+    state_require(io, mbc5->ram_bank <= 0x0F);
+}
+
 const MapperOps MAPPER_MBC5 = {
     .reset = mbc5_reset,
     .read_rom = mbc5_read_rom,
     .write_rom = mbc5_write_rom,
     .read_ram = mbc5_read_ram,
-    .write_ram = mbc5_write_ram
+    .write_ram = mbc5_write_ram,
+    .sync_state = mbc5_sync_state
 };

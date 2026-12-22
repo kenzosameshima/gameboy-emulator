@@ -6,6 +6,7 @@
 
 #include <cycles.h>
 #include <interrupts.h>
+#include <state_io.h>
 
 enum {
     TIMER_DIV_ADDRESS = 0xFF04,
@@ -64,5 +65,7 @@ void timer_step(Timer *timer, CpuCycles cycles);
  * for bits 2 and above.
  */
 CounterEdges timer_take_falling_edges(Timer *timer);
+
+void timer_sync_state(Timer *timer, StateIo *io);
 
 #endif

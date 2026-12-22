@@ -1,0 +1,935 @@
+/*
+ * Save states through the emulator.h interface: a machine that is saved and
+ * loaded into another emulator goes on exactly as the original does, whatever
+ * it was in the middle of, and a file that cannot be loaded changes nothing.
+ *
+ * emulator_internal.h is used only to check that a test really reached the
+ * moment it is about.
+ */
+
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 200809L     /* truncate() */
+#endif
+
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
+
+#include "../src/emulator_internal.h"
+#include "test_util.h"
+
+enum {
+    AUDIO_RATE = 48000,
+    AUDIO_FRAMES = 4096,
+    SCREEN_SIZE = EMULATOR_SCREEN_WIDTH * EMULATOR_SCREEN_HEIGHT,
+
+    HEADER_SIZE = 28,
+    ROM_ONLY_PAYLOAD_SIZE = 40052,
+    MAX_STATE_SIZE = 0x40000,
+
+    ROM_SIZE = 0x10000,
+    ROM_BANK = 0x4000,
+    SMALL_ROM_SIZE = 0x200,
+    HEADER_TYPE = 0x0147,
+    HEADER_RAM_SIZE = 0x0149,
+    RAM_CODE_32K = 0x03,
+
+    TYPE_ROM_ONLY = 0x00,
+    TYPE_MBC1_RAM_BATTERY = 0x03,
+    TYPE_MBC2_BATTERY = 0x06,
+    TYPE_MBC3_TIMER_RAM_BATTERY = 0x10,
+    TYPE_MBC5_RAM_BATTERY = 0x1B
+};
+
+static const char *rom_path = "test_save_state_rom.gb";
+static const char *state_path = "test_save_state.state";
+static const char *other_path = "test_save_state_other.state";
+
+typedef struct File {
+    uint8_t data[MAX_STATE_SIZE];
+    size_t size;
+} File;
+
+static void read_file(const char *path, File *out)
+{
+    FILE *file = fopen(path, "rb");
+
+    assert(file != NULL);
+    out->size = fread(out->data, 1, sizeof(out->data), file);
+    assert(out->size < sizeof(out->data));
+    assert(fclose(file) == 0);
+}
+
+static void truncate_file(const char *path, size_t size)
+{
+#ifdef _WIN32
+    int file = _open(path, _O_RDWR | _O_BINARY);
+
+    assert(file >= 0);
+    assert(_chsize(file, (long)size) == 0);
+    assert(_close(file) == 0);
+#else
+    assert(truncate(path, (off_t)size) == 0);
+#endif
+}
+
+static bool same_file(const File *a, const File *b)
+{
+    return a->size == b->size && memcmp(a->data, b->data, a->size) == 0;
+}
+
+/* The machine's state as the bytes a save of it writes. */
+static void capture(Emulator *emulator, File *out)
+{
+    remove(other_path);
+    assert(emulator_save_state(emulator, other_path) == EMULATOR_OK);
+    read_file(other_path, out);
+}
+
+static Emulator *boot(const char *path)
+{
+    Emulator *emulator = emulator_create();
+
+    assert(emulator != NULL);
+    assert(emulator_load_rom(emulator, path) == EMULATOR_OK);
+
+    return emulator;
+}
+
+/* A HALT with no interrupt enabled is a machine to compare like any other. */
+static void run_frame(Emulator *emulator)
+{
+    EmulatorStatus status = emulator_run_frame(emulator);
+
+    assert(status == EMULATOR_OK || status == EMULATOR_STALLED);
+}
+
+/* Runs both machines and compares everything they put out on the way. */
+static void assert_same_future(Emulator *a, Emulator *b, unsigned frames)
+{
+    static int16_t sound_a[AUDIO_FRAMES * 2];
+    static int16_t sound_b[AUDIO_FRAMES * 2];
+    static File state_a;
+    static File state_b;
+
+    for (unsigned i = 0; i < frames; i++) {
+        run_frame(a);
+        run_frame(b);
+
+        assert(emulator_cycles(a) == emulator_cycles(b));
+        assert(emulator_frame_count(a) == emulator_frame_count(b));
+        assert(memcmp(emulator_framebuffer(a), emulator_framebuffer(b),
+                      SCREEN_SIZE) == 0);
+
+        size_t count = emulator_take_audio(a, sound_a, AUDIO_FRAMES);
+
+        assert(count < AUDIO_FRAMES);
+        assert(emulator_take_audio(b, sound_b, AUDIO_FRAMES) == count);
+        assert(memcmp(sound_a, sound_b, count * 2 * sizeof(sound_a[0])) == 0);
+    }
+
+    capture(a, &state_a);
+    capture(b, &state_b);
+    assert(same_file(&state_a, &state_b));
+}
+
+/*
+ * Saves `original`, loads it into an emulator that has already run something
+ * else, and checks that both go on alike. A load starts a new audio sample,
+ * so the original starts one there too.
+ */
+static void assert_round_trip(
+    Emulator *original,
+    const char *path,
+    unsigned frames
+)
+{
+    Emulator *copy = boot(path);
+
+    emulator_set_audio_sample_rate(copy, AUDIO_RATE);
+    run_frame(copy);
+    run_frame(copy);
+
+    assert(emulator_save_state(original, state_path) == EMULATOR_OK);
+    emulator_set_audio_sample_rate(original, AUDIO_RATE);
+    assert(emulator_load_state(copy, state_path) == EMULATOR_OK);
+    assert_same_future(original, copy, frames);
+
+    emulator_destroy(copy);
+}
+
+static void test_roms_go_on_alike(void)
+{
+    static const struct {
+        const char *path;
+        unsigned frames;    /* before each of the three saves */
+    } roms[] = {
+        { "roms/cpu_instrs.gb", 40 },
+        { "roms/02-interrupts.gb", 5 },
+        { "roms/mem_timing.gb", 15 },
+        { "roms/dmg-acid2.gb", 3 },
+        { "roms/dmg_sound/03-trigger.gb", 30 },
+        { "roms/dmg_sound/09-wave read while on.gb", 30 }
+    };
+
+    for (size_t i = 0; i < sizeof(roms) / sizeof(roms[0]); i++) {
+        Emulator *emulator = boot(roms[i].path);
+
+        for (unsigned save = 0; save < 3; save++) {
+            for (unsigned frame = 0; frame < roms[i].frames; frame++) {
+                run_frame(emulator);
+            }
+
+            /* Not on a frame boundary. */
+            EmulatorStatus status = emulator_run_cycles(emulator, 12345);
+
+            assert(status == EMULATOR_OK || status == EMULATOR_STALLED);
+            assert_round_trip(emulator, roms[i].path, 10);
+        }
+
+        emulator_destroy(emulator);
+    }
+}
+
+/* ---- Generated ROMs ---- */
+
+typedef struct SerialLog {
+    uint8_t bytes[4096];
+    size_t length;
+} SerialLog;
+
+static void log_serial(void *context, uint8_t byte)
+{
+    SerialLog *log = context;
+
+    if (log->length < sizeof(log->bytes)) {
+        log->bytes[log->length++] = byte;
+    }
+}
+
+/*
+ * Writes a ROM with `code` at 0150, a RETI at every interrupt vector and each
+ * bank's number in its first byte. A ROM without a mapper is only 512 bytes
+ * long: every load works out its checksum, and some tests load thousands of
+ * times.
+ */
+static void write_rom(uint8_t type, const uint8_t *code, size_t size)
+{
+    static uint8_t rom[ROM_SIZE];
+    static const uint8_t entry[] = { 0xC3, 0x50, 0x01 };
+
+    memset(rom, 0, sizeof(rom));
+
+    for (uint8_t bank = 0; bank < ROM_SIZE / ROM_BANK; bank++) {
+        rom[bank * (size_t)ROM_BANK] = bank;
+    }
+
+    for (size_t vector = 0x40; vector <= 0x60; vector += 8) {
+        rom[vector] = 0xD9;
+    }
+
+    memcpy(rom + 0x0100, entry, sizeof(entry));
+    assert(0x0150 + size <= SMALL_ROM_SIZE);
+    memcpy(rom + 0x0150, code, size);
+    rom[HEADER_TYPE] = type;
+    rom[HEADER_RAM_SIZE] = type == TYPE_ROM_ONLY ? 0 : RAM_CODE_32K;
+    test_write_file(rom_path, rom,
+                    type == TYPE_ROM_ONLY ? SMALL_ROM_SIZE : ROM_SIZE);
+}
+
+/* The things a machine can be in the middle of between two instructions. */
+typedef enum Moment {
+    MOMENT_DRAWING,
+    MOMENT_LOGGED_WRITE,
+    MOMENT_RENDER_PENDING,
+    MOMENT_LCD_OFF,
+    MOMENT_FIRST_LINE,
+    MOMENT_DMA_WAITING,
+    MOMENT_DMA_COPYING,
+    MOMENT_HALTED,
+    MOMENT_HALT_BUG,
+    MOMENT_EI_PENDING,
+    MOMENT_SERIAL,
+    MOMENT_TIMA_RELOAD,
+    MOMENT_TIMA_RELOADED,
+    MOMENT_LATE_INTERRUPT,
+    MOMENT_COUNT
+} Moment;
+
+static bool in_moment(const Emulator *emulator, Moment moment)
+{
+    switch (moment) {
+        case MOMENT_DRAWING:
+            return emulator->ppu.mode == PPU_MODE_DRAWING;
+
+        case MOMENT_LOGGED_WRITE:
+            return emulator->ppu.mode == PPU_MODE_DRAWING &&
+                   emulator->ppu.write_count > 0;
+
+        case MOMENT_RENDER_PENDING:
+            return emulator->ppu.render_pending;
+
+        case MOMENT_LCD_OFF:
+            return (emulator->ppu.lcdc & PPU_LCDC_LCD_ENABLE) == 0;
+
+        case MOMENT_FIRST_LINE:
+            return emulator->ppu.pre_draw;
+
+        case MOMENT_DMA_WAITING:
+            return emulator->dma.startup != 0;
+
+        case MOMENT_DMA_COPYING:
+            return emulator->dma.copying && emulator->dma.copied > 0;
+
+        case MOMENT_HALTED:
+            return emulator->cpu.halted;
+
+        case MOMENT_HALT_BUG:
+            return emulator->cpu.halt_bug;
+
+        case MOMENT_EI_PENDING:
+            return emulator->cpu.ime_enable_delay != 0;
+
+        case MOMENT_SERIAL:
+            return emulator->serial.transferring &&
+                   emulator->serial.bits_remaining < 8;
+
+        case MOMENT_TIMA_RELOAD:
+            return emulator->timer.reload_pending;
+
+        case MOMENT_TIMA_RELOADED:
+            return emulator->timer.reload_hold != 0;
+
+        case MOMENT_LATE_INTERRUPT:
+            return emulator->interrupts.late != 0;
+
+        case MOMENT_COUNT:
+            break;
+    }
+
+    return false;
+}
+
+/*
+ * Keeps every component busy: TIMA overflows every 64 cycles, SCX and BGP are
+ * written mid-line, and OAM DMA, a serial transfer and a sound start on every
+ * turn of the loop, which has an EI, a HALT and the HALT bug in it.
+ */
+static const uint8_t busy_program[] = {
+    0x31, 0xFE, 0xFF,               /* LD SP,FFFE */
+    0x3E, 0xFC, 0xE0, 0x06,         /* TMA = FC */
+    0x3E, 0x05, 0xE0, 0x07,         /* TAC = on, every 16 cycles */
+    0x3E, 0x0F, 0xE0, 0xFF,         /* IE = VBlank, STAT, timer, serial */
+    0x3E, 0x08, 0xE0, 0x41,         /* STAT interrupt on HBlank */
+    /* loop: */
+    0x3E, 0x81, 0xE0, 0x02,         /* start a serial transfer */
+    0x3E, 0x80, 0xE0, 0x46,         /* DMA from VRAM, so the ROM stays free */
+    0x3E, 0xF3, 0xE0, 0x12,         /* NR12 and NR14: trigger channel 1 */
+    0x3E, 0x87, 0xE0, 0x14,
+    0x04, 0x78, 0xE0, 0x43,         /* INC B; SCX = B */
+    0xE0, 0x47, 0xE0, 0x01,         /* BGP = SB = B */
+    0xFB, 0x00, 0x00,               /* EI; NOP; NOP */
+    0x76, 0x00,                     /* HALT */
+    0xF3,                           /* DI */
+    0xF0, 0x0F, 0xE6, 0x04,         /* wait for a timer request ... */
+    0x28, 0xFA,
+    0x76, 0x0C,                     /* ... HALT; INC C runs twice */
+    0x18, 0xD9                      /* JR loop */
+};
+
+/* The same with the LCD switched off and on. */
+static const uint8_t lcd_program[] = {
+    0x3E, 0x11, 0xE0, 0x40,         /* LCD off */
+    0x06, 0x20, 0x05, 0x20, 0xFD,   /* a delay */
+    0x3E, 0x91, 0xE0, 0x40,         /* LCD on */
+    0x06, 0xFF, 0x05, 0x20, 0xFD,
+    0x18, 0xEC
+};
+
+/*
+ * Runs one machine straight through and another that is saved and loaded into
+ * a different emulator after every single instruction. Whatever the state
+ * misses is lost at once, so the two would come apart.
+ */
+static void run_with_a_save_at_every_step(
+    const uint8_t *code,
+    size_t size,
+    unsigned steps,
+    unsigned seen[MOMENT_COUNT]
+)
+{
+    static File expected;
+    static File actual;
+
+    write_rom(TYPE_ROM_ONLY, code, size);
+
+    Emulator *straight = boot(rom_path);
+    Emulator *current = boot(rom_path);
+    Emulator *next = boot(rom_path);
+
+    for (unsigned step = 0; step < steps; step++) {
+        assert(emulator_step(straight) == EMULATOR_OK);
+        assert(emulator_step(current) == EMULATOR_OK);
+        /* Replacing a file makes some file systems flush it to the disk. */
+        remove(state_path);
+        assert(emulator_save_state(current, state_path) == EMULATOR_OK);
+        assert(emulator_load_state(next, state_path) == EMULATOR_OK);
+
+        for (Moment moment = 0; moment < MOMENT_COUNT; moment++) {
+            if (in_moment(straight, moment)) {
+                seen[moment]++;
+            }
+        }
+
+        Emulator *previous = current;
+
+        current = next;
+        next = previous;
+    }
+
+    capture(straight, &expected);
+    capture(current, &actual);
+    assert(same_file(&expected, &actual));
+    assert_round_trip(straight, rom_path, 3);
+
+    emulator_destroy(straight);
+    emulator_destroy(current);
+    emulator_destroy(next);
+}
+
+static void test_every_moment(void)
+{
+    unsigned seen[MOMENT_COUNT] = {0};
+
+    run_with_a_save_at_every_step(busy_program, sizeof(busy_program), 1500,
+                                  seen);
+    run_with_a_save_at_every_step(lcd_program, sizeof(lcd_program), 600,
+                                  seen);
+
+    for (Moment moment = 0; moment < MOMENT_COUNT; moment++) {
+        if (seen[moment] == 0) {
+            fprintf(stderr, "moment %d was never reached\n", (int)moment);
+        }
+
+        assert(seen[moment] > 0);
+    }
+}
+
+/* STOP is saved too, and a button still ends it. */
+static void test_stop(void)
+{
+    static const uint8_t code[] = {
+        0x3E, 0x10, 0xE0, 0x00,     /* select the buttons */
+        0xAF, 0xE0, 0x0F,           /* IF = 0 */
+        0x10, 0x00,                 /* STOP */
+        0x3E, 0x42, 0xE0, 0x01, 0x3E, 0x81, 0xE0, 0x02,     /* send 42 */
+        0x18, 0xFE
+    };
+    SerialLog log = {0};
+
+    write_rom(TYPE_ROM_ONLY, code, sizeof(code));
+
+    Emulator *emulator = boot(rom_path);
+
+    run_frame(emulator);
+    assert(emulator->cpu.stopped);
+    assert_round_trip(emulator, rom_path, 3);
+    assert(emulator_save_state(emulator, state_path) == EMULATOR_OK);
+    emulator_destroy(emulator);
+
+    emulator = boot(rom_path);
+    emulator_set_serial_output(emulator, log_serial, &log);
+    assert(emulator_load_state(emulator, state_path) == EMULATOR_OK);
+    run_frame(emulator);
+    assert(log.length == 0);
+    emulator_set_buttons(emulator, EMULATOR_BUTTON_A);
+    run_frame(emulator);
+    assert(log.length == 1 && log.bytes[0] == 0x42);
+    emulator_destroy(emulator);
+}
+
+/* The machine that stopped at an undefined opcode still says why. */
+static void test_fault(void)
+{
+    static const uint8_t code[] = { 0x00, 0xD3 };
+    EmulatorFault fault;
+
+    write_rom(TYPE_ROM_ONLY, code, sizeof(code));
+
+    Emulator *emulator = boot(rom_path);
+
+    assert(emulator_run_frame(emulator) == EMULATOR_ERROR_ILLEGAL_OPCODE);
+    assert(emulator_save_state(emulator, state_path) == EMULATOR_OK);
+    emulator_destroy(emulator);
+
+    emulator = boot(rom_path);
+    assert(!emulator_get_fault(emulator, &fault));
+    assert(emulator_load_state(emulator, state_path) == EMULATOR_OK);
+    assert(emulator_get_fault(emulator, &fault));
+    assert(fault.pc == 0x0151 && fault.opcode == 0xD3);
+    emulator_destroy(emulator);
+}
+
+/* ---- Mappers ---- */
+
+/*
+ * Turns the RAM on, picks ROM bank 3 and RAM bank 2, writes 5C to A000 and
+ * then, for ever, sends the byte at 4000 (the ROM bank's number) and the one
+ * at A000 over serial and adds 1 to A000. The state is saved in that loop.
+ */
+static const uint8_t mapper_program[] = {
+    0x3E, 0x0A, 0xEA, 0x00, 0x00,
+    0x3E, 0x03, 0xEA, 0x00, 0x21,   /* 2100: MBC2 wants address bit 8 set */
+    0x3E, 0x01, 0xEA, 0x00, 0x60,   /* MBC1: RAM banking on */
+    0x3E, 0x02, 0xEA, 0x00, 0x40,
+    0x3E, 0x5C, 0xEA, 0x00, 0xA0,
+    /* loop: */
+    0xFA, 0x00, 0x40, 0xE0, 0x01, 0x3E, 0x81, 0xE0, 0x02,
+    0xFA, 0x00, 0xA0, 0xE0, 0x01, 0x3E, 0x81, 0xE0, 0x02,
+    0xFA, 0x00, 0xA0, 0x3C, 0xEA, 0x00, 0xA0,
+    0x18, 0xE5
+};
+
+static void test_mappers(void)
+{
+    static const uint8_t types[] = {
+        TYPE_ROM_ONLY, TYPE_MBC1_RAM_BATTERY, TYPE_MBC2_BATTERY,
+        TYPE_MBC3_TIMER_RAM_BATTERY, TYPE_MBC5_RAM_BATTERY
+    };
+
+    for (size_t i = 0; i < sizeof(types); i++) {
+        write_rom(types[i], mapper_program, sizeof(mapper_program));
+
+        Emulator *emulator = boot(rom_path);
+        SerialLog before = {0};
+
+        emulator_set_serial_output(emulator, log_serial, &before);
+        assert(emulator_run_cycles(emulator, 5000) == EMULATOR_OK);
+
+        size_t sent = before.length;
+
+        assert(sent > 8);
+        assert(emulator_save_state(emulator, state_path) == EMULATOR_OK);
+        assert_round_trip(emulator, rom_path, 3);
+        emulator_destroy(emulator);
+
+        /* What the loaded machine reads through its mapper. */
+        SerialLog log = {0};
+
+        emulator = boot(rom_path);
+        emulator_set_serial_output(emulator, log_serial, &log);
+        assert(emulator_load_state(emulator, state_path) == EMULATOR_OK);
+        assert(emulator_run_cycles(emulator, 5000) == EMULATOR_OK);
+        assert(log.length > 8);
+
+        size_t bank_at = sent % 2;     /* bank, RAM, bank, ... */
+
+        for (size_t at = 0; at + 1 < log.length; at++) {
+            if (at % 2 == bank_at) {
+                /* The small ROM ends before 4000, and has no RAM either. */
+                assert(log.bytes[at] ==
+                       (types[i] == TYPE_ROM_ONLY ? 0xFF : 3));
+            } else if (types[i] == TYPE_ROM_ONLY) {
+                assert(log.bytes[at] == 0xFF);
+            } else {
+                /* The count goes on from the machine that was saved. MBC2 RAM
+                 * has 4 bits, and the others read as 1. */
+                size_t count = 0x5C + (sent + at) / 2;
+                uint8_t want = types[i] == TYPE_MBC2_BATTERY
+                    ? (uint8_t)(0xF0 | count) : (uint8_t)count;
+
+                assert(log.bytes[at] == want);
+            }
+        }
+
+        emulator_destroy(emulator);
+    }
+}
+
+/* The MBC3 clock goes on from the saved second and part of a second. */
+static void test_clock(void)
+{
+    /* Turn the clock on, select the seconds, then latch and send for ever. */
+    static const uint8_t code[] = {
+        0x3E, 0x0A, 0xEA, 0x00, 0x00,
+        0x3E, 0x08, 0xEA, 0x00, 0x40,
+        0xAF, 0xEA, 0x00, 0x60, 0x3C, 0xEA, 0x00, 0x60,
+        0xFA, 0x00, 0xA0, 0xE0, 0x01, 0x3E, 0x81, 0xE0, 0x02,
+        0x18, 0xED
+    };
+    enum { SECOND = 4194304 };
+    static SerialLog log;
+
+    write_rom(TYPE_MBC3_TIMER_RAM_BATTERY, code, sizeof(code));
+
+    Emulator *emulator = boot(rom_path);
+
+    assert(emulator_run_cycles(emulator, 2 * SECOND + SECOND / 2) ==
+           EMULATOR_OK);
+    assert(emulator_save_state(emulator, state_path) == EMULATOR_OK);
+    emulator_destroy(emulator);
+
+    emulator = boot(rom_path);
+    assert(emulator_load_state(emulator, state_path) == EMULATOR_OK);
+    emulator_set_serial_output(emulator, log_serial, &log);
+    assert(emulator_run_cycles(emulator, 1000) == EMULATOR_OK);
+    assert(log.length > 0 && log.bytes[log.length - 1] == 2);
+
+    /* Just short of the third second, and just past it. */
+    assert(emulator_run_cycles(emulator, SECOND / 2 - 5000) == EMULATOR_OK);
+    log.length = 0;
+    assert(emulator_run_cycles(emulator, 1000) == EMULATOR_OK);
+    assert(log.length > 0 && log.bytes[log.length - 1] == 2);
+    assert(emulator_run_cycles(emulator, 5000) == EMULATOR_OK);
+    log.length = 0;
+    assert(emulator_run_cycles(emulator, 1000) == EMULATOR_OK);
+    assert(log.length > 0 && log.bytes[log.length - 1] == 3);
+    emulator_destroy(emulator);
+}
+
+/* ---- What a state does not hold ---- */
+
+/* Sends P1 with the buttons selected, for ever. */
+static const uint8_t joypad_program[] = {
+    0x3E, 0x10, 0xE0, 0x00,
+    0xAF, 0xE0, 0x0F,
+    /* loop: */
+    0xF0, 0x00, 0xE0, 0x01, 0x3E, 0x81, 0xE0, 0x02,
+    0x18, 0xF6
+};
+
+static void test_held_buttons_belong_to_the_host(void)
+{
+    static SerialLog log;
+
+    write_rom(TYPE_ROM_ONLY, joypad_program, sizeof(joypad_program));
+
+    /* Saved with A held. */
+    Emulator *emulator = boot(rom_path);
+
+    run_frame(emulator);
+    emulator_set_buttons(emulator, EMULATOR_BUTTON_A);
+    run_frame(emulator);
+    assert(emulator_save_state(emulator, state_path) == EMULATOR_OK);
+
+    /* Loaded with nothing held: A is not stuck. */
+    emulator_set_buttons(emulator, 0);
+    assert(emulator_load_state(emulator, state_path) == EMULATOR_OK);
+    emulator_set_serial_output(emulator, log_serial, &log);
+    run_frame(emulator);
+    assert(log.length > 2 && log.bytes[log.length - 1] == 0xDF);
+
+    /* Loaded with A still held: no new press. */
+    emulator_set_buttons(emulator, EMULATOR_BUTTON_A);
+    assert(emulator_load_state(emulator, state_path) == EMULATOR_OK);
+    emulator->interrupts.interrupt_flag = 0;
+    emulator_set_buttons(emulator, EMULATOR_BUTTON_A);
+    assert((emulator->interrupts.interrupt_flag & INTERRUPT_JOYPAD) == 0);
+
+    /* Loaded with B held: B is down, and that is a press. */
+    emulator_set_buttons(emulator, 0);
+    run_frame(emulator);
+    emulator->interrupts.interrupt_flag = 0;
+    assert(emulator_save_state(emulator, state_path) == EMULATOR_OK);
+    emulator_set_buttons(emulator, EMULATOR_BUTTON_B);
+    assert(emulator_load_state(emulator, state_path) == EMULATOR_OK);
+    assert((emulator->interrupts.interrupt_flag & INTERRUPT_JOYPAD) != 0);
+    log.length = 0;
+    run_frame(emulator);
+    assert(log.length > 2 && log.bytes[log.length - 1] == 0xDD);
+
+    emulator_destroy(emulator);
+}
+
+static void test_queued_sound_is_dropped(void)
+{
+    static int16_t samples[AUDIO_FRAMES * 2];
+    Emulator *emulator = boot("roms/dmg-acid2.gb");
+
+    assert(emulator_save_state(emulator, state_path) == EMULATOR_OK);
+    emulator_set_audio_sample_rate(emulator, AUDIO_RATE);
+    run_frame(emulator);
+    assert(emulator_load_state(emulator, state_path) == EMULATOR_OK);
+    assert(emulator_take_audio(emulator, samples, AUDIO_FRAMES) == 0);
+
+    /* The rate is kept: about 48000 / 59.7 frames per picture. */
+    run_frame(emulator);
+    run_frame(emulator);
+
+    size_t count = emulator_take_audio(emulator, samples, AUDIO_FRAMES);
+
+    assert(count > 800 && count < 2000);
+    emulator_destroy(emulator);
+}
+
+/* A stop that was asked for before the load still ends the next run. */
+static void test_stop_request_survives(void)
+{
+    Emulator *emulator = boot("roms/dmg-acid2.gb");
+
+    assert(emulator_save_state(emulator, state_path) == EMULATOR_OK);
+    emulator_stop(emulator);
+    assert(emulator_load_state(emulator, state_path) == EMULATOR_OK);
+    assert(emulator_run_frame(emulator) == EMULATOR_OK);
+    assert(emulator_cycles(emulator) == 0);
+    emulator_destroy(emulator);
+}
+
+/* Loading an old state brings back the RAM of that time, and the next battery
+ * save writes it. */
+static void test_battery_ram_goes_back(void)
+{
+    static const char *save_path = "test_save_state.sav";
+    static File save;
+
+    write_rom(TYPE_MBC1_RAM_BATTERY, mapper_program, sizeof(mapper_program));
+
+    Emulator *emulator = boot(rom_path);
+
+    /* The program has written 5C and not gone round its loop yet. */
+    assert(emulator_run_cycles(emulator, 200) == EMULATOR_OK);
+    assert(emulator_save_state(emulator, state_path) == EMULATOR_OK);
+    assert(emulator_run_cycles(emulator, 50000) == EMULATOR_OK);
+    assert(emulator_save_battery(emulator, save_path, 0) == EMULATOR_OK);
+    read_file(save_path, &save);
+    assert(save.data[2 * 0x2000] != 0x5C);
+
+    assert(emulator_load_state(emulator, state_path) == EMULATOR_OK);
+    assert(emulator_save_battery(emulator, save_path, 0) == EMULATOR_OK);
+    read_file(save_path, &save);
+    assert(save.data[2 * 0x2000] == 0x5C);
+
+    emulator_destroy(emulator);
+    remove(save_path);
+}
+
+/* ---- The format ---- */
+
+/*
+ * The documented layout, with values worked out by hand. If the size changes,
+ * the format has: raise the version in src/emulator_state.c and update
+ * README.md.
+ */
+static void test_format(void)
+{
+    static File state;
+    static uint8_t rom[0x200];
+
+    rom[0x0100] = 0x18;
+    rom[0x0101] = 0xFE;
+    test_write_file(rom_path, rom, sizeof(rom));
+
+    Emulator *emulator = boot(rom_path);
+
+    capture(emulator, &state);
+    assert(state.size == HEADER_SIZE + ROM_ONLY_PAYLOAD_SIZE);
+    assert(memcmp(state.data, "GBSTATE\x1A", 8) == 0);
+
+    /* Version 1, then the ROM's size, 0x200. */
+    static const uint8_t numbers[12] = { 1, 0, 0, 0, 0, 2 };
+
+    assert(memcmp(state.data + 8, numbers, sizeof(numbers)) == 0);
+
+    /* The cycle counter, then the CPU as the boot ROM leaves it. */
+    static const uint8_t start[] = {
+        0, 0, 0, 0, 0, 0, 0, 0,
+        0x01, 0xB0, 0x00, 0x13, 0x00, 0xD8, 0x01, 0x4D,
+        0xFE, 0xFF, 0x00, 0x01
+    };
+
+    assert(memcmp(state.data + HEADER_SIZE, start, sizeof(start)) == 0);
+
+    /* The check value every description of CRC-32 gives. */
+    assert(state_crc32((const uint8_t *)"123456789", 9) == 0xCBF43926);
+
+    emulator_destroy(emulator);
+}
+
+/* ---- Files that are refused ---- */
+
+static void assert_refused(
+    Emulator *emulator,
+    const File *file,
+    EmulatorStatus want
+)
+{
+    static File before;
+    static File after;
+
+    capture(emulator, &before);
+    test_write_file(state_path, file->data, file->size);
+    assert(emulator_load_state(emulator, state_path) == want);
+    capture(emulator, &after);
+    assert(same_file(&before, &after));
+}
+
+static void test_refusals(void)
+{
+    static File good;
+    static File bad;
+
+    write_rom(TYPE_MBC1_RAM_BATTERY, mapper_program, sizeof(mapper_program));
+
+    Emulator *emulator = boot(rom_path);
+
+    assert(emulator_run_cycles(emulator, 100000) == EMULATOR_OK);
+    capture(emulator, &good);
+
+    /* Another moment, so that a load that half worked would show. */
+    assert(emulator_run_cycles(emulator, 123456) == EMULATOR_OK);
+
+    /* No file, one that cannot be read (a directory), a path that cannot be
+     * written. */
+    remove(state_path);
+    assert(emulator_load_state(emulator, state_path) == EMULATOR_NO_SAVE_FILE);
+    assert(emulator_load_state(emulator, "tests") == EMULATOR_ERROR_SAVE_IO);
+    assert(emulator_save_state(emulator, "no-such-dir/x.state") ==
+           EMULATOR_ERROR_SAVE_IO);
+
+    /* Not a state, an unknown version, a bad checksum, too long, empty. */
+    bad = good;
+    bad.data[0] ^= 1;
+    assert_refused(emulator, &bad, EMULATOR_ERROR_STATE_INVALID);
+    bad = good;
+    bad.data[8] = 2;
+    assert_refused(emulator, &bad, EMULATOR_ERROR_STATE_INVALID);
+    bad = good;
+    bad.data[good.size / 2] ^= 1;
+    assert_refused(emulator, &bad, EMULATOR_ERROR_STATE_INVALID);
+    bad = good;
+    bad.size++;
+    assert_refused(emulator, &bad, EMULATOR_ERROR_STATE_INVALID);
+    bad.size = 0;
+    assert_refused(emulator, &bad, EMULATOR_ERROR_STATE_INVALID);
+    emulator_destroy(emulator);
+
+    /* One byte of the ROM differs; then one with other RAM and size. */
+    static uint8_t rom[ROM_SIZE];
+    FILE *file = fopen(rom_path, "rb");
+
+    assert(file != NULL);
+    assert(fread(rom, 1, ROM_SIZE, file) == ROM_SIZE);
+    assert(fclose(file) == 0);
+    rom[ROM_SIZE - 1] ^= 1;
+    test_write_file(rom_path, rom, ROM_SIZE);
+    emulator = boot(rom_path);
+    assert_refused(emulator, &good, EMULATOR_ERROR_STATE_WRONG_ROM);
+    emulator_destroy(emulator);
+    emulator = boot("roms/dmg-acid2.gb");
+    assert_refused(emulator, &good, EMULATOR_ERROR_STATE_WRONG_ROM);
+
+    /* Arguments. */
+    assert(emulator_save_state(NULL, state_path) ==
+           EMULATOR_ERROR_INVALID_ARGUMENT);
+    assert(emulator_save_state(emulator, NULL) ==
+           EMULATOR_ERROR_INVALID_ARGUMENT);
+    assert(emulator_load_state(NULL, state_path) ==
+           EMULATOR_ERROR_INVALID_ARGUMENT);
+    assert(emulator_load_state(emulator, NULL) ==
+           EMULATOR_ERROR_INVALID_ARGUMENT);
+    emulator_destroy(emulator);
+
+    emulator = emulator_create();
+    assert(emulator_save_state(emulator, state_path) == EMULATOR_ERROR_NO_ROM);
+    assert(emulator_load_state(emulator, state_path) == EMULATOR_ERROR_NO_ROM);
+    emulator_destroy(emulator);
+}
+
+/* A state cut short at any length is refused, and changes nothing. */
+static void test_truncation_at_every_length(void)
+{
+    static File good;
+    static File before;
+    static File after;
+
+    write_rom(TYPE_ROM_ONLY, busy_program, sizeof(busy_program));
+
+    Emulator *emulator = boot(rom_path);
+
+    assert(emulator_run_cycles(emulator, 100000) == EMULATOR_OK);
+    assert(emulator_save_state(emulator, state_path) == EMULATOR_OK);
+    read_file(state_path, &good);
+    assert(emulator_run_cycles(emulator, 123456) == EMULATOR_OK);
+    capture(emulator, &before);
+
+    for (size_t size = good.size; size-- > 0;) {
+        truncate_file(state_path, size);
+        assert(emulator_load_state(emulator, state_path) ==
+               EMULATOR_ERROR_STATE_INVALID);
+    }
+
+    capture(emulator, &after);
+    assert(same_file(&before, &after));
+
+    /* The whole file still loads. */
+    test_write_file(state_path, good.data, good.size);
+    assert(emulator_load_state(emulator, state_path) == EMULATOR_OK);
+    capture(emulator, &after);
+    assert(same_file(&good, &after));
+    emulator_destroy(emulator);
+}
+
+/* A save that cannot be finished leaves the state that was there. */
+static void test_failed_save_keeps_the_old_file(void)
+{
+    static const char *temporary = "test_save_state.state.tmp";
+    static File before;
+    static File after;
+    Emulator *emulator = boot("roms/dmg-acid2.gb");
+
+    assert(emulator_save_state(emulator, state_path) == EMULATOR_OK);
+    read_file(state_path, &before);
+    run_frame(emulator);
+
+    /* A machine that breaks its own rules is not written. */
+    emulator->ppu.ly = PPU_LINES_PER_FRAME;
+    assert(emulator_save_state(emulator, state_path) ==
+           EMULATOR_ERROR_STATE_INVALID);
+    assert(fopen(temporary, "rb") == NULL);
+    read_file(state_path, &after);
+    assert(same_file(&before, &after));
+    emulator_destroy(emulator);
+}
+
+static void test_status_strings(void)
+{
+    assert(strstr(emulator_status_string(EMULATOR_ERROR_STATE_WRONG_ROM),
+                  "ROM") != NULL);
+    assert(strstr(emulator_status_string(EMULATOR_ERROR_STATE_INVALID),
+                  "version") != NULL);
+}
+
+int main(void)
+{
+    test_format();
+    test_roms_go_on_alike();
+    test_every_moment();
+    test_stop();
+    test_fault();
+    test_mappers();
+    test_clock();
+    test_held_buttons_belong_to_the_host();
+    test_queued_sound_is_dropped();
+    test_stop_request_survives();
+    test_battery_ram_goes_back();
+    test_refusals();
+    test_truncation_at_every_length();
+    test_failed_save_keeps_the_old_file();
+    test_status_strings();
+
+    remove(rom_path);
+    remove(state_path);
+    remove(other_path);
+
+    printf("Save state tests passed!\n");
+
+    return 0;
+}

@@ -413,3 +413,9 @@ void cartridge_write_ram(
         value
     );
 }
+
+void cartridge_sync_state(Cartridge *cartridge, StateIo *io)
+{
+    cartridge_mapper_ops(cartridge->mapper)->sync_state(cartridge, io);
+    state_bytes(io, cartridge->ram, cartridge->ram_size);
+}

@@ -55,6 +55,8 @@ BUILD = build
 # Everything except main.c: the machine core, shared by the game, the
 # tools and every test.
 CORE_SRC = src/emulator.c \
+	       src/emulator_state.c \
+	       src/state_io.c \
 	       src/cpu.c \
 	       src/cpu_alu.c \
 	       src/cpu_ops.c \

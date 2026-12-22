@@ -556,3 +556,38 @@ void cpu_write_r8(CPU *cpu, uint8_t index, uint8_t value)
             break;
     }
 }
+
+/*
+ * Save states
+ */
+
+void cpu_sync_state(CPU *cpu, StateIo *io)
+{
+    state_u8(io, &cpu->registers.a);
+    state_u8(io, &cpu->registers.f);
+    state_u8(io, &cpu->registers.b);
+    state_u8(io, &cpu->registers.c);
+    state_u8(io, &cpu->registers.d);
+    state_u8(io, &cpu->registers.e);
+    state_u8(io, &cpu->registers.h);
+    state_u8(io, &cpu->registers.l);
+    state_u16(io, &cpu->registers.sp);
+    state_u16(io, &cpu->registers.pc);
+
+    state_bool(io, &cpu->halted);
+    state_bool(io, &cpu->halt_bug);
+    state_bool(io, &cpu->stopped);
+    state_bool(io, &cpu->ime);
+    state_u8(io, &cpu->ime_enable_delay);
+    state_require(io, cpu->ime_enable_delay <= 2);
+
+    /* Kept, with the two below, for emulator_get_fault(). step_cycles is not:
+     * every step starts it at 0. */
+    uint8_t status = (uint8_t)cpu->step_status;
+
+    state_u8(io, &status);
+    state_require(io, status <= CPU_STEP_UNIMPLEMENTED_OPCODE);
+    cpu->step_status = (CpuStepStatus)status;
+    state_u16(io, &cpu->fault_pc);
+    state_u8(io, &cpu->fault_opcode);
+}

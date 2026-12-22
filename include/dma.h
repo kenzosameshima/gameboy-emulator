@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include <cycles.h>
+#include <state_io.h>
 
 typedef struct Bus Bus;
 typedef struct Ppu Ppu;
@@ -65,5 +66,7 @@ bool dma_is_copying(const Dma *dma);
 bool dma_source_is_vram(const Dma *dma);
 
 void dma_step(Dma *dma, CpuCycles cycles);
+
+void dma_sync_state(Dma *dma, StateIo *io);
 
 #endif

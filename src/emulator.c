@@ -486,6 +486,12 @@ const char *emulator_status_string(EmulatorStatus status)
 
         case EMULATOR_ERROR_SAVE_SIZE:
             return "the save file is not the size this cartridge saves";
+
+        case EMULATOR_ERROR_STATE_WRONG_ROM:
+            return "the save state was made with another ROM";
+
+        case EMULATOR_ERROR_STATE_INVALID:
+            return "the save state is damaged or in an unsupported version";
     }
 
     return "unknown status";

@@ -6,6 +6,7 @@
 
 #include <cycles.h>
 #include <interrupts.h>
+#include <state_io.h>
 
 enum {
     PPU_SCREEN_WIDTH = 160,
@@ -227,5 +228,7 @@ typedef enum PpuOamBug {
 void ppu_oam_bug(Ppu *ppu, PpuOamBug kind);
 
 void ppu_step(Ppu *ppu, CpuCycles cycles);
+
+void ppu_sync_state(Ppu *ppu, StateIo *io);
 
 #endif

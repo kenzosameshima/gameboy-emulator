@@ -6,6 +6,7 @@
 
 #include <cycles.h>
 #include <interrupts.h>
+#include <state_io.h>
 
 typedef struct Bus Bus;
 
@@ -105,5 +106,11 @@ CpuCycles cpu_step(CPU *cpu);
  * mirrors the wake rules in cpu_step().
  */
 bool cpu_is_stalled(const CPU *cpu);
+
+/*
+ * The CPU between two cpu_step() calls; not during one, when a tick handler
+ * or a bus access runs.
+ */
+void cpu_sync_state(CPU *cpu, StateIo *io);
 
 #endif

@@ -44,10 +44,17 @@ static void rom_only_write_ram(
     (void)value;
 }
 
+static void rom_only_sync_state(Cartridge *cartridge, StateIo *io)
+{
+    (void)cartridge;
+    (void)io;
+}
+
 const MapperOps MAPPER_ROM_ONLY = {
     .reset = rom_only_reset,
     .read_rom = rom_only_read_rom,
     .write_rom = rom_only_write_rom,
     .read_ram = rom_only_read_ram,
-    .write_ram = rom_only_write_ram
+    .write_ram = rom_only_write_ram,
+    .sync_state = rom_only_sync_state
 };

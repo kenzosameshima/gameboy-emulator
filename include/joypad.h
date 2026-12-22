@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #include <interrupts.h>
+#include <state_io.h>
 
 enum {
     JOYPAD_ADDRESS = 0xFF00
@@ -46,5 +47,11 @@ uint8_t joypad_read(const Joypad *joypad);
 void joypad_write(Joypad *joypad, uint8_t value);
 
 void joypad_set_pressed(Joypad *joypad, uint8_t pressed);
+
+/*
+ * All but the held keys, which are the front end's to report. After loading,
+ * call joypad_set_pressed() with the keys held now.
+ */
+void joypad_sync_state(Joypad *joypad, StateIo *io);
 
 #endif

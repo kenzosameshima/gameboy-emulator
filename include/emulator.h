@@ -50,14 +50,20 @@ typedef enum {
      * stalled: a button press ends it. Not an emulation error.
      */
     EMULATOR_STALLED,
-    /* Loading a battery save: there is no file yet, which is normal the
-     * first time and not an error. */
+    /* Loading a battery save or a save state: there is no file yet, which is
+     * normal the first time and not an error. */
     EMULATOR_NO_SAVE_FILE,
     /* The cartridge has no battery, so there is nothing to save or load. */
     EMULATOR_ERROR_NOT_BATTERY_BACKED,
+    /* A battery save or a save state could not be read or written. */
     EMULATOR_ERROR_SAVE_IO,
-    /* The save file is not the size this cartridge saves. */
-    EMULATOR_ERROR_SAVE_SIZE
+    /* The battery save is not the size this cartridge saves. */
+    EMULATOR_ERROR_SAVE_SIZE,
+    /* The save state was made with another ROM. */
+    EMULATOR_ERROR_STATE_WRONG_ROM,
+    /* The save state is damaged, not a save state at all, or in a version of
+     * the format this build does not read. */
+    EMULATOR_ERROR_STATE_INVALID
 } EmulatorStatus;
 
 typedef struct EmulatorFault {
@@ -169,7 +175,8 @@ bool emulator_is_running(
 bool emulator_is_stalled(const Emulator *emulator);
 
 
-/** T-cycles elapsed since the last ROM load. */
+/** T-cycles elapsed since the last ROM load, or in the machine a save state
+ * was loaded from. */
 uint64_t emulator_cycles(const Emulator *emulator);
 
 
@@ -205,7 +212,7 @@ bool emulator_get_unsupported_cartridge_type(
 const uint8_t *emulator_framebuffer(const Emulator *emulator);
 
 
-/** Frames completed (VBlank entered) since the last ROM load. */
+/** Frames completed (VBlank entered), counted as emulator_cycles() is. */
 uint64_t emulator_frame_count(const Emulator *emulator);
 
 
@@ -297,6 +304,50 @@ EmulatorStatus emulator_load_battery(
     const char *path,
     uint64_t unix_time
 );
+
+
+/**
+ * Writes the state of the whole machine to `path`, so emulator_load_state()
+ * can go on from this exact point later. README.md documents the format. The
+ * file is written to a temporary name and renamed into place, so a failed
+ * save leaves the old one alone.
+ *
+ * Left out is what belongs to the host: the held buttons, the audio rate and
+ * queued sound, the serial callback and a pending emulator_stop().
+ *
+ * Neither call may be made while the emulator runs: not from the serial
+ * callback, nor from another thread. Saving does not change the machine; the
+ * pointer is not const because saving and loading share their code.
+ *
+ * @return EMULATOR_OK, EMULATOR_ERROR_SAVE_IO, EMULATOR_ERROR_OUT_OF_MEMORY,
+ *         EMULATOR_ERROR_NO_ROM or EMULATOR_ERROR_INVALID_ARGUMENT.
+ *         EMULATOR_ERROR_STATE_INVALID would mean a bug in this core: the
+ *         machine is in a state that emulator_load_state() would refuse.
+ */
+EmulatorStatus emulator_save_state(Emulator *emulator, const char *path);
+
+
+/**
+ * Loads a state written by emulator_save_state() with the same ROM loaded.
+ * Nothing changes if it fails. The file is checked field by field, so a
+ * damaged or crafted one is refused or at worst runs as a strange machine.
+ *
+ * - The buttons held now stay held. One that was not held when the state was
+ *   saved counts as pressed right after the load.
+ * - Queued sound is dropped, since it belongs to the machine that was
+ *   replaced. The audio rate stays, and a new sample starts at the load.
+ * - Cartridge RAM and the MBC3 clock go back to what they were too, and the
+ *   clock does not catch up on the time since. A front end that then calls
+ *   emulator_save_battery() replaces a newer battery save with the old
+ *   contents: this is what loading a state means, but one that saves on its
+ *   own may want to keep a copy of the battery save first.
+ *
+ * @return EMULATOR_OK; EMULATOR_NO_SAVE_FILE if there is no file (not an
+ *         error); EMULATOR_ERROR_STATE_WRONG_ROM; EMULATOR_ERROR_STATE_INVALID;
+ *         or EMULATOR_ERROR_SAVE_IO, EMULATOR_ERROR_OUT_OF_MEMORY,
+ *         EMULATOR_ERROR_NO_ROM, EMULATOR_ERROR_INVALID_ARGUMENT.
+ */
+EmulatorStatus emulator_load_state(Emulator *emulator, const char *path);
 
 
 /** Human-readable text for a status value. */

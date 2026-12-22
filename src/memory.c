@@ -33,3 +33,9 @@ void memory_write(Memory *memory, uint16_t address, uint8_t value)
         memory->hram[address - MEM_HRAM_START] = value;
     }
 }
+
+void memory_sync_state(Memory *memory, StateIo *io)
+{
+    state_bytes(io, memory->wram, sizeof(memory->wram));
+    state_bytes(io, memory->hram, sizeof(memory->hram));
+}
