@@ -18,6 +18,7 @@
 # Battery saves written next to ROMs.
 *.sav
 *.sav.tmp
+*.sav.bak
 
 # Save states.
 *.state

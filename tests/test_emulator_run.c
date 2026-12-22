@@ -53,7 +53,7 @@ static void test_frame_callers(void)
     for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {
         FILE *file = fopen(paths[i], "r");
         assert(file != NULL);
-        char source[32768];
+        char source[65536];
         size_t size = fread(source, 1, sizeof(source) - 1, file);
         assert(!ferror(file) && feof(file));
         source[size] = '\0';

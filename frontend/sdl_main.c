@@ -25,9 +25,14 @@
  * next to the ROM, with the same name: it is loaded at start, written every
  * 30 seconds and when the program ends.
  *
+ * F5 saves the whole machine and F8 goes back to it. There is one save state
+ * per game, a .state file next to the ROM. A load also brings back the old
+ * cartridge RAM, which the battery save then takes on, so the first load of a
+ * game keeps the .sav from before it as .sav.bak.
+ *
  * Keys: arrows = D-pad, Z = A, X = B, Enter = Start, Right Shift or
  * Backspace = Select, Tab = fast-forward while held, P = pause or resume,
- * Escape = quit.
+ * F5 = save state, F8 = load state, Escape = quit.
  *
  * Controllers: D-pad or left stick = directions, right face button = A, lower
  * face button = B, Start = Start, Back = Select, right shoulder =
@@ -490,19 +495,23 @@ static void wait_until(uint64_t deadline)
     }
 }
 
-/* "game.gb" -> "game.sav": the extension, if any, is replaced. */
-static int save_path_for(const char *rom, char *out, size_t capacity)
+/* "game.gb" -> "game.sav" for ".sav": the ROM's extension, if any, is
+ * replaced. */
+static int save_path_for(const char *rom, const char *extension, char *out,
+                         size_t capacity)
 {
     const char *name = base_name(rom);
     const char *dot = strrchr(name, '.');
     size_t stem = dot != NULL ? (size_t)(dot - rom) : strlen(rom);
 
-    if (stem + sizeof(".sav") > capacity) {
+    size_t tail = strlen(extension) + 1;
+
+    if (stem + tail > capacity) {
         return 0;
     }
 
     memcpy(out, rom, stem);
-    memcpy(out + stem, ".sav", sizeof(".sav"));
+    memcpy(out + stem, extension, tail);
 
     return 1;
 }
@@ -534,11 +543,14 @@ static void save_battery(Emulator *emulator, const char *save_path,
     }
 }
 
-/* The game in the machine and its battery save. */
+/* The game in the machine, its battery save and its save state. */
 typedef struct Game {
     bool loaded;
     bool saving;            /* save_path is loaded from and written to */
     char save_path[SAVE_PATH_CAPACITY];
+    char state_path[SAVE_PATH_CAPACITY];    /* empty if it does not fit */
+    char backup_path[SAVE_PATH_CAPACITY];   /* empty if it does not fit */
+    bool backed_up;         /* backup_path has the save from before a load */
 } Game;
 
 /*
@@ -567,6 +579,13 @@ static bool load_game(Emulator *emulator, Game *game, const char *rom,
 
     game->loaded = true;
     game->saving = false;
+    game->backed_up = false;
+
+    /* Every game has a save state, battery or not. */
+    if (!save_path_for(rom, ".state", game->state_path,
+                       sizeof(game->state_path))) {
+        game->state_path[0] = '\0';
+    }
 
     /* Not a message box: the game still runs, and a smoke test must not
      * wait for someone to close it. The window title says it too. */
@@ -579,10 +598,16 @@ static bool load_game(Emulator *emulator, Game *game, const char *rom,
         return true;
     }
 
-    if (!save_path_for(rom, game->save_path, sizeof(game->save_path))) {
+    if (!save_path_for(rom, ".sav", game->save_path,
+                       sizeof(game->save_path))) {
         report(window, "ROM path too long for a save file: the game will "
                "not be saved");
         return true;
+    }
+
+    if (!save_path_for(rom, ".sav.bak", game->backup_path,
+                       sizeof(game->backup_path))) {
+        game->backup_path[0] = '\0';
     }
 
     status = emulator_load_battery(emulator, game->save_path,
@@ -597,6 +622,102 @@ static bool load_game(Emulator *emulator, Game *game, const char *rom,
     game->saving = true;
 
     return true;
+}
+
+static bool has_state_path(const Game *game, SDL_Window *window)
+{
+    if (game->state_path[0] == '\0') {
+        report(window, "ROM path too long for a save state");
+        return false;
+    }
+
+    return true;
+}
+
+static void save_state(Emulator *emulator, const Game *game,
+                       SDL_Window *window)
+{
+    if (!has_state_path(game, window)) {
+        return;
+    }
+
+    EmulatorStatus status = emulator_save_state(emulator, game->state_path);
+
+    if (status != EMULATOR_OK) {
+        report(window, "Could not write %s: %s", game->state_path,
+               emulator_status_string(status));
+    }
+}
+
+/*
+ * Moves the battery save aside, out of the way of the one written after a
+ * load. Only the first load since the game was put in the machine does this:
+ * pressing F8 again and again to retry would otherwise replace the newest
+ * progress in the backup with the old state's.
+ */
+static bool back_up_battery(Game *game, SDL_Window *window)
+{
+    if (game->backed_up) {
+        return true;
+    }
+
+    if (game->backup_path[0] == '\0') {
+        report(window, "ROM path too long for a backup of %s: the game will "
+               "not be saved", game->save_path);
+        return false;
+    }
+
+    /* rename() does not replace an existing file on Windows. */
+    remove(game->backup_path);
+
+    if (rename(game->save_path, game->backup_path) != 0) {
+        report(window, "Could not move %s to %s: %s; not saving over it",
+               game->save_path, game->backup_path, strerror(errno));
+        return false;
+    }
+
+    game->backed_up = true;
+    return true;
+}
+
+/*
+ * A state holds the cartridge RAM too, so after a load the battery save gets
+ * the old contents. What the player has now is written first and then kept
+ * aside.
+ */
+static void load_state(Emulator *emulator, Game *game, SDL_Window *window)
+{
+    if (!has_state_path(game, window)) {
+        return;
+    }
+
+    if (game->saving) {
+        EmulatorStatus written = emulator_save_battery(
+            emulator, game->save_path, (uint64_t)time(NULL)
+        );
+
+        if (written != EMULATOR_OK) {
+            report(window, "Could not write %s: %s; the save state was not "
+                   "loaded", game->save_path, emulator_status_string(written));
+            return;
+        }
+    }
+
+    EmulatorStatus status = emulator_load_state(emulator, game->state_path);
+
+    if (status == EMULATOR_NO_SAVE_FILE) {
+        report(window, "There is no save state yet: %s", game->state_path);
+    } else if (status != EMULATOR_OK) {
+        report(window, "Could not load %s: %s", game->state_path,
+               emulator_status_string(status));
+    } else if (game->saving) {
+        if (back_up_battery(game, window)) {
+            /* At once, so that there is a battery save again. */
+            save_battery(emulator, game->save_path, window, true);
+        } else {
+            game->saving = false;
+        }
+    }
 }
 
 static void set_title(SDL_Window *window, const char *rom, bool requires_cgb)
@@ -902,6 +1023,19 @@ static int run(
                         paused_by_focus = false;
                         show_paused(window, audio->device, paused);
                         release_pads(&input);
+                    }
+                    continue;
+                }
+
+                if (event.key.keysym.sym == SDLK_F5 ||
+                    event.key.keysym.sym == SDLK_F8) {
+                    if (event.type == SDL_KEYDOWN && !event.key.repeat &&
+                        game->loaded) {
+                        if (event.key.keysym.sym == SDLK_F5) {
+                            save_state(emulator, game, window);
+                        } else {
+                            load_state(emulator, game, window);
+                        }
                     }
                     continue;
                 }

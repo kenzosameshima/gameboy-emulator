@@ -97,7 +97,8 @@ SDL_CFLAGS := $(shell pkg-config --cflags sdl2 2>/dev/null | sed "s/-I/-isystem 
 SDL_LIBS := $(shell pkg-config --libs sdl2 2>/dev/null)
 
 # The front-end tests require SDL headers and linking.
-SDL_TEST_SRC = tests/test_sdl_audio.c tests/test_sdl_input.c
+SDL_TEST_SRC = tests/test_sdl_audio.c tests/test_sdl_input.c \
+	       tests/test_sdl_state.c
 TEST_SRC = $(filter-out $(SDL_TEST_SRC),$(wildcard tests/test_*.c))
 ifneq ($(SDL_LIBS),)
 TEST_SRC += $(SDL_TEST_SRC)
