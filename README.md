@@ -260,24 +260,27 @@ make SANITIZE=1 BUILD=/tmp/gb-san test rom-test
 
 ### Play
 
-The SDL front end shows the picture in a window, turns the keyboard into buttons and runs at the real frame rate (about 59.7 frames per second):
+The SDL front end shows the picture in a window, turns the keyboard and game controllers into buttons and runs at the real frame rate (about 59.7 frames per second):
 
 ```sh
 make sdl
 ./build/gameboy-sdl "roms/Tetris.gb"
 ```
 
-| Key | Button |
-|---|---|
-| Arrow keys | D-pad |
-| `Z` | A |
-| `X` | B |
-| `Enter` | Start |
-| Right `Shift` or `Backspace` | Select |
-| `P` | Pause or resume |
-| `Esc` | Quit |
+| Key | Controller | Button |
+|---|---|---|
+| Arrow keys | D-pad or left stick | D-pad |
+| `Z` | Right face button | A |
+| `X` | Lower face button | B |
+| `Enter` | Start | Start |
+| Right `Shift` or `Backspace` | Back | Select |
+| `Tab` (held) | Right shoulder | Fast-forward |
+| `P` | | Pause or resume |
+| `Esc` | | Quit |
 
-Options: `--scale N` (window size as a multiple of 160x144, default 4), `--gray` (grayscale instead of the classic green) and `--frames N` (exit after N frames, used for smoke tests; with `SDL_VIDEODRIVER=dummy` it needs no display), `--no-save` and `--mute`. The window can be resized; the picture keeps its shape and grows in whole steps, so every pixel is the same size, with a border around it. On Windows displays scaled above 100% the window size is in scaled points, so it keeps its size on the screen and the picture stays sharp. `P` pauses and resumes, and the game also pauses while the window is out of focus and resumes when it is back; the title says so. While paused the machine stands still, the sound queue is held rather than drained, and battery saves go on. Sound plays through SDL's audio queue at 48 kHz, and the machine is paced by how much is queued, so picture and sound stay together; without an audio device it says so and paces by the clock. A cartridge with a battery keeps its RAM (and an MBC3 clock) in a `.sav` file next to the ROM, with the same name: it is loaded at start, written every 30 seconds and when the program ends. `--no-save` turns that off.
+Controller buttons are mapped by where they are, as on a Game Boy, whatever letters are printed on them. A controller can be plugged in or removed at any time. Keyboard and controllers work side by side, and opposite directions held together are ignored, since a real D-pad cannot make them.
+
+Options: `--scale N` (window size as a multiple of 160x144, default 4), `--gray` (grayscale instead of the classic green) and `--frames N` (exit after N frames, used for smoke tests; with `SDL_VIDEODRIVER=dummy` it needs no display), `--no-save` and `--mute`. The window can be resized; the picture keeps its shape and grows in whole steps, so every pixel is the same size, with a border around it. On Windows displays scaled above 100% the window size is in scaled points, so it keeps its size on the screen and the picture stays sharp. `P` pauses and resumes, and the game also pauses while the window is out of focus and resumes when it is back; the title says so. While paused the machine stands still, the sound queue is held rather than drained, and battery saves go on. Sound plays through SDL's audio queue at 48 kHz, and the machine is paced by how much is queued, so picture and sound stay together; without an audio device it says so and paces by the clock. Fast-forward runs at up to four times the normal speed and plays the sound of one frame in four, so it does not fall behind. A cartridge with a battery keeps its RAM (and an MBC3 clock) in a `.sav` file next to the ROM, with the same name: it is loaded at start, written every 30 seconds and when the program ends. `--no-save` turns that off.
 
 The ROM can also be dropped on the window: started without one (as a double click does), the window waits for a drop, and a ROM dropped while a game runs replaces it after the old game's save is written. Errors go to stderr and to a message box, since on Windows the front end is a GUI program with no console.
 

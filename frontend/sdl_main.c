@@ -1,6 +1,7 @@
 /*
- * SDL2 front end: shows the LCD picture in a window, turns the keyboard
- * into Game Boy buttons and runs the machine at the real frame rate.
+ * SDL2 front end: shows the LCD picture in a window, turns the keyboard and
+ * game controllers into Game Boy buttons and runs the machine at the real
+ * frame rate.
  *
  * Usage: gameboy-sdl [<rom>] [--scale N] [--gray] [--frames N] [--no-save]
  *                    [--mute]
@@ -25,7 +26,12 @@
  * 30 seconds and when the program ends.
  *
  * Keys: arrows = D-pad, Z = A, X = B, Enter = Start, Right Shift or
- * Backspace = Select, P = pause or resume, Escape = quit.
+ * Backspace = Select, Tab = fast-forward while held, P = pause or resume,
+ * Escape = quit.
+ *
+ * Controllers: D-pad or left stick = directions, right face button = A, lower
+ * face button = B, Start = Start, Back = Select, right shoulder =
+ * fast-forward. They can be plugged in and removed at any time.
  *
  * Errors go to stderr and to a message box: on Windows the front end is a
  * GUI program with no console, so stderr is lost there.
@@ -56,7 +62,12 @@ enum {
     AUDIO_BUFFER_FRAMES = 1024,     /* SDL's device buffer */
     AUDIO_CHUNK_FRAMES = 2048,      /* taken from the emulator per video frame */
     AUDIO_LATENCY_FRAMES = 2400,    /* 50 ms queued ahead of the speakers */
-    AUDIO_FRAME_BYTES = 2 * sizeof(int16_t)
+    AUDIO_FRAME_BYTES = 2 * sizeof(int16_t),
+
+    FAST_FORWARD_SPEED = 4,         /* emulated frames per shown one */
+
+    MAX_PADS = 4,
+    STICK_DEAD_ZONE = 16000         /* of 32767: a lean is not a press */
 };
 
 /*
@@ -106,6 +117,272 @@ static uint8_t button_for_key(SDL_Keycode key)
 
         default:
             return 0;
+    }
+}
+
+/* By position, as on a Game Boy: the right-hand face button is A and the
+ * lower one B, which SDL calls B and A. */
+static uint8_t button_for_pad(Uint8 button)
+{
+    switch (button) {
+        case SDL_CONTROLLER_BUTTON_DPAD_RIGHT:
+            return EMULATOR_BUTTON_RIGHT;
+
+        case SDL_CONTROLLER_BUTTON_DPAD_LEFT:
+            return EMULATOR_BUTTON_LEFT;
+
+        case SDL_CONTROLLER_BUTTON_DPAD_UP:
+            return EMULATOR_BUTTON_UP;
+
+        case SDL_CONTROLLER_BUTTON_DPAD_DOWN:
+            return EMULATOR_BUTTON_DOWN;
+
+        case SDL_CONTROLLER_BUTTON_B:
+            return EMULATOR_BUTTON_A;
+
+        case SDL_CONTROLLER_BUTTON_A:
+            return EMULATOR_BUTTON_B;
+
+        case SDL_CONTROLLER_BUTTON_START:
+            return EMULATOR_BUTTON_START;
+
+        case SDL_CONTROLLER_BUTTON_BACK:
+            return EMULATOR_BUTTON_SELECT;
+
+        default:
+            return 0;
+    }
+}
+
+/* An open controller and what it holds. */
+typedef struct Pad {
+    SDL_GameController *controller;     /* NULL for a free place */
+    SDL_JoystickID id;
+    uint8_t buttons;
+    uint8_t stick;          /* apart, so it and the D-pad do not undo
+                               each other */
+    bool fast;              /* right shoulder */
+} Pad;
+
+/* What the player holds, kept by source and combined when read. */
+typedef struct Input {
+    uint8_t keys;
+    bool fast_key;          /* Tab */
+    Pad pads[MAX_PADS];
+} Input;
+
+static Pad *find_pad(Input *input, SDL_JoystickID id)
+{
+    for (size_t i = 0; i < MAX_PADS; i++) {
+        if (input->pads[i].controller != NULL && input->pads[i].id == id) {
+            return &input->pads[i];
+        }
+    }
+
+    return NULL;
+}
+
+/* SDL reports every controller this way, also those there at the start. */
+static void add_pad(Input *input, int device_index)
+{
+    SDL_JoystickID id = SDL_JoystickGetDeviceInstanceID(device_index);
+
+    if (find_pad(input, id) != NULL) {
+        return;
+    }
+
+    for (size_t i = 0; i < MAX_PADS; i++) {
+        Pad *pad = &input->pads[i];
+
+        if (pad->controller != NULL) {
+            continue;
+        }
+
+        pad->controller = SDL_GameControllerOpen(device_index);
+
+        if (pad->controller == NULL) {
+            fprintf(stderr, "Could not open a controller: %s\n",
+                    SDL_GetError());
+        }
+
+        pad->id = id;
+        return;
+    }
+}
+
+static void remove_pad(Input *input, SDL_JoystickID id)
+{
+    Pad *pad = find_pad(input, id);
+
+    if (pad != NULL) {
+        SDL_GameControllerClose(pad->controller);
+        memset(pad, 0, sizeof(*pad));
+    }
+}
+
+/* `value` is a stick axis, `low` and `high` the directions at its ends. */
+static void move_stick(Pad *pad, Sint16 value, uint8_t low, uint8_t high)
+{
+    pad->stick = (uint8_t)(pad->stick & ~(low | high));
+
+    if (value < -STICK_DEAD_ZONE) {
+        pad->stick |= low;
+    } else if (value > STICK_DEAD_ZONE) {
+        pad->stick |= high;
+    }
+}
+
+static void key_event(Input *input, const SDL_KeyboardEvent *key)
+{
+    uint8_t button = button_for_key(key->keysym.sym);
+
+    /* Alt+Tab is for switching windows. */
+    if (key->keysym.sym == SDLK_TAB) {
+        input->fast_key = key->type == SDL_KEYDOWN &&
+                          (key->keysym.mod & KMOD_ALT) == 0;
+    }
+
+    if (key->type == SDL_KEYDOWN) {
+        input->keys |= button;
+    } else {
+        input->keys = (uint8_t)(input->keys & ~button);
+    }
+}
+
+/* Takes note of a key or controller event; others are ignored. */
+static void input_event(Input *input, const SDL_Event *event)
+{
+    Pad *pad;
+
+    switch (event->type) {
+        case SDL_KEYDOWN:
+        case SDL_KEYUP:
+            key_event(input, &event->key);
+            break;
+
+        case SDL_CONTROLLERDEVICEADDED:
+            add_pad(input, event->cdevice.which);
+            break;
+
+        case SDL_CONTROLLERDEVICEREMOVED:
+            remove_pad(input, event->cdevice.which);
+            break;
+
+        case SDL_CONTROLLERBUTTONDOWN:
+        case SDL_CONTROLLERBUTTONUP:
+            pad = find_pad(input, event->cbutton.which);
+
+            if (pad != NULL) {
+                if (event->cbutton.button ==
+                    SDL_CONTROLLER_BUTTON_RIGHTSHOULDER) {
+                    pad->fast = event->type == SDL_CONTROLLERBUTTONDOWN;
+                }
+
+                uint8_t button = button_for_pad(event->cbutton.button);
+
+                if (event->type == SDL_CONTROLLERBUTTONDOWN) {
+                    pad->buttons |= button;
+                } else {
+                    pad->buttons = (uint8_t)(pad->buttons & ~button);
+                }
+            }
+            break;
+
+        case SDL_CONTROLLERAXISMOTION:
+            pad = find_pad(input, event->caxis.which);
+
+            if (pad == NULL) {
+                break;
+            }
+
+            if (event->caxis.axis == SDL_CONTROLLER_AXIS_LEFTX) {
+                move_stick(pad, event->caxis.value, EMULATOR_BUTTON_LEFT,
+                           EMULATOR_BUTTON_RIGHT);
+            } else if (event->caxis.axis == SDL_CONTROLLER_AXIS_LEFTY) {
+                move_stick(pad, event->caxis.value, EMULATOR_BUTTON_UP,
+                           EMULATOR_BUTTON_DOWN);
+            }
+            break;
+
+        default:
+            break;
+    }
+}
+
+static void release_pads(Input *input)
+{
+    for (size_t i = 0; i < MAX_PADS; i++) {
+        input->pads[i].buttons = 0;
+        input->pads[i].stick = 0;
+        input->pads[i].fast = false;
+    }
+}
+
+static void release_all(Input *input)
+{
+    input->keys = 0;
+    input->fast_key = false;
+    release_pads(input);
+}
+
+/*
+ * The mask for the machine. Opposite directions held together are dropped:
+ * a real D-pad rocks on a pivot and cannot make them, games were never
+ * tested against them and some misbehave, yet a keyboard, or a stick and a
+ * D-pad together, can.
+ */
+static uint8_t input_buttons(const Input *input)
+{
+    const uint8_t horizontal = EMULATOR_BUTTON_LEFT | EMULATOR_BUTTON_RIGHT;
+    const uint8_t vertical = EMULATOR_BUTTON_UP | EMULATOR_BUTTON_DOWN;
+    uint8_t held = input->keys;
+
+    for (size_t i = 0; i < MAX_PADS; i++) {
+        held |= input->pads[i].buttons | input->pads[i].stick;
+    }
+
+    if ((held & horizontal) == horizontal) {
+        held = (uint8_t)(held & ~horizontal);
+    }
+
+    if ((held & vertical) == vertical) {
+        held = (uint8_t)(held & ~vertical);
+    }
+
+    return held;
+}
+
+static bool input_fast(const Input *input)
+{
+    bool fast = input->fast_key;
+
+    for (size_t i = 0; i < MAX_PADS; i++) {
+        fast = fast || input->pads[i].fast;
+    }
+
+    return fast;
+}
+
+static void input_close(Input *input)
+{
+    for (size_t i = 0; i < MAX_PADS; i++) {
+        if (input->pads[i].controller != NULL) {
+            SDL_GameControllerClose(input->pads[i].controller);
+        }
+    }
+
+    memset(input, 0, sizeof(*input));
+}
+
+/* Controllers are optional: without them there is still the keyboard. */
+static void controllers_open(void)
+{
+    /* Without this a Nintendo pad is mapped by its printed letters, not by
+     * where its buttons are. */
+    SDL_SetHint(SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS, "0");
+
+    if (SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER) != 0) {
+        fprintf(stderr, "No game controllers: %s\n", SDL_GetError());
     }
 }
 
@@ -469,6 +746,33 @@ static bool audio_queue(Audio *audio, Emulator *emulator)
     return true;
 }
 
+/*
+ * Runs the emulated frames behind one shown frame: several when
+ * fast-forwarding. Only the last one's sound is left to be queued, so the
+ * queue fills as at normal speed. The pacing stays as it is, nothing backs
+ * up, and letting go brings no burst or silence.
+ */
+static EmulatorStatus run_frames(Emulator *emulator, unsigned long count)
+{
+    static int16_t skipped[2 * AUDIO_CHUNK_FRAMES];
+    EmulatorStatus status = EMULATOR_OK;
+
+    for (unsigned long i = 0; i < count; i++) {
+        if (i != 0) {
+            emulator_take_audio(emulator, skipped, AUDIO_CHUNK_FRAMES);
+        }
+
+        status = emulator_run_frame(emulator);
+
+        /* A stalled CPU still clocks the frame; anything else ends it. */
+        if (status != EMULATOR_OK && status != EMULATOR_STALLED) {
+            break;
+        }
+    }
+
+    return status;
+}
+
 /* Waits until the speakers have played the queue down to the latency
  * target. This is what keeps the machine at the real speed. */
 static bool audio_wait(const Audio *audio)
@@ -543,7 +847,7 @@ static int run(
     }
 
     static uint32_t pixels[EMULATOR_SCREEN_WIDTH * EMULATOR_SCREEN_HEIGHT];
-    uint8_t pressed = 0;
+    Input input = { 0 };
     int exit_code = 0;
     int running = 1;
     bool paused = false;
@@ -569,11 +873,14 @@ static int run(
                 change_game(emulator, game, event.drop.file, options, window);
                 SDL_free(event.drop.file);
                 show_paused(window, audio->device, paused);
-            } else if (event.type == SDL_WINDOWEVENT && game->loaded) {
+            } else if (event.type == SDL_WINDOWEVENT) {
+                if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
+                    /* Releases go elsewhere while unfocused. */
+                    release_all(&input);
+                }
+
                 if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST &&
-                    !paused) {
-                    /* Key releases go elsewhere while unfocused. */
-                    pressed = 0;
+                    game->loaded && !paused) {
                     paused = paused_by_focus = true;
                     show_paused(window, audio->device, paused);
                 } else if (event.window.event ==
@@ -594,17 +901,14 @@ static int run(
                         paused = !paused;
                         paused_by_focus = false;
                         show_paused(window, audio->device, paused);
+                        release_pads(&input);
                     }
                     continue;
                 }
 
-                uint8_t button = button_for_key(event.key.keysym.sym);
-
-                if (event.type == SDL_KEYDOWN) {
-                    pressed |= button;
-                } else {
-                    pressed = (uint8_t)(pressed & ~button);
-                }
+                input_event(&input, &event);
+            } else {
+                input_event(&input, &event);
             }
         }
 
@@ -614,10 +918,19 @@ static int run(
             continue;
         }
 
-        emulator_set_buttons(emulator, pressed);
+        emulator_set_buttons(emulator, input_buttons(&input));
 
-        EmulatorStatus status =
-            paused ? EMULATOR_OK : emulator_run_frame(emulator);
+        unsigned long frames_now = 0;
+
+        if (!paused) {
+            frames_now = input_fast(&input) ? FAST_FORWARD_SPEED : 1;
+
+            if (options->frames != 0 && frames_now > options->frames - frame) {
+                frames_now = options->frames - frame;
+            }
+        }
+
+        EmulatorStatus status = run_frames(emulator, frames_now);
 
         /* A CPU waiting in HALT forever just leaves the picture as it is. */
         if (status != EMULATOR_OK && status != EMULATOR_STALLED) {
@@ -654,9 +967,7 @@ static int run(
         SDL_RenderCopy(renderer, texture, NULL, NULL);
         SDL_RenderPresent(renderer);
 
-        if (!paused) {
-            frame++;
-        }
+        frame += frames_now;
 
         if (options->frames != 0 && frame >= options->frames) {
             break;
@@ -690,6 +1001,7 @@ static int run(
         save_battery(emulator, game->save_path, window, true);
     }
 
+    input_close(&input);
     SDL_DestroyTexture(texture);
     SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(window);
@@ -733,6 +1045,8 @@ int main(int argc, char **argv)
         emulator_destroy(emulator);
         return 1;
     }
+
+    controllers_open();
 
     Audio audio = { 0 };
 
