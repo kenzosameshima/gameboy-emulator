@@ -29,9 +29,6 @@ enum {
     TRIGGER = 0x80,
     MAX_FREQUENCY = 2047,
 
-    /* The mixer scales a channel's -15..15 DAC value by NR50's 1-8 volume,
-     * for at most 4 * 15 * 8 = 480 of full scale at 32767. */
-    MIX_FULL_SCALE = 4 * 15 * 8,
     SAMPLE_FULL_SCALE = 32767
 };
 
@@ -449,7 +446,7 @@ static unsigned digital_output(const Apu *apu, unsigned channel)
 
 /* Each DAC maps 0-15 to -1..+1, so in fifteenths a channel is -15..15, and
  * one with its DAC off adds nothing. The sides are scaled by NR50's volume. */
-static void mix(const Apu *apu, int32_t *left, int32_t *right)
+ApuMix apu_mix(const Apu *apu)
 {
     uint8_t panning = apu->registers[NR51_INDEX];
     uint8_t volume = apu->registers[NR50_INDEX];
@@ -472,14 +469,16 @@ static void mix(const Apu *apu, int32_t *left, int32_t *right)
         }
     }
 
-    *left = sum_left * (int32_t)(((volume >> 4) & 7u) + 1u);
-    *right = sum_right * (int32_t)((volume & 7u) + 1u);
+    return (ApuMix){
+        .left = sum_left * (int32_t)(((volume >> 4) & 7u) + 1u),
+        .right = sum_right * (int32_t)((volume & 7u) + 1u)
+    };
 }
 
 static int16_t scale_sample(int64_t accumulated, uint32_t cycles_x256)
 {
     return (int16_t)(accumulated * SAMPLE_FULL_SCALE /
-                     ((int64_t)MIX_FULL_SCALE * cycles_x256));
+                     ((int64_t)APU_MIX_FULL_SCALE * cycles_x256));
 }
 
 static void push_frame(Apu *apu)
@@ -512,19 +511,15 @@ static void accumulate_output(Apu *apu, uint32_t cycles)
         return;
     }
 
-    int32_t left;
-    int32_t right;
-
-    mix(apu, &left, &right);
-
+    ApuMix mix = apu_mix(apu);
     uint64_t remaining = (uint64_t)cycles * 256;
 
     while (remaining > 0) {
         uint32_t needed = apu->cycles_per_sample_x256 - apu->sample_phase_x256;
         uint32_t chunk = remaining < needed ? (uint32_t)remaining : needed;
 
-        apu->accumulated_left += (int64_t)left * chunk;
-        apu->accumulated_right += (int64_t)right * chunk;
+        apu->accumulated_left += (int64_t)mix.left * chunk;
+        apu->accumulated_right += (int64_t)mix.right * chunk;
         apu->sample_phase_x256 += chunk;
         remaining -= chunk;
 

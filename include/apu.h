@@ -37,6 +37,10 @@ enum {
 
     APU_WAVE_RAM_SIZE = 16,
 
+    /* The largest magnitude of either side of the mix: four channels at 15,
+     * scaled by NR50's highest volume, 8. */
+    APU_MIX_FULL_SCALE = 4 * 15 * 8,
+
     /* Room for about 0.17 s of audio at 48 kHz before the oldest is lost. */
     APU_SAMPLE_BUFFER_FRAMES = 8192
 };
@@ -57,6 +61,12 @@ typedef struct ApuChannel {
     uint8_t wave_buffer;        /* sample (0-15) the wave channel last read */
     bool wave_just_read;        /* it read a sample in the last M-cycle */
 } ApuChannel;
+
+/* The mixer's output, each side within +/-APU_MIX_FULL_SCALE. */
+typedef struct ApuMix {
+    int32_t left;
+    int32_t right;
+} ApuMix;
 
 typedef struct Apu {
     uint8_t registers[APU_REGISTERS_END - APU_REGISTERS_START + 1];
@@ -107,6 +117,13 @@ uint8_t apu_read(const Apu *apu, uint16_t address);
 void apu_write(Apu *apu, uint16_t address, uint8_t value);
 
 void apu_step(Apu *apu, CpuCycles cycles, CounterEdges fell);
+
+/*
+ * What the mixer puts out now: the four channel DACs panned by NR51 and
+ * scaled by NR50, with no filtering. It holds until the next register write
+ * or apu_step().
+ */
+ApuMix apu_mix(const Apu *apu);
 
 /*
  * Audio output. With a sample rate set, the mixer produces one stereo frame
