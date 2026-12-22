@@ -36,7 +36,9 @@ LDFLAGS =
 
 # Sanitizer build: make clean && make SANITIZE=1 test
 ifdef SANITIZE
-CFLAGS += -fsanitize=address,undefined -fno-omit-frame-pointer
+# Undefined behaviour ends the run, so that a test cannot pass with it.
+CFLAGS += -fsanitize=address,undefined -fno-sanitize-recover=all \
+	  -fno-omit-frame-pointer
 LDFLAGS += -fsanitize=address,undefined
 endif
 
@@ -53,6 +55,8 @@ BUILD = build
 # Everything except main.c: the machine core, shared by the game, the
 # tools and every test.
 CORE_SRC = src/emulator.c \
+	       src/emulator_state.c \
+	       src/state_io.c \
 	       src/cpu.c \
 	       src/cpu_alu.c \
 	       src/cpu_ops.c \
@@ -68,6 +72,7 @@ CORE_SRC = src/emulator.c \
 	       src/apu.c \
 	       src/audio_output.c \
 	       src/cartridge.c \
+	       src/atomic_file.c \
 	       src/cartridge_save.c \
 	       src/mapper_rom_only.c \
 	       src/mapper_mbc1.c \

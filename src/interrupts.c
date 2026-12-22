@@ -57,3 +57,12 @@ uint16_t interrupts_vector(uint8_t source)
 
     return vector;
 }
+
+void interrupts_sync_state(InterruptRegisters *interrupts, StateIo *io)
+{
+    state_u8(io, &interrupts->interrupt_flag);
+    state_require(io, interrupts->interrupt_flag <= INTERRUPT_VALID_MASK);
+    state_u8(io, &interrupts->interrupt_enable);
+    state_u8(io, &interrupts->late);
+    state_require(io, interrupts->late <= INTERRUPT_VALID_MASK);
+}

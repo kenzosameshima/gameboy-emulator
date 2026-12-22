@@ -160,6 +160,60 @@ The channels advance in whole M-cycles, so an edge that falls inside an M-cycle 
 
 The host's side is a separate module, `AudioOutput` (`audio_output.c`): the sample rate, the resampling, which averages the mix over each output frame, and the queue of finished frames. All it uses of the APU is `apu_mix()`, which it reads each M-cycle just before the APU steps, so the APU holds only hardware state. A rate of 0, the default, mixes and produces nothing. Resetting the machine drops the queued frames and keeps the rate.
 
+### Save states
+
+`emulator_save_state()` writes the whole machine to a file and `emulator_load_state()` goes on from it, in the same ROM. The front ends do not use them yet.
+
+- A state can be made between any two instructions: in the middle of a line, an OAM DMA, a serial transfer, HALT or STOP.
+- Loading is all or nothing. A missing, unreadable, damaged or cut-short file, another format version and another ROM are refused with a status of their own kind (`EMULATOR_NO_SAVE_FILE`, `EMULATOR_ERROR_SAVE_IO`, `EMULATOR_ERROR_STATE_INVALID`, `EMULATOR_ERROR_STATE_WRONG_ROM`), and the machine is as it was. The fields are also checked one by one, so a crafted file with a good checksum cannot give an index, count or timer the code does not expect.
+- Saving goes through the same temporary file and rename as a battery save.
+- **The held buttons belong to the host** and are not saved. After a load the buttons held now are held, and one that was not down in the saved machine counts as a new press.
+- **Queued sound is dropped** by a load, since the machine that made it is gone. The audio rate stays, and resampling starts a new sample.
+- **Cartridge RAM goes back too.** A state holds the RAM and the MBC3 clock, so loading an old one undoes later in-game saves, and a front end that then writes the battery save replaces the newer `.sav` with the old contents. That is what going back means, and leaving the RAM out would give the game a save that does not match its memory; a front end that saves on its own can copy the `.sav` before a load. The clock goes on from the saved time and does not catch up on the time since, unlike after `emulator_load_battery()`.
+- Not saved either: the serial callback, a pending `emulator_stop()`, and what follows from the ROM.
+
+Each component has one `*_sync_state()` function next to its other code, which passes its fields through a `StateIo` (`include/state_io.h`). The same list of calls saves and loads, so the two directions cannot disagree. `emulator_sync_state()` puts them together, and `src/emulator_state.c` adds the header and the file.
+
+#### File format, version 1
+
+Everything is little-endian with no padding. Booleans are one byte, 0 or 1. The size depends only on the cartridge: 40,080 bytes plus the mapper registers and the RAM.
+
+| Header | Bytes |
+| --- | --- |
+| `47 42 53 54 41 54 45 1A` (`GBSTATE`, `1A`) | 8 |
+| Format version, 1 | 4 |
+| ROM size in bytes | 8 |
+| CRC-32 of the ROM | 4 |
+| CRC-32 of everything after the header | 4 |
+
+The components follow in this order. Names are the fields of the structs in `include/`, one byte each unless a size is given.
+
+| Component | Bytes | Fields |
+| --- | --- | --- |
+| Cycle counter | 8 | `cycles` (8) |
+| CPU | 21 | `a` `f` `b` `c` `d` `e` `h` `l`, `sp` (2), `pc` (2), `halted`, `halt_bug`, `stopped`, `ime`, `ime_enable_delay`, `step_status`, `fault_pc` (2), `fault_opcode` |
+| Interrupts | 3 | `interrupt_flag`, `interrupt_enable`, `late` |
+| Timer | 10 | `divider` (2), `tima`, `tma`, `tac`, `reload_pending`, `reload_delay`, `reload_hold`, `falling_edges` (2) |
+| Serial | 4 | `sb`, `sc`, `transferring`, `bits_remaining` |
+| Joypad | 2 | `select`, `lines` |
+| DMA | 6 | `register_value`, `copying`, `active_page`, `copied`, `startup`, `requested_page` |
+| APU | 41 | `registers` (23), `wave_ram` (16), `powered`, `frame_step` |
+| 4 × channel | 19 each | `enabled`, `length` (2), `timer` (4), `position`, `volume`, `envelope_timer`, `lfsr` (2), `shadow_frequency` (2), `sweep_timer`, `sweep_enabled`, `sweep_negated`, `wave_buffer`, `wave_just_read` |
+| PPU registers | 34 | `lcdc`, `stat`, `scy`, `scx`, `ly`, `lyc`, `bgp`, `obp0`, `obp1`, `wy`, `wx`, `mode`, `line_dot` (2), `window_line`, `stat_line`, `lyc_flag`, `drawing_end_dot` (2), `ly_advanced`, `pre_draw`, `lcd_on_line`, `render_pending`, `oam_pulse`, `hblank_late`, `ly153_stage`, `frames` (8) |
+| PPU write log | 136 | `line_registers` (7), `write_count`, 32 × (`dot` (2), `reg`, `value`) |
+| PPU memory | 31,392 | `vram` (8192), `oam` (160), `framebuffer` (23,040, one shade 0-3 a byte) |
+| Memory | 8,319 | `wram` (8192), `hram` (127) |
+| Mapper: none | 0 | |
+| Mapper: MBC1 | 4 | `ram_enabled`, `bank_low`, `bank_high`, `banking_mode` |
+| Mapper: MBC2 | 2 | `ram_enabled`, `rom_bank` |
+| Mapper: MBC3 | 22 | `ram_and_clock_enabled`, `rom_bank`, `select`, `latch_write`, `subsecond_cycles` (4), then `live` and `latched`: `seconds`, `minutes`, `hours`, `days` (2), `halted`, `day_carry` |
+| Mapper: MBC5 | 4 | `ram_enabled`, `rom_bank` (2), `ram_bank` |
+| Cartridge RAM | its size | |
+
+The sprites of a line are not in the list: the renderer picks them again from OAM each time it runs a line, and keeps nothing between two calls.
+
+A change to any of this needs a new `STATE_VERSION`. Files in another version are refused; a later version that wants to read this one can branch on the version in the header.
+
 ## Memory Map Currently Used
 
 ```text
@@ -191,6 +245,7 @@ include/                Module headers (public API is emulator.h)
 src/main.c              CLI entry point
 frontend/sdl_main.c      SDL2 front end: window, keyboard, frame pacing
 src/emulator.c          Emulator composition, lifecycle, run loop, tick handler
+src/emulator_state.c    Save states: the file, its checks and the order of the components
 src/emulator_internal.h Private Emulator definition
 src/cpu.c               CPU step, M-cycle timing, stack, interrupt dispatch
 src/cpu_ops.c           Unprefixed opcode decoder
@@ -201,6 +256,8 @@ src/bus.c               Address routing
 src/interrupts.c        IF/IE registers and interrupt requests
 src/memory.c            WRAM and HRAM
 src/cartridge.c         ROM/RAM ownership, loading, header parsing, mapper dispatch
+src/state_io.c          The reader and writer of save states, and CRC-32
+src/atomic_file.c       Whole-file writes that keep the old file if they fail
 src/cartridge_save.c    Battery saves: the RAM dump and the mapper's extra state
 src/mapper.h            MapperOps: the seam between Cartridge and a mapper
 src/mapper_rom_only.c   ROM-only mapper
@@ -351,7 +408,10 @@ The test suite includes:
 - `test_cartridge_types`: the mapper, RAM size, battery flag or rejection for each of the 256 header type bytes.
 - `test_emulator_cgb`: which ROMs `emulator_requires_cgb()` reports, including one too short to have the flag, and that a failed load keeps the previous answer.
 - `test_emulator_battery`: a program writes cartridge RAM, the emulator saves it, and a fresh emulator loads it and a second program reads it back.
-- `test_utf8_paths`: a ROM and a battery save named with characters outside the Windows ANSI code pages load and save through UTF-8 paths. The files are made and checked by their real names, through the UTF-16 API on Windows.
+- `test_utf8_paths`: a ROM, a battery save and a save state named with characters outside the Windows ANSI code pages load and save through UTF-8 paths. The files are made and checked by their real names, through the UTF-16 API on Windows.
+- `test_save_state`: a machine saved and loaded into another emulator goes on exactly as the original (picture, sound, cycles and a second state, byte for byte), for ROMs in `roms/`, for each mapper, in STOP, and after every instruction of programs that keep DMA, serial, the timer, HALT, `EI` and the LCD switch busy. Also what a load does with buttons, sound and battery RAM, the documented layout, and every kind of refusal, with a file cut at every length.
+- `test_state_coverage`: no byte of the `Emulator` struct is missing from a save state unless it is padding or on a list of fields left out on purpose, so a new field fails the test until someone decides. Needs GCC, and says so when it is skipped.
+- `test_state_corruption`: damaged state files with a correct checksum, from a fixed seed, are refused or give a machine that runs and can be saved again. A value just past each limit is refused, field by field.
 - `test_cartridge_mbc3`: MBC3 ROM and RAM banking up to 2 MiB, and the clock latch, halt, rollover, day carry and seconds-write behaviour.
 - `test_ppu`: line and frame timing, the mode order, VBlank and STAT interrupts (including STAT blocking), LY = LYC, VRAM and OAM access rules, and LCD on/off. Also the dot-level windows when VRAM and OAM can be read and written, `LY` advancing at dot 452 with the `LY = LYC` flag lagging, the mode 3 length with `SCX` and sprites, the LCD-on first line, and the M-cycle of the HBlank interrupt on it and on the next. Also the mode 2 pulse, the STAT write glitch, line 153, the boot phase, the late requests, and the window's effect on the mode 3 length. Also the OAM bug's write, read and read-with-increment corruptions, worked out bit by bit, which row an access in each M-cycle of the scan hits, and that nothing outside the scan is hit.
 - `test_ppu_render`: backgrounds, scrolling and wrap, both tile addressing modes and maps, window, palettes, sprites (flips, priority, 8x16, the ten-per-line limit); expected pixels are worked out by hand from the tile bytes. Also palette and `LCDC` writes during a line (the dot where they take hold and the one-dot ORed glitch), the delay a sprite adds to its pixels, the sprite fetch rules (the X 0 cost, the size read per byte, the OBJ layer read while a sprite waits), the stall of a sprite over the window, and the VRAM the boot ROM leaves.

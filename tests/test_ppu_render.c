@@ -1284,6 +1284,42 @@ static void test_window_line_counts_window_starts(void)
 }
 
 /*
+ * The window's line counter is 8 bits. Two starts on a line can take it past
+ * 255 in the middle of the line, and the row wraps to 0 instead of running
+ * off the end of the tile map (which the sanitizers would report).
+ */
+static void test_window_row_wraps_past_255(void)
+{
+    begin();
+    put_solid_tile(2, 2);
+    put_solid_tile(3, 3);
+    fill_row(MAP_LOW, 0, tile_two);
+    fill_row(MAP_HIGH, 0, tile_three);
+    ppu_write(&ppu, PPU_WY_ADDRESS, 0);
+    ppu_write(&ppu, PPU_WX_ADDRESS, 10);
+    ppu_write(&ppu, PPU_LCDC_ADDRESS,
+              (uint8_t)(LCD_ON | BG_ON | TILES_UNSIGNED | WINDOW_ON |
+                        WINDOW_MAP_HIGH));
+
+    run_to(1, 2);
+    ppu.window_line = 255;
+
+    run_to(1, 114);
+    ppu_write(&ppu, PPU_LCDC_ADDRESS,           /* window off, then on again */
+              (uint8_t)(LCD_ON | BG_ON | TILES_UNSIGNED | WINDOW_MAP_HIGH));
+    run_to(1, 118);
+    ppu_write(&ppu, PPU_WX_ADDRESS, 60);
+    run_to(1, 122);
+    ppu_write(&ppu, PPU_LCDC_ADDRESS,
+              (uint8_t)(LCD_ON | BG_ON | TILES_UNSIGNED | WINDOW_ON |
+                        WINDOW_MAP_HIGH));
+
+    run_to(2, 2);
+    assert(ppu.window_line == 1);
+    assert(pixel(60, 1) == 3);      /* the second start shows map row 0 */
+}
+
+/*
  * The first pixel of the line comes out at dot 92 but reads the BG enable bit
  * 1 dot later, at 93. A write whose M-cycle starts at dot 93 (the test steps 3
  * dots off the M-cycle grid to get there) takes hold there: pixel 0 already
@@ -1507,6 +1543,7 @@ int main(void)
     test_window_tile_data_select_written_during_tile_0s_fetch();
     test_window_ends_at_a_tile_boundary();
     test_window_line_counts_window_starts();
+    test_window_row_wraps_past_255();
     test_first_pixel_reads_bg_enable_a_dot_late();
     test_wx_match_at_a_window_tile_boundary();
     test_wx_below_seven_matches_before_a_sprite_stall();

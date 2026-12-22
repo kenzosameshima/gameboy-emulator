@@ -164,10 +164,23 @@ static void mbc1_write_ram(
     cartridge->ram[mbc1_ram_offset(cartridge, address)] = value;
 }
 
+static void mbc1_sync_state(Cartridge *cartridge, StateIo *io)
+{
+    Mbc1State *mbc1 = &cartridge->state.mbc1;
+
+    state_bool(io, &mbc1->ram_enabled);
+    state_u8(io, &mbc1->bank_low);
+    state_require(io, mbc1->bank_low >= 1 && mbc1->bank_low <= 0x1F);
+    state_u8(io, &mbc1->bank_high);
+    state_require(io, mbc1->bank_high <= 0x03);
+    state_bool(io, &mbc1->banking_mode);
+}
+
 const MapperOps MAPPER_MBC1 = {
     .reset = mbc1_reset,
     .read_rom = mbc1_read_rom,
     .write_rom = mbc1_write_rom,
     .read_ram = mbc1_read_ram,
-    .write_ram = mbc1_write_ram
+    .write_ram = mbc1_write_ram,
+    .sync_state = mbc1_sync_state
 };

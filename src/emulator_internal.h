@@ -16,6 +16,7 @@
 #include <memory.h>
 #include <ppu.h>
 #include <serial.h>
+#include <state_io.h>
 #include <timer.h>
 
 struct Emulator {
@@ -49,5 +50,11 @@ static_assert(
     ATOMIC_BOOL_LOCK_FREE == 2,
     "atomic_bool must be lock-free for emulator_stop()"
 );
+
+/*
+ * Saves or loads every component, for save states (emulator_state.c). The
+ * number of bytes depends only on the loaded cartridge.
+ */
+void emulator_sync_state(Emulator *emulator, StateIo *io);
 
 #endif

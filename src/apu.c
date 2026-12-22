@@ -25,7 +25,10 @@ enum {
 
     LENGTH_ENABLE = 0x40,
     TRIGGER = 0x80,
-    MAX_FREQUENCY = 2047
+    MAX_FREQUENCY = 2047,
+
+    /* The longest channel_period(): noise with divisor 112 and shift 15. */
+    MAX_TIMER = 112 << 15
 };
 
 /* NR10 (FF10) to NR52 (FF26): the bits that always read as 1. */
@@ -686,5 +689,55 @@ void apu_step(Apu *apu, CpuCycles cycles, CounterEdges fell)
         if (tick) {
             clock_frame_sequencer(apu);
         }
+    }
+}
+
+/* ---- Save states ---- */
+
+static void sync_channel(Apu *apu, unsigned channel, StateIo *io)
+{
+    ApuChannel *state = &apu->channel[channel];
+    bool wave = channel == CHANNEL_WAVE;
+
+    state_bool(io, &state->enabled);
+    state_u16(io, &state->length);
+    state_require(io, state->length <= max_length(channel));
+
+    /* run_timer() loops until the timer is above 0, so its range matters. */
+    uint32_t timer = (uint32_t)state->timer;
+
+    state_u32(io, &timer);
+    state_require(io, timer <= MAX_TIMER);
+    state->timer = (int32_t)timer;
+
+    state_u8(io, &state->position);
+    state_require(io, state->position < (wave ? 2 * APU_WAVE_RAM_SIZE : 8));
+    state_u8(io, &state->volume);
+    state_require(io, state->volume <= 15);
+    state_u8(io, &state->envelope_timer);
+    state_require(io, state->envelope_timer <= 8);
+    state_u16(io, &state->lfsr);
+    state_require(io, state->lfsr <= 0x7FFF);
+    state_u16(io, &state->shadow_frequency);
+    state_require(io, state->shadow_frequency <= MAX_FREQUENCY);
+    state_u8(io, &state->sweep_timer);
+    state_require(io, state->sweep_timer <= 8);
+    state_bool(io, &state->sweep_enabled);
+    state_bool(io, &state->sweep_negated);
+    state_u8(io, &state->wave_buffer);
+    state_require(io, state->wave_buffer <= 15);
+    state_bool(io, &state->wave_just_read);
+}
+
+void apu_sync_state(Apu *apu, StateIo *io)
+{
+    state_bytes(io, apu->registers, sizeof(apu->registers));
+    state_bytes(io, apu->wave_ram, sizeof(apu->wave_ram));
+    state_bool(io, &apu->powered);
+    state_u8(io, &apu->frame_step);
+    state_require(io, apu->frame_step < 8);
+
+    for (unsigned channel = 0; channel < CHANNEL_COUNT; channel++) {
+        sync_channel(apu, channel, io);
     }
 }

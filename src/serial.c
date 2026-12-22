@@ -89,3 +89,14 @@ void serial_step(Serial *serial, CounterEdges fell)
     serial->sc = (uint8_t)(serial->sc & ~SERIAL_SC_START);
     interrupts_request(serial->interrupts, INTERRUPT_SERIAL);
 }
+
+void serial_sync_state(Serial *serial, StateIo *io)
+{
+    state_u8(io, &serial->sb);
+    state_u8(io, &serial->sc);
+    state_require(io, (serial->sc & ~SERIAL_SC_WRITE_MASK) == 0);
+    state_bool(io, &serial->transferring);
+    state_u8(io, &serial->bits_remaining);
+    state_require(io, serial->bits_remaining <= SERIAL_BITS);
+    state_require(io, !serial->transferring || serial->bits_remaining != 0);
+}

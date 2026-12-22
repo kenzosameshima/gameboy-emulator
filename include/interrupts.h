@@ -3,6 +3,8 @@
 
 #include <stdint.h>
 
+#include <state_io.h>
+
 enum {
     INTERRUPT_VBLANK = 0x01,
     INTERRUPT_LCD_STAT = 0x02,
@@ -53,5 +55,7 @@ uint8_t interrupts_highest_priority(uint8_t pending);
 
 /* Jump vector of a single-bit source mask: 0x40 + 8 * bit number. */
 uint16_t interrupts_vector(uint8_t source);
+
+void interrupts_sync_state(InterruptRegisters *interrupts, StateIo *io);
 
 #endif

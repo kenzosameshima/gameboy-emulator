@@ -199,3 +199,23 @@ CounterEdges timer_take_falling_edges(Timer *timer)
 
     return edges;
 }
+
+void timer_sync_state(Timer *timer, StateIo *io)
+{
+    state_u16(io, &timer->divider);
+    state_u8(io, &timer->tima);
+    state_u8(io, &timer->tma);
+    state_u8(io, &timer->tac);
+    state_require(io, timer->tac <= TIMER_TAC_VALID_MASK);
+
+    /* The delay runs from TIMER_RELOAD_DELAY_CYCLES to 1 while the reload is
+     * pending, and is 0 otherwise. */
+    state_bool(io, &timer->reload_pending);
+    state_u8(io, &timer->reload_delay);
+    state_require(io, timer->reload_delay <= TIMER_RELOAD_DELAY_CYCLES);
+    state_require(io, timer->reload_pending == (timer->reload_delay != 0));
+    state_u8(io, &timer->reload_hold);
+    state_require(io, timer->reload_hold <= TIMER_RELOAD_DELAY_CYCLES);
+
+    state_u16(io, &timer->falling_edges);
+}

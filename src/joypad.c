@@ -62,3 +62,11 @@ void joypad_set_pressed(Joypad *joypad, uint8_t pressed)
     joypad->pressed = pressed;
     joypad_update(joypad);
 }
+
+void joypad_sync_state(Joypad *joypad, StateIo *io)
+{
+    state_u8(io, &joypad->select);
+    state_require(io, (joypad->select & ~SELECT_MASK) == 0);
+    state_u8(io, &joypad->lines);
+    state_require(io, joypad->lines <= LINES_MASK);
+}

@@ -398,6 +398,35 @@ static void mbc3_load_extra(
     mbc3->subsecond_cycles = 0;
 }
 
+static void sync_clock(RtcRegisters *clock, StateIo *io)
+{
+    state_u8(io, &clock->seconds);
+    state_require(io, clock->seconds <= 0x3F);
+    state_u8(io, &clock->minutes);
+    state_require(io, clock->minutes <= 0x3F);
+    state_u8(io, &clock->hours);
+    state_require(io, clock->hours <= 0x1F);
+    state_u16(io, &clock->days);
+    state_require(io, clock->days <= 0x1FF);
+    state_bool(io, &clock->halted);
+    state_bool(io, &clock->day_carry);
+}
+
+static void mbc3_sync_state(Cartridge *cartridge, StateIo *io)
+{
+    Mbc3State *mbc3 = &cartridge->state.mbc3;
+
+    state_bool(io, &mbc3->ram_and_clock_enabled);
+    state_u8(io, &mbc3->rom_bank);
+    state_require(io, mbc3->rom_bank >= 1 && mbc3->rom_bank <= 0x7F);
+    state_u8(io, &mbc3->select);
+    state_u8(io, &mbc3->latch_write);
+    state_u32(io, &mbc3->subsecond_cycles);
+    state_require(io, mbc3->subsecond_cycles < MBC3_CYCLES_PER_SECOND);
+    sync_clock(&mbc3->live, io);
+    sync_clock(&mbc3->latched, io);
+}
+
 const MapperOps MAPPER_MBC3 = {
     .reset = mbc3_reset,
     .read_rom = mbc3_read_rom,
@@ -407,5 +436,6 @@ const MapperOps MAPPER_MBC3 = {
     .step = mbc3_step,
     .save_extra_size = mbc3_save_extra_size,
     .save_extra = mbc3_save_extra,
-    .load_extra = mbc3_load_extra
+    .load_extra = mbc3_load_extra,
+    .sync_state = mbc3_sync_state
 };

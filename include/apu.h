@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include <cycles.h>
+#include <state_io.h>
 
 enum {
     APU_REGISTERS_START = 0xFF10,   /* NR10 */
@@ -112,5 +113,7 @@ void apu_step(Apu *apu, CpuCycles cycles, CounterEdges fell);
  * high-pass filter, which a front end can apply.
  */
 ApuMix apu_mix(const Apu *apu);
+
+void apu_sync_state(Apu *apu, StateIo *io);
 
 #endif

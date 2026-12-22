@@ -103,10 +103,20 @@ static void mbc2_write_ram(
     cartridge->ram[mbc2_ram_offset(address)] = (uint8_t)(value & 0x0F);
 }
 
+static void mbc2_sync_state(Cartridge *cartridge, StateIo *io)
+{
+    Mbc2State *mbc2 = &cartridge->state.mbc2;
+
+    state_bool(io, &mbc2->ram_enabled);
+    state_u8(io, &mbc2->rom_bank);
+    state_require(io, mbc2->rom_bank >= 1 && mbc2->rom_bank <= 0x0F);
+}
+
 const MapperOps MAPPER_MBC2 = {
     .reset = mbc2_reset,
     .read_rom = mbc2_read_rom,
     .write_rom = mbc2_write_rom,
     .read_ram = mbc2_read_ram,
-    .write_ram = mbc2_write_ram
+    .write_ram = mbc2_write_ram,
+    .sync_state = mbc2_sync_state
 };

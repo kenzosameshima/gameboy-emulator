@@ -406,6 +406,11 @@ void ppu_reset(Ppu *ppu)
     ppu->stat_line = false;
     ppu->frames = 0;
 
+    /* Not used before they are set, but a save state holds them. */
+    ppu->drawing_end_dot = 0;
+    ppu->hblank_late = false;
+    memset(ppu->writes, 0, sizeof(ppu->writes));
+
     ppu_start_frame(ppu);
     ppu_update_lyc_flag(ppu);
 }
@@ -789,4 +794,78 @@ void ppu_step(Ppu *ppu, CpuCycles cycles)
             ppu->line_dot = carried;
         }
     }
+}
+
+void ppu_sync_state(Ppu *ppu, StateIo *io)
+{
+    state_u8(io, &ppu->lcdc);
+    state_u8(io, &ppu->stat);
+    state_require(io, (ppu->stat & ~PPU_STAT_WRITE_MASK) == 0);
+    state_u8(io, &ppu->scy);
+    state_u8(io, &ppu->scx);
+    state_u8(io, &ppu->ly);
+    state_require(io, ppu->ly < PPU_LINES_PER_FRAME);
+    state_u8(io, &ppu->lyc);
+    state_u8(io, &ppu->bgp);
+    state_u8(io, &ppu->obp0);
+    state_u8(io, &ppu->obp1);
+    state_u8(io, &ppu->wy);
+    state_u8(io, &ppu->wx);
+
+    uint8_t mode = (uint8_t)ppu->mode;
+
+    state_u8(io, &mode);
+    state_require(io, mode <= PPU_MODE_DRAWING);
+    ppu->mode = (PpuMode)mode;
+
+    state_u16(io, &ppu->line_dot);
+    state_require(io, ppu->line_dot < PPU_DOTS_PER_LINE);
+    state_u8(io, &ppu->window_line);
+    state_bool(io, &ppu->stat_line);
+    state_bool(io, &ppu->lyc_flag);
+
+    /* Drawing would never end with a dot that line_dot wraps before. */
+    state_u16(io, &ppu->drawing_end_dot);
+    state_require(io, ppu->drawing_end_dot < PPU_DOTS_PER_LINE);
+    state_bool(io, &ppu->ly_advanced);
+    state_bool(io, &ppu->pre_draw);
+    state_bool(io, &ppu->lcd_on_line);
+    state_bool(io, &ppu->render_pending);
+    state_bool(io, &ppu->oam_pulse);
+    state_bool(io, &ppu->hblank_late);
+    state_u8(io, &ppu->ly153_stage);
+    state_require(io, ppu->ly153_stage <= 2);
+    state_u64(io, &ppu->frames);
+
+    state_bytes(io, ppu->line_registers, sizeof(ppu->line_registers));
+
+    uint8_t write_count = (uint8_t)ppu->write_count;
+
+    state_u8(io, &write_count);
+    state_require(io, write_count <= PPU_WRITE_LOG_SIZE);
+    ppu->write_count = write_count;
+
+    /* All of the log, so that the size does not depend on the count. */
+    for (unsigned i = 0; i < PPU_WRITE_LOG_SIZE; i++) {
+        PpuRegisterWrite *write = &ppu->writes[i];
+
+        state_u16(io, &write->dot);
+        state_require(io, write->dot < PPU_DOTS_PER_LINE);
+        state_u8(io, &write->reg);
+        state_require(io, write->reg < PPU_LOGGED_COUNT);
+        state_u8(io, &write->value);
+    }
+
+    state_bytes(io, ppu->vram, sizeof(ppu->vram));
+    state_bytes(io, ppu->oam, sizeof(ppu->oam));
+    state_bytes(io, ppu->framebuffer, sizeof(ppu->framebuffer));
+
+    /* A front end looks its colours up with these. */
+    uint8_t bits = 0;
+
+    for (size_t i = 0; i < sizeof(ppu->framebuffer); i++) {
+        bits |= ppu->framebuffer[i];
+    }
+
+    state_require(io, bits <= 3);
 }

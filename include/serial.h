@@ -6,6 +6,7 @@
 
 #include <cycles.h>
 #include <interrupts.h>
+#include <state_io.h>
 
 enum {
     SERIAL_SB_ADDRESS = 0xFF01,
@@ -66,5 +67,8 @@ uint8_t serial_read(const Serial *serial, uint16_t address);
 void serial_write(Serial *serial, uint16_t address, uint8_t value);
 
 void serial_step(Serial *serial, CounterEdges fell);
+
+/* The registers and the transfer in progress, not the output callback. */
+void serial_sync_state(Serial *serial, StateIo *io);
 
 #endif

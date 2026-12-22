@@ -54,6 +54,10 @@ typedef struct MapperOps {
         const uint8_t *in,
         uint64_t unix_time
     );
+
+    /* The registers in Cartridge.state, for save states, except what reset
+     * works out from the ROM. The RAM is not the mapper's to save. */
+    void (*sync_state)(Cartridge *cartridge, StateIo *io);
 } MapperOps;
 
 extern const MapperOps MAPPER_ROM_ONLY;
