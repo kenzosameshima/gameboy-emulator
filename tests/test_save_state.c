@@ -33,8 +33,10 @@ enum {
 
     HEADER_SIZE = 29,
     MODEL_OFFSET = 24,
-    ROM_ONLY_PAYLOAD_SIZE = 63092,
-    FRAMEBUFFER_AT = 8693,      /* in the payload, two bytes a pixel */
+    ROM_ONLY_PAYLOAD_SIZE = 95866,
+    VBK_AT = 205,               /* all of these are in the payload */
+    FRAMEBUFFER_AT = 16886,     /* two bytes a pixel */
+    MEMORY_AT = 62966,
     MAX_STATE_SIZE = 0x40000,
 
     ROM_SIZE = 0x10000,
@@ -221,6 +223,9 @@ static void log_serial(void *context, uint8_t byte)
     }
 }
 
+/* The CGB flag of the ROMs that write_rom() makes. */
+static uint8_t rom_cgb_flag = 0x00;
+
 /*
  * Writes a ROM with `code` at 0150, a RETI at every interrupt vector and each
  * bank's number in its first byte. A ROM without a mapper is only 512 bytes
@@ -245,6 +250,7 @@ static void write_rom(uint8_t type, const uint8_t *code, size_t size)
     memcpy(rom + 0x0100, entry, sizeof(entry));
     assert(0x0150 + size <= SMALL_ROM_SIZE);
     memcpy(rom + 0x0150, code, size);
+    rom[0x0143] = rom_cgb_flag;
     rom[HEADER_TYPE] = type;
     rom[HEADER_RAM_SIZE] = type == TYPE_ROM_ONLY ? 0 : RAM_CODE_32K;
     test_write_file(rom_path, rom,
@@ -560,6 +566,112 @@ static void test_mappers(void)
     }
 }
 
+/*
+ * Puts a different byte in each work RAM and video RAM bank, selects bank 5 and
+ * bank 1 and sets the undocumented registers. Then, for ever, sends the byte at
+ * D000 and, from bank 2, the one there, the byte at 8000 and, from bank 0, the
+ * one there, and FF4F, FF70 and FF72-FF75.
+ */
+static const uint8_t bank_program[] = {
+    0xAF, 0xE0, 0x40,                       /* LCD off */
+    0x06, 0x01,                             /* B = 1 */
+    0x78, 0xE0, 0x70, 0xEA, 0x00, 0xD0,     /* SVBK = B; [D000] = B */
+    0x04, 0x78, 0xFE, 0x08, 0x20, 0xF4,     /* up to 7 */
+    0xAF, 0xE0, 0x4F, 0x3E, 0xA0, 0xEA, 0x00, 0x80,
+    0x3E, 0x01, 0xE0, 0x4F, 0x3E, 0xA1, 0xEA, 0x00, 0x80,
+    0x3E, 0x05, 0xE0, 0x70,
+    0x3E, 0x5A, 0xE0, 0x72, 0x3E, 0xC3, 0xE0, 0x73,
+    0x3E, 0x3C, 0xE0, 0x74, 0x3E, 0x20, 0xE0, 0x75,
+    /* loop, at 0186: */
+    0xFA, 0x00, 0xD0, 0xCD, 0xC5, 0x01,
+    0x3E, 0x02, 0xE0, 0x70, 0xFA, 0x00, 0xD0, 0xCD, 0xC5, 0x01,
+    0x3E, 0x05, 0xE0, 0x70,
+    0xFA, 0x00, 0x80, 0xCD, 0xC5, 0x01,
+    0xAF, 0xE0, 0x4F, 0xFA, 0x00, 0x80, 0xCD, 0xC5, 0x01,
+    0x3E, 0x01, 0xE0, 0x4F,
+    0xF0, 0x4F, 0xCD, 0xC5, 0x01,
+    0xF0, 0x70, 0xCD, 0xC5, 0x01,
+    0x0E, 0x72,                             /* C = 72 */
+    0xF2, 0xCD, 0xC5, 0x01,                 /* send [FF00 + C] */
+    0x0C, 0x79, 0xFE, 0x76, 0x20, 0xF6,     /* up to 75 */
+    0x18, 0xC1,                             /* JR loop */
+    /* send, at 01C5: */
+    0xE0, 0x01, 0x3E, 0x81, 0xE0, 0x02, 0xC9
+};
+
+/* A state made with other banks selected brings back all of them. */
+static void test_selected_banks_are_saved(void)
+{
+    enum { SENT = 10 };
+    static const struct {
+        EmulatorModel model;
+        uint8_t cgb_flag;
+        uint8_t sent[SENT];
+        uint8_t vbk;
+        uint8_t memory[5];          /* SVBK and FF72-FF75 */
+    } machines[] = {
+        { EMULATOR_MODEL_DMG, 0x80,
+          { 0x07, 0x07, 0xA1, 0xA1, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF },
+          0, { 0x00, 0x00, 0x00, 0x00, 0x00 } },
+        { EMULATOR_MODEL_CGB, 0x00,
+          { 0x07, 0x07, 0xA1, 0xA1, 0xFE, 0xFF, 0x5A, 0xC3, 0xFF, 0xAF },
+          0, { 0x00, 0x5A, 0xC3, 0x00, 0x20 } },
+        { EMULATOR_MODEL_CGB, 0x80,
+          { 0x05, 0x02, 0xA1, 0xA0, 0xFF, 0xFD, 0x5A, 0xC3, 0x3C, 0xAF },
+          1, { 0x05, 0x5A, 0xC3, 0x3C, 0x20 } }
+    };
+
+    for (size_t i = 0; i < sizeof(machines) / sizeof(machines[0]); i++) {
+        static File state;
+        SerialLog before = {0};
+
+        model = machines[i].model;
+        rom_cgb_flag = machines[i].cgb_flag;
+        write_rom(TYPE_ROM_ONLY, bank_program, sizeof(bank_program));
+
+        Emulator *emulator = boot(rom_path);
+
+        emulator_set_serial_output(emulator, log_serial, &before);
+        assert(emulator_run_cycles(emulator, 10000) == EMULATOR_OK);
+
+        /* Stop where the other banks are not the ones selected. */
+        while (before.length % SENT != 0) {
+            assert(emulator_step(emulator) == EMULATOR_OK);
+        }
+
+        assert(before.length >= SENT);
+        capture(emulator, &state);
+        assert(state.data[HEADER_SIZE + VBK_AT] == machines[i].vbk);
+        assert(memcmp(state.data + HEADER_SIZE + MEMORY_AT,
+                      machines[i].memory, 5) == 0);
+        assert(emulator_save_state(emulator, state_path) == EMULATOR_OK);
+        assert_round_trip(emulator, rom_path, 3);
+        emulator_destroy(emulator);
+
+        SerialLog log = {0};
+
+        emulator = boot(rom_path);
+        emulator_set_serial_output(emulator, log_serial, &log);
+        assert(emulator_load_state(emulator, state_path) == EMULATOR_OK);
+        assert(emulator_run_cycles(emulator, 5000) == EMULATOR_OK);
+        assert(log.length >= 2 * SENT);
+
+        for (size_t at = 0; at < log.length; at++) {
+            if (log.bytes[at] != machines[i].sent[at % SENT]) {
+                fprintf(stderr, "machine %zu, byte %zu: got %02X, want %02X\n",
+                        i, at, log.bytes[at], machines[i].sent[at % SENT]);
+            }
+
+            assert(log.bytes[at] == machines[i].sent[at % SENT]);
+        }
+
+        emulator_destroy(emulator);
+    }
+
+    model = EMULATOR_MODEL_DMG;
+    rom_cgb_flag = 0x00;
+}
+
 /* The MBC3 clock goes on from the saved second and part of a second. */
 static void test_clock(void)
 {
@@ -739,8 +851,8 @@ static void test_format(void)
     assert(state.size == HEADER_SIZE + ROM_ONLY_PAYLOAD_SIZE);
     assert(memcmp(state.data, "GBSTATE\x1A", 8) == 0);
 
-    /* Version 3, then the ROM's size, 0x200. */
-    static const uint8_t numbers[12] = { 3, 0, 0, 0, 0, 2 };
+    /* Version 4, then the ROM's size, 0x200. */
+    static const uint8_t numbers[12] = { 4, 0, 0, 0, 0, 2 };
 
     assert(memcmp(state.data + 8, numbers, sizeof(numbers)) == 0);
     assert(state.data[MODEL_OFFSET] == 0);
@@ -833,7 +945,9 @@ static void test_refusals(void)
     assert_refused(emulator, &bad, EMULATOR_ERROR_STATE_INVALID);
     bad.data[8] = 2;
     assert_refused(emulator, &bad, EMULATOR_ERROR_STATE_INVALID);
-    bad.data[8] = 4;
+    bad.data[8] = 3;
+    assert_refused(emulator, &bad, EMULATOR_ERROR_STATE_INVALID);
+    bad.data[8] = 5;
     assert_refused(emulator, &bad, EMULATOR_ERROR_STATE_INVALID);
     bad = good;
     bad.data[good.size / 2] ^= 1;
@@ -1028,6 +1142,7 @@ int main(void)
     test_stop();
     test_fault();
     test_mappers();
+    test_selected_banks_are_saved();
     test_clock();
     test_held_buttons_belong_to_the_host();
     test_queued_sound_is_dropped();

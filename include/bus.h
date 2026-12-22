@@ -31,9 +31,9 @@ typedef struct Bus {
 /*
  * The address map, in the order bus.c decodes it:
  * 0000-7FFF cartridge ROM; writes program the cartridge mapper
- * 8000-9FFF video RAM
+ * 8000-9FFF video RAM, on a CGB the bank in VBK
  * A000-BFFF cartridge RAM
- * C000-DFFF work RAM
+ * C000-DFFF work RAM; on a CGB D000-DFFF is the bank in SVBK
  * E000-FDFF echo of C000-DDFF
  * FE00-FE9F OAM
  * FF00      joypad (P1)
@@ -45,10 +45,13 @@ typedef struct Bus {
  * FF40-FF45 LCD registers
  * FF46      OAM DMA
  * FF47-FF4B LCD registers
+ * FF4F      VBK, the video RAM bank (CGB)
+ * FF70      SVBK, the work RAM bank (CGB)
+ * FF72-FF75 undocumented registers (CGB)
  * FF80-FFFE high RAM
  * FFFF      interrupt enable (IE)
  * Everything else (FEA0-FEFF and the unused I/O addresses) reads 0xFF and
- * ignores writes.
+ * ignores writes. So do the CGB's registers on a DMG.
  *
  * While OAM DMA is copying, bus_read() and bus_write() cannot reach OAM or
  * the bus the DMA source is on (the external bus for ROM, cartridge RAM, work

@@ -28,6 +28,7 @@ typedef enum BusRegion {
     BUS_REGION_APU,
     BUS_REGION_LCD,
     BUS_REGION_DMA,
+    BUS_REGION_CGB_MEMORY,
     BUS_REGION_HRAM,
     BUS_REGION_IE,
     BUS_REGION_UNMAPPED
@@ -87,6 +88,13 @@ static BusRegion bus_decode(uint16_t address)
     if (address >= PPU_BGP_ADDRESS && address <= PPU_WX_ADDRESS) {
         return BUS_REGION_LCD;
     }
+    if (address == PPU_VBK_ADDRESS) {
+        return BUS_REGION_LCD;
+    }
+    if (address == MEM_SVBK_ADDRESS ||
+        (address >= MEM_FF72_ADDRESS && address <= MEM_FF75_ADDRESS)) {
+        return BUS_REGION_CGB_MEMORY;
+    }
     if (address >= MEM_HRAM_START && address <= MEM_HRAM_END) {
         return BUS_REGION_HRAM;
     }
@@ -128,6 +136,7 @@ static bool bus_blocked_by_dma(const Bus *bus, BusRegion region)
         case BUS_REGION_APU:
         case BUS_REGION_LCD:
         case BUS_REGION_DMA:
+        case BUS_REGION_CGB_MEMORY:
         case BUS_REGION_HRAM:
         case BUS_REGION_IE:
         case BUS_REGION_UNMAPPED:
@@ -175,6 +184,7 @@ static uint8_t bus_read_region(Bus *bus, BusRegion region, uint16_t address)
 
         case BUS_REGION_WRAM:
         case BUS_REGION_HRAM:
+        case BUS_REGION_CGB_MEMORY:
             return memory_read(bus->memory, address);
 
         case BUS_REGION_ECHO:
@@ -287,6 +297,7 @@ void bus_write(Bus *bus, uint16_t address, uint8_t value)
 
         case BUS_REGION_WRAM:
         case BUS_REGION_HRAM:
+        case BUS_REGION_CGB_MEMORY:
             memory_write(bus->memory, address, value);
             break;
 

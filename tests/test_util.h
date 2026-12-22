@@ -86,7 +86,7 @@ static inline void test_machine_init(TestMachine *machine)
     );
     assert(machine->cartridge.rom != NULL);
 
-    memory_init(&machine->memory);
+    memory_init(&machine->memory, &machine->hardware);
     interrupts_init(&machine->interrupts);
     timer_init(&machine->timer, &machine->interrupts);
     serial_init(&machine->serial, &machine->interrupts);

@@ -52,6 +52,7 @@ static const Field left_out[] = {
     FIELD(dma.bus),
     FIELD(dma.ppu),
     FIELD(ppu.hardware),
+    FIELD(memory.hardware),
 
     /* In the header of the file: a state is only loaded on the same one. */
     FIELD(hardware),
@@ -169,9 +170,10 @@ static void load_over(
     emulator->cartridge.ram = cartridge->ram;
     emulator->cartridge.ram_size = cartridge->ram_size;
 
-    /* The PPU reads it to know which pixels a state may hold. */
+    /* The PPU and Memory read it to know what a state may hold. */
     emulator->hardware = HARDWARE_DMG;
     emulator->ppu.hardware = &emulator->hardware;
+    emulator->memory.hardware = &emulator->hardware;
 
     StateIo io = state_io_reader(payload, size);
 

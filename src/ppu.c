@@ -50,6 +50,12 @@ static unsigned ppu_line_dots(const Ppu *ppu)
                             : PPU_DOTS_PER_LINE;
 }
 
+/* Where a VRAM address is in the bank VBK selects. */
+static size_t ppu_vram_index(const Ppu *ppu, uint16_t address)
+{
+    return (size_t)ppu->vbk * PPU_VRAM_SIZE + (address - PPU_VRAM_START);
+}
+
 static bool ppu_lcd_on(const Ppu *ppu)
 {
     return (ppu->lcdc & PPU_LCDC_LCD_ENABLE) != 0;
@@ -421,6 +427,7 @@ void ppu_reset(Ppu *ppu)
     ppu->obp1 = 0xFF;
     ppu->wy = 0;
     ppu->wx = 0;
+    ppu->vbk = 0;
     ppu->stat_line = false;
     ppu->frames = 0;
 
@@ -438,7 +445,7 @@ uint8_t ppu_read(const Ppu *ppu, uint16_t address)
     if (address >= PPU_VRAM_START && address <= PPU_VRAM_END) {
         return ppu_vram_read_blocked(ppu)
             ? 0xFF
-            : ppu->vram[address - PPU_VRAM_START];
+            : ppu->vram[ppu_vram_index(ppu, address)];
     }
 
     if (address >= PPU_OAM_START && address <= PPU_OAM_END) {
@@ -485,6 +492,13 @@ uint8_t ppu_read(const Ppu *ppu, uint16_t address)
 
         case PPU_WX_ADDRESS:
             return ppu->wx;
+
+        case PPU_VBK_ADDRESS:
+            /* Not on a DMG. On a CGB the unused bits read 1 (Pan Docs, "CGB
+             * Registers"), in compatibility mode too, where it reads FE
+             * (Mooneye misc/boot_hwio-C). */
+            return hardware_is_cgb(*ppu->hardware)
+                ? (uint8_t)(0xFE | ppu->vbk) : 0xFF;
 
         default:
             return 0xFF;
@@ -533,7 +547,7 @@ void ppu_write(Ppu *ppu, uint16_t address, uint8_t value)
 
     if (address >= PPU_VRAM_START && address <= PPU_VRAM_END) {
         if (!ppu_vram_write_blocked(ppu)) {
-            ppu->vram[address - PPU_VRAM_START] = value;
+            ppu->vram[ppu_vram_index(ppu, address)] = value;
         }
 
         return;
@@ -609,6 +623,14 @@ void ppu_write(Ppu *ppu, uint16_t address, uint8_t value)
         case PPU_WX_ADDRESS:
             ppu_log_write(ppu, PPU_LOGGED_WX, ppu->wx, value, false);
             ppu->wx = value;
+            break;
+
+        case PPU_VBK_ADDRESS:
+            /* Locked in compatibility mode (SameBoy, Core/memory.c). No test
+             * ROM shows it, and Pan Docs only says what a read gives. */
+            if (hardware_in_cgb_mode(*ppu->hardware)) {
+                ppu->vbk = value & 0x01;
+            }
             break;
 
         default:
@@ -854,6 +876,11 @@ void ppu_sync_state(Ppu *ppu, StateIo *io)
     state_u8(io, &ppu->ly153_stage);
     state_require(io, ppu->ly153_stage <= 2);
     state_u64(io, &ppu->frames);
+
+    /* Only CGB mode can have selected bank 1. */
+    state_u8(io, &ppu->vbk);
+    state_require(io,
+                  ppu->vbk <= (hardware_in_cgb_mode(*ppu->hardware) ? 1 : 0));
 
     state_bytes(io, ppu->line_registers, sizeof(ppu->line_registers));
 

@@ -7,11 +7,13 @@
  *
  * 0000-7FFF cartridge ROM (mapper registers on write)
  * A000-BFFF cartridge RAM
- * C000-DFFF work RAM
+ * C000-DFFF work RAM; on a CGB D000-DFFF is one of 7 banks
  * E000-FDFF echo of C000-DDFF
  * FF01-FF02 serial
  * FF04-FF07 timer
  * FF0F      interrupt flag
+ * FF70      work RAM bank (CGB)
+ * FF72-FF75 undocumented registers (CGB)
  * FF80-FFFE high RAM
  * FFFF      interrupt enable
  */
@@ -24,6 +26,10 @@ enum {
     MEM_WRAM_START = 0xC000,
     MEM_WRAM_END = 0xDFFF,
     MEM_WRAM_SIZE = 0x2000,
+
+    /* A CGB has 8 banks: C000-CFFF is bank 0, D000-DFFF one of the others. */
+    MEM_WRAM_BANK_SIZE = 0x1000,
+    MEM_WRAM_BANKS = 8,
 
     MEM_ECHO_START = 0xE000,
     MEM_ECHO_END = 0xFDFF,

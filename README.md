@@ -80,9 +80,23 @@ The machine is a DMG unless a front end asks for something else with `emulator_s
 
 The choice takes effect at the next ROM load and stays for later ones. `emulator_is_cgb()` says what the machine is now.
 
-A Game Boy Color runs a ROM without that flag in DMG compatibility mode, with its own features locked. So there are three machines, and `HardwareMode` (`include/hardware.h`) names them: a DMG, a CGB in compatibility mode and a CGB in CGB mode. `Emulator` holds the one value. A component that needs it keeps a pointer to it and asks `hardware_is_cgb()` (the console, for what the chip itself does) or `hardware_in_cgb_mode()` (the locked features); the Bus and the PPU do so far.
+A Game Boy Color runs a ROM without that flag in DMG compatibility mode, with its own features locked. So there are three machines, and `HardwareMode` (`include/hardware.h`) names them: a DMG, a CGB in compatibility mode and a CGB in CGB mode. `Emulator` holds the one value. A component that needs it keeps a pointer to it and asks `hardware_is_cgb()` (the console, for what the chip itself does) or `hardware_in_cgb_mode()` (the locked features); the Bus, Memory and the PPU do so far.
 
-**What the CGB model does today** is start as the real console does, and leave out the DMG's OAM bug. Its picture is already in the CGB's form, 16-bit RGB555, but shows the DMG's four shades as grey (`7FFF`, `56B5`, `294A`, `0000`). It has none of the CGB's features yet: no colours, no second VRAM bank or extra work RAM, no double speed, no HDMA, and the timing of the PPU, the DMA's bus conflicts and the sound quirks are still the DMG's. Its boot state is in `src/emulator_boot_cgb.c`, with the source of each value:
+**What the CGB model does today** is start as the real console does, leave out the DMG's OAM bug, and have the CGB's memory banks and undocumented registers, below. Its picture is already in the CGB's form, 16-bit RGB555, but shows the DMG's four shades as grey (`7FFF`, `56B5`, `294A`, `0000`). It lacks the rest of the CGB's features: no colours or tile attributes (nothing draws from VRAM bank 1), no `OPRI`, no double speed, no HDMA, no infrared port, no `PCM12`/`PCM34`, and the timing of the PPU, the DMA's bus conflicts and the sound quirks are still the DMG's.
+
+The CGB has two 8 KiB banks of VRAM, of which `VBK` (`FF4F`) picks the one the CPU and the OAM DMA see, and eight 4 KiB banks of work RAM: `C000-CFFF` is bank 0 and `D000-DFFF` the bank in `SVBK` (`FF70`), where 0 means 1. Echo RAM follows. A DMG has none of these registers, which read `FF` there and ignore writes. What they read on a CGB:
+
+| Register | CGB mode | Compatibility mode |
+| --- | --- | --- |
+| `VBK` (`FF4F`) | `FE` or the bank in bit 0 | `FE`; the bank stays 0 (assumed to ignore writes) |
+| `SVBK` (`FF70`) | `F8` or the bank in bits 0-2 | `FF`; the bank stays 1 (assumed to ignore writes) |
+| `FF72`, `FF73` | all bits kept | all bits kept |
+| `FF74` | all bits kept | `FF` |
+| `FF75` | `8F` or bits 4-6 (`8F` assumed) | `8F` or bits 4-6 |
+
+The sources are Pan Docs and Mooneye's `boot_hwio-C` and `unused_hwio-C`, and SameBoy for the writes compatibility mode ignores; `src/memory.c` and `src/ppu.c` name the one for each value.
+
+Its boot state is in `src/emulator_boot_cgb.c`, with the source of each value:
 
 | | CGB mode | Compatibility mode |
 | --- | --- | --- |
@@ -169,13 +183,14 @@ The picture processing unit (`ppu.c`, `ppu_render.c`) owns VRAM, OAM, the LCD re
 - The first line after the LCD is switched on lasts 454 dots, not 456. It starts on an M-cycle boundary, so every line after it starts 2 dots into an M-cycle, as the lines the boot ROM leaves do. HBlank begins at dot 252 of a plain line, so its interrupt falls in the same M-cycle for `SCX mod 8` 0, 1-4 and 5-7 on that first line, and for 0-2, 3-6 and 7 on every other (the gbmicrotest `int_hblank_*` and `hblank_int_scx*` ROMs). `STAT` reads mode 0 one dot before the interrupt condition.
 - Mode 3 also lasts 6 dots longer on a line where the window starts, the 6 dots its first pixel is held back. With `WX` 0 and `SCX mod 8` above 0 the window starts 1 dot later and adds 7 (the source of the mealybug `m3_window_timing_wx_0` test says so).
 - VRAM and OAM are blocked to the CPU at slightly different dots for reads and writes (reads give `0xFF`, writes are dropped): OAM reads from dot 452 of the previous line until drawing ends, OAM writes during the scan except its last cycle and during drawing, VRAM reads from the scan's last cycle (dot 76) through drawing, and VRAM writes during drawing only. Both are open while the LCD is off. Turning the LCD off blanks the screen and rewinds to line 0; turning it on starts line 0 in mode 0 with no OAM scan.
+- On a CGB VRAM has two banks, and `VBK` picks the one behind `8000-9FFF` (see [Models](#models)). The renderer reads bank 0 only.
 - Scanline renderer: background with SCX/SCY wrap, both tile data addressing modes and both tile maps, window with its own line counter and WX < 7 handling, 8x8 and 8x16 sprites with flips (fetched through the FIFO: the OBJ layer turned off while a sprite waits for the fetcher drops it, and the sprite size is read separately for each byte of the sprite's row), both palettes and the behind-background flag, DMG sprite priority (lower X first, then OAM order) and the ten-sprites-per-line limit. `emulator_framebuffer()` gives 16 bits a pixel: on a DMG a shade, 0 (lightest) to 3 (darkest); on a CGB, in either mode, RGB555 with red in bits 0-4, green in 5-9, blue in 10-14 and bit 15 zero. A channel `x` widens to 8 bits as `(x << 3) | (x >> 2)`. A new or reset machine, and one with the LCD off, shows white on both.
 - A line is drawn when mode 3 ends, from a log of the register writes made during it. Pixel `x` comes out at dot `92 + SCX mod 8 + x`, plus the stall of every sprite fetched at or before it. The palettes (`BGP`, `OBP0`, `OBP1`) and the BG and OBJ enable bits of `LCDC` are those in force at the pixel's own dot: a palette write takes hold 1 dot before its M-cycle starts and glitches for that dot, reading as the old and the new value ORed, and `LCDC` takes hold on the dot it starts. The background and the window come from one tile fetcher and an 8-pixel FIFO: each tile is read in three 2-dot steps (number, low byte, high byte) with `SCX`, `SCY` and the map and tile data selects of `LCDC` as they are at that step (a write to `LCDC`, `SCX`, `SCY` or `WX` takes hold on the dot its M-cycle starts, and each step reads in its second dot; only the pixels thrown away for `SCX mod 8` use a fitted read dot). Tile 0 is fetched from dot 84, when the shifter starts, and pushed at dot 92. `WX` is compared once for every pixel, at the dot it gets to the FIFO's head and before a sprite there is fetched, the `8 + SCX mod 8` pixels before the first one included (so `WX` below 7 matches before a sprite at column 0 holds the first pixel back). The window starts at the pixel where `WX` equals the pixel counter plus 7 if the window enable bit is set at that dot and the next; set only from the next dot, it starts one pixel later. `WX` 0 with `SCX mod 8` above 0 starts it one dot later. Starting it empties the FIFO and restarts the fetcher on window tile 0, so the window pixels come out 6 dots later and the window's own line counter advances once per start. From then on the fetcher reads window tiles in the same three steps, with the window map select in place of the background's, and a sprite over the window waits for the window tile being fetched. WX matching the pixel counter while the window is already running, at a boundary between its tiles, puts a blank pixel in and pushes the rest of the window one pixel to the right; a match with the window off, on the dot a background tile is pushed, puts a blank pixel in too. The first pixel of a line reads the BG and OBJ enable bits of `LCDC` one dot later than the others. The window enable bit is read with the number of each window tile: when it is clear the fetcher goes back to the background in that same fetch, with a fresh tile, and only a new match of `WX` starts the window again. The line's sprites are picked at the start of drawing; each is fetched, and stalls the line, only if the OBJ layer is on (read 1 dot ahead) at every dot it waits for the fetcher, and its size (`LCDC` bit 2) is read 4 dots into its fetch for the low byte of its row and 6 dots in for the high byte.
 - `OAM DMA` writes use `ppu_oam_dma_write()`, which ignores the access lock like the hardware does.
 
 ### OAM DMA
 
-Writing a page number XX to `FF46` copies the 160 bytes at `XX00` into OAM, one per M-cycle; `FF46` reads back the last page. Counting the write as M-cycle 0, the CPU can still use every bus at M = 1, the transfer takes over from M = 2 and copies during M = 2 to M = 161, and everything is free again at M = 162. While it copies, the CPU shares a bus with it: OAM is always taken, and so is the bus the source is on, the external bus (ROM, cartridge RAM, work RAM and its echo) or the video bus (VRAM). Reads of a taken bus give `0xFF` and writes are dropped; the I/O registers and high RAM stay free (games run their wait loop from HRAM, or from work RAM when the source is VRAM). Sources from `E000` up read the work RAM mirror. Writing again while copying does not stop the transfer at once: it keeps the bus through the two start-up cycles and the new transfer begins after them. The DMA reads VRAM and OAM even when the PPU is using them.
+Writing a page number XX to `FF46` copies the 160 bytes at `XX00` into OAM, one per M-cycle; `FF46` reads back the last page. Counting the write as M-cycle 0, the CPU can still use every bus at M = 1, the transfer takes over from M = 2 and copies during M = 2 to M = 161, and everything is free again at M = 162. While it copies, the CPU shares a bus with it: OAM is always taken, and so is the bus the source is on, the external bus (ROM, cartridge RAM, work RAM and its echo) or the video bus (VRAM). Reads of a taken bus give `0xFF` and writes are dropped; the I/O registers and high RAM stay free (games run their wait loop from HRAM, or from work RAM when the source is VRAM). Sources from `E000` up read the work RAM mirror. On a CGB the DMA sees the VRAM and work RAM banks the CPU has selected. Writing again while copying does not stop the transfer at once: it keeps the bus through the two start-up cycles and the new transfer begins after them. The DMA reads VRAM and OAM even when the PPU is using them.
 
 ### Joypad
 
@@ -204,20 +219,20 @@ The host's side is a separate module, `AudioOutput` (`audio_output.c`): the samp
 
 Each component has one `*_sync_state()` function next to its other code, which passes its fields through a `StateIo` (`include/state_io.h`). The same list of calls saves and loads, so the two directions cannot disagree. `emulator_sync_state()` puts them together, and `src/emulator_state.c` adds the header and the file.
 
-#### File format, version 3
+#### File format, version 4
 
-Everything is little-endian with no padding. Booleans are one byte, 0 or 1. The size depends only on the cartridge: 63,121 bytes plus the mapper registers and the RAM.
+Everything is little-endian with no padding. Booleans are one byte, 0 or 1. The size depends only on the cartridge: 95,895 bytes plus the mapper registers and the RAM.
 
 | Header | Bytes |
 | --- | --- |
 | `47 42 53 54 41 54 45 1A` (`GBSTATE`, `1A`) | 8 |
-| Format version, 3 | 4 |
+| Format version, 4 | 4 |
 | ROM size in bytes | 8 |
 | CRC-32 of the ROM | 4 |
 | Model: 0 a DMG, 1 a CGB in compatibility mode, 2 a CGB in CGB mode | 1 |
 | CRC-32 of everything after the header | 4 |
 
-Version 1 had no model byte, and versions 1 and 2 had one byte a pixel.
+Version 1 had no model byte, versions 1 and 2 had one byte a pixel, and versions 1 to 3 had one bank of VRAM, two of work RAM and none of the CGB's registers. Every model saves all banks and registers, so that the size does not depend on it. A bank number above what the machine can select (0 outside CGB mode) is refused.
 
 The components follow in this order. Names are the fields of the structs in `include/`, one byte each unless a size is given.
 
@@ -232,10 +247,10 @@ The components follow in this order. Names are the fields of the structs in `inc
 | DMA | 6 | `register_value`, `copying`, `active_page`, `copied`, `startup`, `requested_page` |
 | APU | 41 | `registers` (23), `wave_ram` (16), `powered`, `frame_step` |
 | 4 × channel | 19 each | `enabled`, `length` (2), `timer` (4), `position`, `volume`, `envelope_timer`, `lfsr` (2), `shadow_frequency` (2), `sweep_timer`, `sweep_enabled`, `sweep_negated`, `wave_buffer`, `wave_just_read` |
-| PPU registers | 34 | `lcdc`, `stat`, `scy`, `scx`, `ly`, `lyc`, `bgp`, `obp0`, `obp1`, `wy`, `wx`, `mode`, `line_dot` (2), `window_line`, `stat_line`, `lyc_flag`, `drawing_end_dot` (2), `ly_advanced`, `pre_draw`, `lcd_on_line`, `render_pending`, `oam_pulse`, `hblank_late`, `ly153_stage`, `frames` (8) |
+| PPU registers | 35 | `lcdc`, `stat`, `scy`, `scx`, `ly`, `lyc`, `bgp`, `obp0`, `obp1`, `wy`, `wx`, `mode`, `line_dot` (2), `window_line`, `stat_line`, `lyc_flag`, `drawing_end_dot` (2), `ly_advanced`, `pre_draw`, `lcd_on_line`, `render_pending`, `oam_pulse`, `hblank_late`, `ly153_stage`, `frames` (8), `vbk` |
 | PPU write log | 136 | `line_registers` (7), `write_count`, 32 × (`dot` (2), `reg`, `value`) |
-| PPU memory | 54,432 | `vram` (8192), `oam` (160), `framebuffer` (46,080: 23,040 pixels of 2 bytes, a shade 0-3 on a DMG, RGB555 up to `7FFF` on a CGB) |
-| Memory | 8,319 | `wram` (8192), `hram` (127) |
+| PPU memory | 62,624 | `vram` (16,384: bank 0, then 1), `oam` (160), `framebuffer` (46,080: 23,040 pixels of 2 bytes, a shade 0-3 on a DMG, RGB555 up to `7FFF` on a CGB) |
+| Memory | 32,900 | `svbk`, `ff72`, `ff73`, `ff74`, `ff75`, `wram` (32,768: banks 0 to 7), `hram` (127) |
 | Mapper: none | 0 | |
 | Mapper: MBC1 | 4 | `ram_enabled`, `bank_low`, `bank_high`, `banking_mode` |
 | Mapper: MBC2 | 2 | `ram_enabled`, `rom_bank` |
@@ -252,8 +267,8 @@ A change to any of this needs a new `STATE_VERSION`. Files in another version ar
 ```text
 0000-7FFF   Cartridge ROM (writes program the mapper)
 A000-BFFF   Cartridge RAM
-C000-DFFF   Work RAM
-8000-9FFF   Video RAM
+C000-DFFF   Work RAM (CGB: D000-DFFF is the bank in SVBK)
+8000-9FFF   Video RAM (CGB: the bank in VBK)
 E000-FDFF   Echo of C000-DDFF
 FE00-FE9F   OAM (sprite attributes)
 FF01-FF02   Serial
@@ -264,6 +279,9 @@ FF30-FF3F   Wave RAM
 FF40-FF45   LCD registers (LCDC, STAT, SCY, SCX, LY, LYC)
 FF46        OAM DMA
 FF47-FF4B   LCD palettes and window (BGP, OBP0, OBP1, WY, WX)
+FF4F        Video RAM bank, VBK (CGB)
+FF70        Work RAM bank, SVBK (CGB)
+FF72-FF75   Undocumented registers (CGB)
 FF0F        Interrupt Flag (IF)
 FF80-FFFE   High RAM
 FFFF        Interrupt Enable (IE)
@@ -289,7 +307,7 @@ src/cpu_alu.c           ALU, rotate/shift, DAA, 16-bit arithmetic
 src/cpu_internal.h      Private CPU helpers shared by the cpu_*.c files
 src/bus.c               Address routing
 src/interrupts.c        IF/IE registers and interrupt requests
-src/memory.c            WRAM and HRAM
+src/memory.c            WRAM, HRAM, SVBK and the CGB's undocumented registers
 src/cartridge.c         ROM/RAM ownership, loading, header parsing, mapper dispatch
 src/state_io.c          The reader and writer of save states, and CRC-32
 src/atomic_file.c       Whole-file writes that keep the old file if they fail
@@ -447,7 +465,8 @@ The test suite includes:
 - `test_cpu_edge_cases`: the cases the Mooneye ROMs found, as unit tests: an `EI` while an enable is pending, HALT waking with no extra cycle, the HALT bug, a late request waking a halted CPU a cycle later, interrupt dispatch when the PC push lands on `IE`, and the `IF`/`IE` register bits.
 - `test_timer_reload`: the M-cycles after a TIMA overflow, where TIMA reads 0, is reloaded, and then ignores writes while a TMA write also reaches it.
 - `test_emulator_boot_state`: what a ROM sees at its entry point, checked with real programs: the divider the boot ROM leaves (DIV reads 0xAB), the I/O registers, and the logo in VRAM.
-- `test_emulator_model`: which console `emulator_set_model()` gives each kind of ROM and when, and what a program finds after the CGB's boot ROM in both modes: the CPU registers (with the title sum of Nintendo's games), `P1`, `DIV`, `DMA`, wave RAM and the logo.
+- `test_emulator_model`: which console `emulator_set_model()` gives each kind of ROM and when, and what a program finds after the CGB's boot ROM in both modes: the CPU registers (with the title sum of Nintendo's games), `P1`, `DIV`, `DMA`, wave RAM, the logo, and the bank and undocumented registers.
+- `test_cgb_banks`: on all three machines, the VRAM and work RAM banks through the CPU's accesses, echo RAM and OAM DMA, what the bank and undocumented registers read before and after writes, that the renderer keeps to bank 0, and that a reset clears every bank.
 - `test_main`: the command-line program's `--model` and `-c`, and that its warning about a ROM that needs a Game Boy Color is only for a DMG.
 - `test_timer`, `test_emulator_timer`: registers, frequencies, falling edges, overflow reload, and IF requests.
 - `test_serial`: register masks, transfer timing, restart, and the callback. Also the transfer's alignment to the system counter, checked for several divider phases including the boot ROM's.
@@ -459,7 +478,7 @@ The test suite includes:
 - `test_emulator_cgb`: which ROMs `emulator_requires_cgb()` reports, including one too short to have the flag, and that a failed load keeps the previous answer.
 - `test_emulator_battery`: a program writes cartridge RAM, the emulator saves it, and a fresh emulator loads it and a second program reads it back.
 - `test_utf8_paths`: a ROM, a battery save and a save state named with characters outside the Windows ANSI code pages load and save through UTF-8 paths. The files are made and checked by their real names, through the UTF-16 API on Windows.
-- `test_save_state`: a machine saved and loaded into another emulator goes on exactly as the original (picture, sound, cycles and a second state, byte for byte), for ROMs in `roms/`, for each mapper, in STOP, and after every instruction of programs that keep DMA, serial, the timer, HALT, `EI` and the LCD switch busy. Also what a load does with buttons, sound and battery RAM, the documented layout, and every kind of refusal, another model among them, with a file cut at every length.
+- `test_save_state`: a machine saved and loaded into another emulator goes on exactly as the original (picture, sound, cycles and a second state, byte for byte), for ROMs in `roms/`, for each mapper, with other banks selected, in STOP, and after every instruction of programs that keep DMA, serial, the timer, HALT, `EI` and the LCD switch busy. Also what a load does with buttons, sound and battery RAM, the documented layout, and every kind of refusal, another model among them, with a file cut at every length.
 - `test_state_coverage`: no byte of the `Emulator` struct is missing from a save state unless it is padding or on a list of fields left out on purpose, so a new field fails the test until someone decides. Needs GCC, and says so when it is skipped.
 - `test_state_corruption`: damaged state files with a correct checksum, from a fixed seed, are refused or give a machine that runs and can be saved again. A value just past each limit is refused, field by field, and of all values for the model only the machine's own is loaded.
 - `test_cartridge_mbc3`: MBC3 ROM and RAM banking up to 2 MiB, and the clock latch, halt, rollover, day carry and seconds-write behaviour.
@@ -503,7 +522,7 @@ The suite's ROMs for a Game Boy Color run on that model:
 make mooneye-cgb
 ```
 
-These are the ROMs without a model suffix and those with `C`, `cgb` or `cgbABCDE`, from the suite's `misc` directory too. 83 of 86 pass. The other three are in `tools/mooneye-cgb-expected-failures.txt`: `boot_hwio-C` and `unused_hwio-C` read registers only the CGB has, and `vblank_stat_intr-C` needs its PPU timing. CI runs this as well.
+These are the ROMs without a model suffix and those with `C`, `cgb` or `cgbABCDE`, from the suite's `misc` directory too. 83 of 86 pass. The other three are in `tools/mooneye-cgb-expected-failures.txt`: `boot_hwio-C` and `unused_hwio-C` also read the CGB's palette or `PCM` registers, which are not there yet, and `vblank_stat_intr-C` needs its PPU timing. CI runs this as well.
 
 Every suite names its model, so that none depends on the default: `mooneye-cgb` runs on a CGB, and `rom-test` and all the others on a DMG.
 
@@ -527,7 +546,7 @@ make blargg      # halt_bug, instr_timing, mem_timing-2, oam_bug: 4 of 4 pass
 ## Coverage and Limitations
 
 - The PPU draws a line when mode 3 ends from a log of the register writes made during it: the background, window and sprites come through a tile fetcher and pixel FIFO, and the mode 3 length is what that run takes, with no correction. Two alignments are measured, not derived: the 2 dots the first line after LCD on is short, and the 1 dot by which `STAT` reads mode 0 before the HBlank interrupt condition. gbmicrotest allows no other whole number of dots for either, but its ROMs that show the second all have the OBJ layer on, so with the layer off it is an assumption. Most register reads fall on a fetcher step's own dot, but a few read dots are still fitted to the mealybug pictures: the pixels thrown away for `SCX mod 8` (`SCX` read 3 dots after drawing starts), `WX` (compared 1 dot early), the sprite size and OBJ enable reads of a sprite fetch, and the first pixel's late BG and OBJ enable read; `WX` 0 with `SCX mod 8` above 0 starting the window 1 dot later is taken from the test's own source. The mode 3 length uses the writes made before drawing starts, not those during it. No ROM in the suites measures two things about the window: how long a sprite over it stalls the line (the window's tiles are used, as Pan Docs describes) and that going back to the background when it is disabled costs no dots. The OAM bug follows the Pan Docs corruption patterns; which row an access hits (the one the scan reads in the next M-cycle) is fitted to Blargg's `4-scanline_timing`. Of Blargg's single `oam_bug` ROMs, `7-timing_effect` prints more than its 8 KiB text buffer holds, overwrites its own code and restarts; the combined `oam_bug.gb`, which the suite runs, passes that test. All 24 mealybug tests pass; 2 gbmicrotest ROMs that give a verdict still differ: `stat_write_glitch_l154_d`, and `halt_op_dupe_delay`, whose expected value is a placeholder no DMG gives.
-- CGB support is only the choice of the model and the state its boot ROM leaves; see [Models](#models). Unless said otherwise, everything here is about the DMG.
+- CGB support is so far the choice of the model, the state its boot ROM leaves, the memory banks and the undocumented registers; see [Models](#models). Unless said otherwise, everything here is about the DMG.
 - Audio is DMG only, advances in whole M-cycles, and the core's output is unfiltered (the front end applies the high-pass filter). The zombie-mode envelope quirks and other behaviour that only the CGB shows are not modelled.
 - A blocked read gives `0xFF`; real hardware can return the byte the DMA is transferring on a conflicting read. The cartridge and VRAM source rules follow the DMG.
 - Only ROM-only, MBC1, MBC2, MBC3 and MBC5 cartridges. Others (MBC6, MBC7, HuC1, the camera and so on) are rejected at load time.

@@ -18,8 +18,9 @@ static const char *rom_path = "test_memory_bus_rom.gb";
 
 static void test_memory_boundaries(void)
 {
+    static const HardwareMode hardware = HARDWARE_DMG;
     Memory memory;
-    memory_init(&memory);
+    memory_init(&memory, &hardware);
 
     memory_write(&memory, 0xC000, 0x11);
     memory_write(&memory, 0xDFFF, 0x22);

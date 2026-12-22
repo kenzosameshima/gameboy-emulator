@@ -25,8 +25,13 @@ enum {
 
     /* The registers of every component but the cartridge come first, then the
      * PPU's memories; see "Save states" in README.md. */
-    REGISTERS_SIZE = 341,
-    CARTRIDGE_OFFSET = 63092,
+    REGISTERS_SIZE = 342,
+
+    /* SVBK and FF72-FF75, ahead of the work RAM. */
+    MEMORY_AT = 62966,
+    MEMORY_REGISTERS_SIZE = 5,
+
+    CARTRIDGE_OFFSET = 95866,
     CARTRIDGE_REGISTERS_SIZE = 22,      /* the most: the MBC3 and its clock */
 
     ROM_SIZE = 0x200,
@@ -244,10 +249,13 @@ static void test_extreme_registers(void)
     capture(emulator, good);
     memcpy(current, good, state_size);
 
-    for (size_t at = 0; at < REGISTERS_SIZE; at++) {
+    for (size_t at = 0; at < REGISTERS_SIZE + MEMORY_REGISTERS_SIZE; at++) {
+        size_t offset = at < REGISTERS_SIZE
+            ? at : MEMORY_AT + (at - REGISTERS_SIZE);
+
         for (size_t i = 0; i < sizeof(values); i++) {
             memcpy(bad, good, state_size);
-            bad[HEADER_SIZE + at] = values[i];
+            bad[HEADER_SIZE + offset] = values[i];
             (void)try_bad(emulator, 1);
         }
     }
@@ -267,8 +275,9 @@ enum {
     CHANNEL_AT = 95,
     CHANNEL_SIZE = 19,
     PPU_AT = 171,
-    LOG_AT = 212,
-    FRAMEBUFFER_AT = 8693,
+    VBK_AT = 205,
+    LOG_AT = 213,
+    FRAMEBUFFER_AT = 16886,
     PIXELS = EMULATOR_SCREEN_WIDTH * EMULATOR_SCREEN_HEIGHT,
     LAST_PIXEL_AT = FRAMEBUFFER_AT + 2 * (PIXELS - 1)
 };
@@ -362,6 +371,10 @@ static void test_every_limit(void)
         { "oam_pulse", PPU_AT + 23, 2, 0, 0 },
         { "hblank_late", PPU_AT + 24, 2, 0, 0 },
         { "ly153_stage", PPU_AT + 25, 3, 0, 0 },
+        /* A DMG has one bank of each, and none of the CGB's registers. */
+        { "vbk on a DMG", VBK_AT, 1, 0, 0 },
+        { "svbk on a DMG", MEMORY_AT, 1, 0, 0 },
+        { "ff75", MEMORY_AT + 4, 0x01, 0, 0 },
         { "write_count", LOG_AT, 33, 0, 0 },
         { "logged dot", LOG_AT + 1, 0xC8, LOG_AT + 2, 1 },
         { "logged register", LOG_AT + 3, 7, 0, 0 },
@@ -477,6 +490,57 @@ static void test_pixel_limits(void)
     }
 }
 
+/* A bank number is loaded only up to the banks the machine can select, and
+ * FF75 holds only the bits that can be written. */
+static void test_bank_limits(void)
+{
+    static const struct {
+        EmulatorModel model;
+        uint8_t cgb_flag;
+        uint8_t vbk;                /* the highest that each may hold */
+        uint8_t svbk;
+    } consoles[] = {
+        { EMULATOR_MODEL_DMG, 0x80, 0, 0 },
+        { EMULATOR_MODEL_CGB, 0x00, 0, 0 },
+        { EMULATOR_MODEL_CGB, 0x80, 1, 7 }
+    };
+
+    for (size_t i = 0; i < sizeof(consoles) / sizeof(consoles[0]); i++) {
+        static uint8_t rom[ROM_SIZE];
+        const struct {
+            size_t at;
+            uint8_t highest;
+        } fields[] = {
+            { VBK_AT, consoles[i].vbk },
+            { MEMORY_AT, consoles[i].svbk },
+            { MEMORY_AT + 4, 0x70 }
+        };
+
+        rom[0x0100] = 0x18;
+        rom[0x0101] = 0xFE;
+        rom[0x0143] = consoles[i].cgb_flag;
+        test_write_file(rom_path, rom, sizeof(rom));
+
+        Emulator *emulator = emulator_create();
+
+        assert(emulator != NULL);
+        emulator_set_model(emulator, consoles[i].model);
+        assert(emulator_load_rom(emulator, rom_path) == EMULATOR_OK);
+        capture(emulator, good);
+        memcpy(current, good, state_size);
+
+        for (size_t f = 0; f < sizeof(fields) / sizeof(fields[0]); f++) {
+            memcpy(bad, good, state_size);
+            bad[HEADER_SIZE + fields[f].at] = (uint8_t)(fields[f].highest + 1);
+            assert(load_bad(emulator) == EMULATOR_ERROR_STATE_INVALID);
+            bad[HEADER_SIZE + fields[f].at] = fields[f].highest;
+            assert(load_bad(emulator) == EMULATOR_OK);
+        }
+
+        emulator_destroy(emulator);
+    }
+}
+
 /* The model is in the header, outside the checksum: of all values only the
  * machine's own is loaded, and only the three there are can be another's. */
 static void test_every_model(void)
@@ -522,6 +586,7 @@ int main(void)
     test_every_model();
     test_every_limit();
     test_pixel_limits();
+    test_bank_limits();
     test_extreme_registers();
     test_random_damage(0x00);
     test_random_damage(0x03);
