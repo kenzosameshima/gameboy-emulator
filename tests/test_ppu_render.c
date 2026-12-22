@@ -997,6 +997,54 @@ static void test_window_tile_fetch_not_moved_by_a_sprite_stall(void)
 }
 
 /*
+ * A sprite over the window waits for the window's tile, not for the background
+ * tile it hides. WX 10 starts the window at pixel 3, so its tiles begin at
+ * pixels 3 and 11 and pixel x comes out at dot 98 + x; the background's would
+ * begin at 8 and 16.
+ *
+ * A sprite at column 11 is over the first pixel of window tile 1, so it costs
+ * 6 + 5 dots and that pixel comes out at 109 + 11 = 120 (3 pixels into a
+ * background tile, it would cost 8 and the pixel come out at 117). A sprite at
+ * column 3 is over the window's own first pixel: 101 + 11 = 112, not 109. The
+ * BGP write in the M-cycle at dot `dot` glitches 1 dot before it.
+ */
+static void sprite_over_window(uint8_t column, unsigned dot)
+{
+    begin();
+    put_solid_tile(1, 1);
+    fill_row(MAP_LOW, 0, tile_one);
+    put_sprite(0, 17, (uint8_t)(column + 8), 0, 0);     /* transparent */
+    ppu_write(&ppu, PPU_WY_ADDRESS, 0);
+    ppu_write(&ppu, PPU_WX_ADDRESS, 10);
+    ppu_write(&ppu, PPU_LCDC_ADDRESS,
+              (uint8_t)(LCD_ON | BG_ON | OBJ_ON | TILES_UNSIGNED | WINDOW_ON));
+
+    run_to(1, dot);
+    ppu_write(&ppu, PPU_BGP_ADDRESS, 0xE8);     /* color 1 is shade 2 */
+    finish_frame();
+}
+
+static void test_sprite_over_the_window_waits_for_its_tile(void)
+{
+    sprite_over_window(11, 118);
+    assert(pixel(10, 1) == 1);                  /* dot 108 */
+    assert(pixel(11, 1) == 2);                  /* dot 120; at 117, 3 */
+
+    sprite_over_window(11, 122);
+    assert(pixel(11, 1) == 1);                  /* dot 120 */
+    assert(pixel(12, 1) == 3);                  /* dot 121: E4 | E8 */
+    assert(pixel(13, 1) == 2);
+
+    sprite_over_window(3, 110);
+    assert(pixel(2, 1) == 1);                   /* dot 94, background */
+    assert(pixel(3, 1) == 2);                   /* dot 112; at 109, 3 */
+
+    sprite_over_window(3, 114);
+    assert(pixel(3, 1) == 1);                   /* dot 112 */
+    assert(pixel(4, 1) == 3);                   /* dot 113: E4 | E8 */
+}
+
+/*
  * Window tile 0's bytes are read at dots 95 and 97 for WX 7, both after a
  * tile data select write that takes hold at dot 94; its number, at 93, is
  * read before it. Tile 1 in the unsigned area is color 1, in the signed one
@@ -1155,8 +1203,8 @@ static uint8_t tile_three(unsigned column)
 }
 
 /*
- * Whether the window is enabled is looked at once per window tile, 7 dots
- * before the tile's first pixel, not for each pixel. With WX 10 the window
+ * Whether the window is enabled is looked at once per window tile, when its
+ * number is read 7 dots before its first pixel. With WX 10 the window
  * starts at pixel 3 and its pixels come out at dot 98 + x, so tile k's first
  * pixel is at dot 101 + 8k and its check at dot 94 + 8k: tile 2 at 110 and
  * tile 3 at 118. An LCDC write in the M-cycle starting at dot 114 takes
@@ -1455,6 +1503,7 @@ int main(void)
     test_window_pixels_start_6_dots_late();
     test_window_map_select_written_during_a_line();
     test_window_tile_fetch_not_moved_by_a_sprite_stall();
+    test_sprite_over_the_window_waits_for_its_tile();
     test_window_tile_data_select_written_during_tile_0s_fetch();
     test_window_ends_at_a_tile_boundary();
     test_window_line_counts_window_starts();

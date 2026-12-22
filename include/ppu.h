@@ -143,14 +143,14 @@ typedef struct Ppu {
  * renderer.
  *
  * Time comes from ppu_step() in T-cycles, which are dots. Each visible
- * line is rendered when drawing ends. A background tile fetcher and pixel
- * FIFO produce the background: each tile is read at its own dots, with the
+ * line is rendered when drawing ends. A tile fetcher and pixel FIFO produce
+ * the background and the window: each tile is read at its own dots, with the
  * scroll registers and the map and tile data selects as they were then, and
  * pixel x comes out at dot 92 + SCX mod 8 + x. The palettes and the BG and
  * OBJ enable bits are those in force at the pixel's dot, from a log of the
  * writes made during the line, and so are WX and the window enable bit that
- * start the window, which delays its pixels by 6 dots; its tiles are read at
- * their own dots like the background's. The line's sprites are picked at the
+ * start the window, which restarts the fetcher and so delays its pixels by 6
+ * dots. The line's sprites are picked at the
  * start of drawing and fetched through the FIFO: reaching one stops the
  * pixels until the fetcher has its next tile, then for the 6 dots of the
  * sprite's own fetch, which reads the sprite size for each byte of the row.

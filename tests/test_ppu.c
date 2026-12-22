@@ -1071,12 +1071,16 @@ static void test_hblank_interrupt_cycle_after_lcd_on(void)
  * sprites on the line, taken in drawing order (lower X first, then OAM
  * order): 6 for X below 168, and max(0, 5 - (X + SCX) mod 8) more for the
  * first sprite over each 8-pixel column of the picture, where X = 0 counts as
- * X + SCX mod 8 = 0 (the gbmicrotest ppu_spritex_vs_scx table).
+ * X + SCX mod 8 = 0 (the gbmicrotest ppu_spritex_vs_scx table). The columns
+ * are those of the tile, background or window, under the sprite's first pixel
+ * (Pan Docs, "OBJ penalty algorithm"), so from the pixel the window starts at
+ * they are counted from there. `window_x` is that pixel in OAM X units, or 0
+ * when the window does not start on the line.
  */
-static unsigned mode3_length_rule(uint8_t scx, bool obj, bool window,
+static unsigned mode3_length_rule(uint8_t scx, bool obj, unsigned window_x,
                                   const uint8_t *xs, size_t count)
 {
-    unsigned dots = 172 + (scx & 7u) + (window ? 6u : 0u);
+    unsigned dots = 172 + (scx & 7u) + (window_x > 0 ? 6u : 0u);
 
     if (!obj) {
         return dots;
@@ -1096,6 +1100,7 @@ static unsigned mode3_length_rule(uint8_t scx, bool obj, bool window,
         sorted[j] = xs[i];
     }
 
+    enum { WINDOW_COLUMNS = 1024 };     /* past any background column */
     unsigned previous_column = UINT32_MAX;
 
     for (size_t i = 0; i < n; i++) {
@@ -1105,6 +1110,10 @@ static unsigned mode3_length_rule(uint8_t scx, bool obj, bool window,
 
         /* X = 0 is reached before the SCX pixels are dropped. */
         unsigned offset = sorted[i] == 0 ? (scx & ~7u) : sorted[i] + (unsigned)scx;
+
+        if (window_x > 0 && sorted[i] >= window_x) {
+            offset = WINDOW_COLUMNS * 8 + sorted[i] - window_x;
+        }
 
         dots += 6;
 
@@ -1147,7 +1156,7 @@ static unsigned drawing_end_on_line(uint8_t ly)
 static void test_mode3_length_rule(void)
 {
     enum { LAYOUTS = 48 };
-    static const uint8_t window_xs[] = { 0, 7, 50, 166, 167 };
+    static const uint8_t window_xs[] = { 0, 7, 12, 50, 166, 167 };
     uint32_t seed = 12345;
 
     for (unsigned layout = 0; layout < LAYOUTS; layout++) {
@@ -1170,7 +1179,8 @@ static void test_mode3_length_rule(void)
                     uint8_t lcdc = (uint8_t)(0x91 | (obj ? 0x02 : 0) |
                                              (window_on ? 0x20 : 0));
                     unsigned expected = 80 + mode3_length_rule(
-                        scx, obj != 0, window_on && wx <= 166, xs, count);
+                        scx, obj != 0, window_on && wx <= 166 ? wx + 1u : 0,
+                        xs, count);
 
                     /* WX 0 with a fine scroll starts the window 1 dot
                      * later (mealybug m3_window_timing_wx_0). */
