@@ -12,7 +12,7 @@
  * order change, raise STATE_VERSION: a file in another version is refused.
  */
 enum {
-    STATE_VERSION = 14,
+    STATE_VERSION = 15,
     STATE_MAGIC_SIZE = 8,
     STATE_HEADER_SIZE = STATE_MAGIC_SIZE + 4 + 8 + 4 + 1 + 4
 };

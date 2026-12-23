@@ -176,6 +176,20 @@ typedef struct Ppu {
                                window */
     bool stat_line;         /* the ORed STAT interrupt condition */
     bool lyc_flag;          /* latched LY == LYC; frozen while the LCD is off */
+
+    /* What the STAT interrupt has for LY == LYC. On a DMG that is lyc_flag; a
+     * CGB compares only every 4 dots, and `lyc_waiting` is set while a new LYC
+     * waits for that. */
+    bool lyc_match;
+    bool lyc_waiting;
+
+    /* The CPU has written STAT or LYC on a CGB in the M-cycle under way, whose
+     * ppu_step() lets the interrupt have the new value and clears it. These are
+     * the values from before. */
+    bool write_landing;
+    uint8_t stat_before;
+    uint8_t lyc_before;
+
     uint16_t drawing_end_dot;   /* dot of the line where mode 3 ends */
     bool ly_advanced;           /* LY already shows the next line */
     bool pre_draw;              /* first line after LCD on, before drawing starts */

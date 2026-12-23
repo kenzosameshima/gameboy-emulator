@@ -44,7 +44,35 @@ enum {
      * and back: gambatte's speedchange/speedchange2_*m2int_m3stat_scx[23]_2 and
      * lcd_offset/ ROMs. Its m2int_m3stat_lcdoffds_1 is for the short line.
      */
-    OAM_PULSE_LEAD = 2
+    OAM_PULSE_LEAD = 2,
+
+    /*
+     * The pulse outlasts its M-cycle on a CGB, to this dot of the line it
+     * announces, line 0 included (gambatte's m2enable/late_enable_*, by the
+     * last STAT write that still raises the interrupt). Not at line 144, where
+     * it ends as VBlank begins (m1/ly143_late_m2enable_*).
+     */
+    CGB_OAM_PULSE_END_DOT = 2,
+
+    /* A DMG's lasts an M-cycle. */
+    DMG_LINE_0_PULSE_END_DOT = 4,
+
+    /*
+     * A CGB's STAT interrupt compares LY with LYC on the dots of a line that
+     * are a multiple of this. See ppu_step().
+     */
+    LYC_COMPARE_DOTS = 4,
+
+    /* From this dot on line 153 it compares 0. */
+    LINE_153_COMPARES_0_DOT = 8,
+
+    /* The T-cycles of the CPU into its M-cycle at which a CGB's STAT interrupt
+     * gets what was written to STAT or LYC. */
+    STAT_WRITE_LANDS_AFTER = 2,
+
+    /* HBlank ends for the STAT interrupt this early in double speed, before a
+     * line that is drawn (gambatte's m0enable/late_enable_ds_2). */
+    DOUBLE_SPEED_HBLANK_END_DOT = 455
 };
 
 /*
@@ -68,9 +96,6 @@ typedef struct CpuViewDots {
 
     /* OAM writes are open for the rest of the scan. */
     uint16_t oam_write_open;
-
-    /* Line 0's mode 2 pulse is over: it lasts an M-cycle. */
-    uint16_t line_0_pulse_end;
 
     /* STAT reads mode 0 this long before the HBlank interrupt condition. */
     uint16_t hblank_lead;
@@ -97,7 +122,6 @@ typedef struct CpuViewDots {
  *                      not before drawing starts
  *   oam_write_open     assumed to be the scan's last M-cycle, as at normal
  *                      speed
- *   line_0_pulse_end   gambatte m2enable/late_enable_ly0_ds_*
  *   hblank_lead        AGE stat-mode-sprites-ds, gambatte sprites/.._ds_*
  *
  * The palettes' two are for a CGB at either speed. Each is the only dot that
@@ -110,8 +134,8 @@ enum {
 };
 
 static const CpuViewDots cpu_view_dots[2] = {
-    { LY_ADVANCE_EARLIEST_DOT, 452, 76, 76, 4, 1, 82, 3 },
-    { 454, 455, OAM_SCAN_END_DOT, 78, 2, 0, 81, 2 }
+    { LY_ADVANCE_EARLIEST_DOT, 452, 76, 76, 1, 82, 3 },
+    { 454, 455, OAM_SCAN_END_DOT, 78, 0, 81, 2 }
 };
 
 /*
@@ -379,40 +403,70 @@ static void ppu_write_palette(
     }
 }
 
+static void ppu_set_lyc_flag(Ppu *ppu, bool flag)
+{
+    ppu->lyc_flag = flag;
+
+    if (!hardware_is_cgb(*ppu->hardware)) {
+        ppu->lyc_match = flag;
+    }
+}
+
 /*
  * The comparison runs while the LCD is on, against the LY the CPU sees; the
  * flag keeps its value while the LCD is off.
  */
 static void ppu_update_lyc_flag(Ppu *ppu)
 {
-    ppu->lyc_flag = ppu_compared_ly(ppu) == ppu->lyc;
+    ppu_set_lyc_flag(ppu, ppu_compared_ly(ppu) == ppu->lyc);
+}
+
+/*
+ * The comparison of a CGB's STAT interrupt. It has no gap where LY changes, so
+ * an LYC that changes along with LY keeps the interrupt line high.
+ */
+static void ppu_compare_lyc(Ppu *ppu, uint8_t ly)
+{
+    if (hardware_is_cgb(*ppu->hardware)) {
+        ppu->lyc_match = ly == ppu->lyc;
+        ppu->lyc_waiting = false;
+    }
+}
+
+/* Whether the HBlank the PPU is in counts for the STAT interrupt. */
+static bool ppu_hblank_for_stat(const Ppu *ppu)
+{
+    /* The first line after the LCD is switched on reads as mode 0 but has had
+     * no HBlank. */
+    if (ppu->mode != PPU_MODE_HBLANK || ppu->pre_draw || !ppu_lcd_on(ppu)) {
+        return false;
+    }
+
+    return !ppu->speed->doubled ||
+           ppu->line_dot < DOUBLE_SPEED_HBLANK_END_DOT ||
+           ppu->ly == FIRST_VBLANK_LINE - 1;
 }
 
 /*
  * The STAT interrupt line is the OR of every enabled condition, and the
  * interrupt is requested when the line rises, so a condition that stays
  * true across several events requests it only once.
+ *
+ * While the LCD is off only a STAT write moves it, against the comparison as it
+ * was then (gambatte's lycEnable/lcdoff_lycirqen_*).
  */
 static void ppu_update_stat_line(Ppu *ppu)
 {
-    /* The line keeps its value while the LCD is off. */
-    if (!ppu_lcd_on(ppu)) {
-        return;
-    }
-
-    bool lyc = ppu->lyc_flag && (ppu->stat & PPU_STAT_LYC_INTERRUPT) != 0;
-
-    /* The first line after the LCD is switched on reads as mode 0 but has had
-     * no HBlank. */
-    bool hblank = ppu->mode == PPU_MODE_HBLANK && !ppu->pre_draw &&
+    bool lyc = ppu->lyc_match && (ppu->stat & PPU_STAT_LYC_INTERRUPT) != 0;
+    bool hblank = ppu_hblank_for_stat(ppu) &&
                   (ppu->stat & PPU_STAT_HBLANK_INTERRUPT) != 0;
     bool vblank = ppu->mode == PPU_MODE_VBLANK &&
                   (ppu->stat & PPU_STAT_VBLANK_INTERRUPT) != 0;
 
     /*
      * The mode 2 condition is a pulse, not a level held through the scan: it
-     * is high only for the M-cycle before the line it announces starts, so
-     * enabling it during the scan does nothing. Line 144 gets one too.
+     * is high only around the start of the line it announces, so enabling it
+     * during the scan does nothing. Line 144 gets one too.
      */
     bool pulse = ppu->oam_pulse && (ppu->stat & PPU_STAT_OAM_INTERRUPT) != 0;
     bool line = lyc || hblank || vblank || pulse;
@@ -643,6 +697,7 @@ static void ppu_start_in_vblank(
     ppu_begin_line_log(ppu);
 
     ppu_update_lyc_flag(ppu);
+    ppu_compare_lyc(ppu, ppu_compared_ly(ppu));
     ppu_update_stat_line(ppu);
 }
 
@@ -764,8 +819,14 @@ void ppu_reset(Ppu *ppu)
     ppu->oam_held = false;
     memset(ppu->writes, 0, sizeof(ppu->writes));
 
+    ppu->lyc_waiting = false;
+    ppu->write_landing = false;
+    ppu->stat_before = 0;
+    ppu->lyc_before = 0;
+
     ppu_start_frame(ppu);
     ppu_update_lyc_flag(ppu);
+    ppu_compare_lyc(ppu, ppu->ly);
 }
 
 /*
@@ -915,6 +976,7 @@ static void ppu_write_lcdc(Ppu *ppu, uint8_t value)
         ppu->pre_draw = true;
         ppu->lcd_on_line = true;
         ppu_update_lyc_flag(ppu);
+        ppu_compare_lyc(ppu, ppu->ly);
         ppu_update_stat_line(ppu);
     }
 }
@@ -925,6 +987,65 @@ static void ppu_render_pending_line(Ppu *ppu)
     if (ppu->render_pending) {
         ppu->render_pending = false;
         ppu_render_scanline(ppu);
+    }
+}
+
+/*
+ * To be called before a write to STAT or LYC. True if it reaches the interrupt
+ * only during the M-cycle, in ppu_step(); the registers read as written at once.
+ */
+static bool ppu_write_lands_later(Ppu *ppu)
+{
+    if (!hardware_is_cgb(*ppu->hardware) || !ppu_lcd_on(ppu)) {
+        return false;
+    }
+
+    if (!ppu->write_landing) {
+        ppu->write_landing = true;
+        ppu->stat_before = ppu->stat;
+        ppu->lyc_before = ppu->lyc;
+    }
+
+    return true;
+}
+
+static void ppu_write_stat(Ppu *ppu, uint8_t value)
+{
+    bool later = ppu_write_lands_later(ppu);
+
+    /*
+     * The DMG's STAT write glitch: while the write happens every enable bit
+     * reads as set, so the line is high in any mode but drawing, or whenever
+     * LY = LYC, and the interrupt is requested if that raises a line that was
+     * low. The new enables then apply as usual. A CGB has no such moment
+     * (SameBoy, Core/sm83_cpu.c; 127 more of gambatte's ROMs pass without it).
+     */
+    if (!hardware_is_cgb(*ppu->hardware)) {
+        ppu->stat = PPU_STAT_WRITE_MASK;
+        ppu_update_stat_line(ppu);
+    }
+
+    ppu->stat = (uint8_t)(value & PPU_STAT_WRITE_MASK);
+
+    if (!later) {
+        ppu_update_stat_line(ppu);
+    }
+}
+
+static void ppu_write_lyc(Ppu *ppu, uint8_t value)
+{
+    bool later = ppu_write_lands_later(ppu);
+
+    ppu->lyc = value;
+
+    if (!ppu_lcd_on(ppu)) {
+        return;
+    }
+
+    ppu_update_lyc_flag(ppu);
+
+    if (!later) {
+        ppu_update_stat_line(ppu);
     }
 }
 
@@ -968,21 +1089,7 @@ void ppu_write(Ppu *ppu, uint16_t address, uint8_t value)
             break;
 
         case PPU_STAT_ADDRESS:
-            /*
-             * The DMG's STAT write glitch: while the write happens every
-             * enable bit reads as set, so the line is high in any mode but
-             * drawing, or whenever LY = LYC, and the interrupt is requested
-             * if that raises a line that was low. The new enables then
-             * apply as usual. A CGB has no such moment (SameBoy,
-             * Core/sm83_cpu.c; 127 more of gambatte's ROMs pass without it).
-             */
-            if (!hardware_is_cgb(*ppu->hardware)) {
-                ppu->stat = PPU_STAT_WRITE_MASK;
-                ppu_update_stat_line(ppu);
-            }
-
-            ppu->stat = (uint8_t)(value & PPU_STAT_WRITE_MASK);
-            ppu_update_stat_line(ppu);
+            ppu_write_stat(ppu, value);
             break;
 
         case PPU_SCY_ADDRESS:
@@ -997,12 +1104,7 @@ void ppu_write(Ppu *ppu, uint16_t address, uint8_t value)
             break;
 
         case PPU_LYC_ADDRESS:
-            ppu->lyc = value;
-
-            if (ppu_lcd_on(ppu)) {
-                ppu_update_lyc_flag(ppu);
-                ppu_update_stat_line(ppu);
-            }
+            ppu_write_lyc(ppu, value);
             break;
 
         case PPU_BGP_ADDRESS:
@@ -1153,6 +1255,52 @@ void ppu_oam_bug(Ppu *ppu, PpuOamBug kind)
     memcpy(current + 2, previous + 2, ROW - 2);
 }
 
+/* The STAT interrupt gets the values written in this M-cycle. */
+static void ppu_land_write(Ppu *ppu)
+{
+    if (!ppu->write_landing) {
+        return;
+    }
+
+    uint8_t stat = ppu->stat_before;
+    uint8_t lyc = ppu->lyc_before;
+
+    ppu->write_landing = false;
+    ppu->lyc_waiting |= lyc != ppu->lyc;
+    ppu->stat = stat;
+    ppu->lyc = lyc;
+}
+
+/*
+ * What of a line's end the STAT interrupt sees before the new mode: HBlank is
+ * over before LY is compared again, so the comparison can raise a line that
+ * HBlank held (gambatte's miscmstatirq/lycwirq_trigger_m0_late_*), except before
+ * VBlank, which HBlank blocks (m1/m1irq_m0disable_*).
+ *
+ * At normal speed a write that lands at this very dot comes after the comparison
+ * and along with the mode: LYC still meets the old STAT
+ * (lycEnable/ff41_disable_2), and VBlank and line 0's pulse the new one
+ * (m1/m1irq_disable_1, m2enable/disable_ly0_1). In double speed it comes after
+ * both, as at any other dot (miscmstatirq/
+ * lycstatwirq_trigger_ly00_10_50_ds_lcdoffset1_2).
+ */
+static void ppu_compare_new_line(Ppu *ppu)
+{
+    bool last = ppu->ly == PPU_LINES_PER_FRAME - 1;
+
+    if (ppu->ly < FIRST_VBLANK_LINE - 1) {
+        ppu->mode = PPU_MODE_OAM_SCAN;
+        ppu_update_stat_line(ppu);
+    }
+
+    ppu_compare_lyc(ppu, last ? 0 : (uint8_t)(ppu->ly + 1));
+    ppu_update_stat_line(ppu);
+
+    if (!ppu->speed->doubled && ppu->line_dot == ppu_line_dots(ppu)) {
+        ppu_land_write(ppu);
+    }
+}
+
 /* Moves to the next line (or the next frame), picking the new mode. */
 static void ppu_finish_line(Ppu *ppu)
 {
@@ -1160,11 +1308,16 @@ static void ppu_finish_line(Ppu *ppu)
         ppu_find_window_at_line_end(ppu);
     }
 
+    if (hardware_is_cgb(*ppu->hardware)) {
+        ppu_compare_new_line(ppu);
+    }
+
     ppu->ly++;
     ppu->scanned_sprites = 0;
     ppu->lcd_on_line = false;
     ppu->ly_advanced = false;
-    ppu->oam_pulse = false;
+    ppu->oam_pulse = ppu->oam_pulse && ppu->ly < FIRST_VBLANK_LINE &&
+                     hardware_is_cgb(*ppu->hardware);
     ppu->ly153_stage = 0;
     ppu_begin_line_log(ppu);
 
@@ -1208,7 +1361,7 @@ static void ppu_announce_next_line(Ppu *ppu)
         /* LY has moved on but the comparison has not caught up: the flag reads
          * 0 until the new line starts. Not on line 153, where LY stays 0. */
         if (ppu->ly != PPU_LINES_PER_FRAME - 1) {
-            ppu->lyc_flag = false;
+            ppu_set_lyc_flag(ppu, false);
         }
     }
 
@@ -1221,16 +1374,14 @@ static void ppu_announce_next_line(Ppu *ppu)
     ppu_update_stat_line(ppu);
 }
 
-void ppu_step(Ppu *ppu, CpuCycles cycles)
+static unsigned ppu_oam_pulse_end_dot(const Ppu *ppu)
 {
-    bool oam_held = ppu->oam_held;
+    return hardware_is_cgb(*ppu->hardware) ? CGB_OAM_PULSE_END_DOT
+                                           : DMG_LINE_0_PULSE_END_DOT;
+}
 
-    ppu->oam_held = false;
-
-    if (!ppu_lcd_on(ppu)) {
-        return;
-    }
-
+static void ppu_advance(Ppu *ppu, CpuCycles cycles, bool oam_held)
+{
     ppu_render_pending_line(ppu);
     ppu->line_dot = (uint16_t)(ppu->line_dot + cycles);
 
@@ -1248,7 +1399,7 @@ void ppu_step(Ppu *ppu, CpuCycles cycles)
             }
 
             if (ppu->oam_pulse &&
-                ppu->line_dot >= ppu_cpu_view(ppu)->line_0_pulse_end) {
+                ppu->line_dot >= ppu_oam_pulse_end_dot(ppu)) {
                 ppu->oam_pulse = false;
                 ppu_update_stat_line(ppu);
             }
@@ -1288,13 +1439,15 @@ void ppu_step(Ppu *ppu, CpuCycles cycles)
                  * early in the line instead of at its end. */
                 if (ppu->ly153_stage == 0 && ppu->line_dot >= 4) {
                     ppu->ly153_stage = 1;
-                    ppu->lyc_flag = false;
+                    ppu_set_lyc_flag(ppu, false);
                     ppu_update_stat_line(ppu);
                 }
 
-                if (ppu->ly153_stage == 1 && ppu->line_dot >= 8) {
+                if (ppu->ly153_stage == 1 &&
+                    ppu->line_dot >= LINE_153_COMPARES_0_DOT) {
                     ppu->ly153_stage = 2;
                     ppu_update_lyc_flag(ppu);
+                    ppu_compare_lyc(ppu, 0);
                     ppu_update_stat_line(ppu);
                 }
             }
@@ -1314,6 +1467,72 @@ void ppu_step(Ppu *ppu, CpuCycles cycles)
             ppu->line_dot = carried;
         }
     }
+}
+
+/* As ppu_advance(), with the comparison a new LYC waits for on its dot, after
+ * whatever else happens there. */
+static void ppu_advance_comparing(Ppu *ppu, CpuCycles cycles, bool oam_held)
+{
+    unsigned to_compare = LYC_COMPARE_DOTS - ppu->line_dot % LYC_COMPARE_DOTS;
+
+    if (ppu->lyc_waiting && to_compare <= cycles) {
+        ppu_advance(ppu, (CpuCycles)to_compare, oam_held);
+        cycles = (CpuCycles)(cycles - to_compare);
+
+        /* A new line has compared by itself. */
+        if (ppu->lyc_waiting) {
+            bool compares_0 = ppu->ly == PPU_LINES_PER_FRAME - 1 &&
+                              ppu->line_dot >= LINE_153_COMPARES_0_DOT;
+
+            ppu_compare_lyc(ppu, compares_0 ? 0 : ppu->ly);
+            ppu_update_stat_line(ppu);
+        }
+    }
+
+    ppu_advance(ppu, cycles, oam_held);
+}
+
+/*
+ * A CGB's STAT interrupt gets a write to STAT or LYC in the middle of its
+ * M-cycle, and what happens on that dot goes by the old value. A new LYC then
+ * waits for the next dot that is a multiple of 4. All of it is measured with the
+ * dot of the write in gambatte's ROMs, checked on a CPU CGB C, at both speeds and
+ * with the PPU at other dots of the M-cycle (lycEnable/, m0enable/, m1/ and
+ * m2enable/). A DMG has the new values at once.
+ */
+void ppu_step(Ppu *ppu, CpuCycles cycles)
+{
+    bool oam_held = ppu->oam_held;
+
+    ppu->oam_held = false;
+
+    if (!ppu_lcd_on(ppu)) {
+        ppu->write_landing = false;
+        return;
+    }
+
+    if (ppu->write_landing) {
+        CpuCycles lands = speed_real_cycles(ppu->speed->doubled,
+                                            STAT_WRITE_LANDS_AFTER);
+        uint8_t stat = ppu->stat;
+        uint8_t lyc = ppu->lyc;
+
+        if (lands > cycles) {
+            lands = cycles;
+        }
+
+        /* Swapped until ppu_land_write() swaps them back. */
+        ppu->stat = ppu->stat_before;
+        ppu->lyc = ppu->lyc_before;
+        ppu->stat_before = stat;
+        ppu->lyc_before = lyc;
+        ppu_advance_comparing(ppu, lands, oam_held);
+        ppu_land_write(ppu);
+        ppu_update_stat_line(ppu);
+        cycles = (CpuCycles)(cycles - lands);
+    }
+
+    ppu_advance_comparing(ppu, cycles, oam_held);
 }
 
 /*
@@ -1399,6 +1618,18 @@ void ppu_sync_state(Ppu *ppu, StateIo *io)
     state_bool(io, &ppu->window_carried);
     state_require(io, !ppu->window_carried ||
                       !hardware_is_cgb(*ppu->hardware));
+
+    /* On a DMG the first is lyc_flag, and nothing waits. */
+    state_bool(io, &ppu->lyc_match);
+    state_require(io, ppu->lyc_match == ppu->lyc_flag ||
+                      hardware_is_cgb(*ppu->hardware));
+    state_bool(io, &ppu->lyc_waiting);
+    state_require(io, !ppu->lyc_waiting || hardware_is_cgb(*ppu->hardware));
+
+    /* A state is saved between instructions, when no write is landing. */
+    ppu->write_landing = false;
+    ppu->stat_before = 0;
+    ppu->lyc_before = 0;
 
     state_bytes(io, ppu->line_registers, sizeof(ppu->line_registers));
 
