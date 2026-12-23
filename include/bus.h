@@ -41,6 +41,7 @@ typedef struct Bus {
  * C000-DFFF work RAM; on a CGB D000-DFFF is the bank in SVBK
  * E000-FDFF echo of C000-DDFF
  * FE00-FE9F OAM
+ * FEA0-FEFF 24 bytes on a CGB; on a DMG 0, and writes are ignored
  * FF00      joypad (P1)
  * FF01-FF02 serial registers
  * FF04-FF07 timer registers
@@ -60,10 +61,10 @@ typedef struct Bus {
  * FF76-FF77 PCM12 and PCM34, the sound channels' output (CGB)
  * FF80-FFFE high RAM
  * FFFF      interrupt enable (IE)
- * Everything else (FEA0-FEFF and the unused I/O addresses) reads 0xFF and
- * ignores writes. So do the CGB's registers on a DMG.
+ * Everything else (the unused I/O addresses) reads 0xFF and ignores writes. So
+ * do the CGB's registers on a DMG.
  *
- * While OAM DMA is copying, bus_read() gives 0xFF for OAM and bus_write()
+ * While OAM DMA is copying, bus_read() gives 0xFF for FE00-FEFF and bus_write()
  * ignores it. An access to the bus the DMA's source is on conflicts with it.
  * Those buses are the video bus (VRAM) and the external bus (ROM, cartridge
  * RAM and, on a DMG, work RAM with its echo); a CGB has work RAM on its own.

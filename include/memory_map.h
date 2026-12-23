@@ -9,6 +9,7 @@
  * A000-BFFF cartridge RAM
  * C000-DFFF work RAM; on a CGB D000-DFFF is one of 7 banks
  * E000-FDFF echo of C000-DDFF
+ * FEA0-FEFF 24 bytes behind OAM (CGB)
  * FF01-FF02 serial
  * FF04-FF07 timer
  * FF0F      interrupt flag

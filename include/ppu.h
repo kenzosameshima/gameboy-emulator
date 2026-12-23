@@ -23,6 +23,11 @@ enum {
     PPU_OAM_END = 0xFE9F,
     PPU_OAM_SIZE = 0xA0,
 
+    /* The rest of OAM's page. */
+    PPU_OAM_EXTRA_START = 0xFEA0,
+    PPU_OAM_EXTRA_END = 0xFEFF,
+    PPU_OAM_EXTRA_SIZE = 24,
+
     PPU_LCDC_ADDRESS = 0xFF40,
     PPU_STAT_ADDRESS = 0xFF41,
     PPU_SCY_ADDRESS = 0xFF42,
@@ -122,6 +127,10 @@ typedef struct Ppu {
     /* Bank 0, then bank 1, whose maps hold the CGB's tile attributes. */
     uint8_t vram[PPU_VRAM_BANKS * PPU_VRAM_SIZE];
     uint8_t oam[PPU_OAM_SIZE];
+
+    /* The bytes a CGB has behind OAM, which the PPU does not use. A DMG has
+     * none. */
+    uint8_t oam_extra[PPU_OAM_EXTRA_SIZE];
 
     /*
      * The CGB's palette memory. A colour is RGB555, low byte first; bit 15 is
@@ -266,7 +275,8 @@ void ppu_load_boot_tiles(Ppu *ppu, const uint8_t logo[PPU_LOGO_SIZE]);
 void ppu_load_boot_map(Ppu *ppu);
 
 /*
- * VRAM, OAM and the registers FF40-FF45, FF47-FF4B, FF4F and FF68-FF6C.
+ * VRAM, OAM with the rest of its page, and the registers FF40-FF45, FF47-FF4B,
+ * FF4F and FF68-FF6C.
  * `address` must be one of those; the Bus routes only those.
  */
 uint8_t ppu_read(const Ppu *ppu, uint16_t address);
