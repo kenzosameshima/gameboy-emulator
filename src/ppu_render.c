@@ -124,8 +124,9 @@ static unsigned select_sprites(
     unsigned count = 0;
 
     for (unsigned i = 0; i < SPRITE_COUNT && count < SPRITES_PER_LINE; i++) {
+        const uint8_t *scanned = ppu->sprite_positions[i];
         const uint8_t *entry = &ppu->oam[i * SPRITE_BYTES];
-        int top = (int)entry[0] - SPRITE_Y_OFFSET;
+        int top = (int)scanned[0] - SPRITE_Y_OFFSET;
         int row = (int)ppu->ly - top;
 
         if (row < 0 || row >= (int)height) {
@@ -134,7 +135,7 @@ static unsigned select_sprites(
 
         LineSprite sprite = {
             .index = (uint8_t)i,
-            .x = (int)entry[1] - SPRITE_X_OFFSET,
+            .x = (int)scanned[1] - SPRITE_X_OFFSET,
             .tile = entry[2],
             .flags = entry[3],
             .row = (unsigned)row

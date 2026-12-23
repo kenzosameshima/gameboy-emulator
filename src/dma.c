@@ -70,10 +70,21 @@ void dma_replace_byte(Dma *dma, uint8_t value)
     dma->byte = value;
 }
 
+void dma_pause(Dma *dma)
+{
+    if (dma->copying) {
+        ppu_hold_oam(dma->ppu);
+    }
+}
+
 /* One M-cycle. */
 static void dma_tick(Dma *dma)
 {
     bool starting = false;
+
+    if (dma->copying) {
+        ppu_hold_oam(dma->ppu);
+    }
 
     if (dma->startup != 0) {
         dma->startup--;

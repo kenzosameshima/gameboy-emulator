@@ -22,6 +22,7 @@ enum {
     PPU_OAM_START = 0xFE00,
     PPU_OAM_END = 0xFE9F,
     PPU_OAM_SIZE = 0xA0,
+    PPU_SPRITE_COUNT = 40,
 
     /* The rest of OAM's page. */
     PPU_OAM_EXTRA_START = 0xFEA0,
@@ -132,6 +133,16 @@ typedef struct Ppu {
      * none. */
     uint8_t oam_extra[PPU_OAM_EXTRA_SIZE];
 
+    /* Y and X of the sprites the line's OAM scan has read, which are the first
+     * `scanned_sprites`. The line is drawn with these, whatever becomes of
+     * OAM. They are brought up to date only when OAM is about to change and
+     * when drawing starts. */
+    uint8_t sprite_positions[PPU_SPRITE_COUNT][2];
+    uint8_t scanned_sprites;
+
+    /* The OAM DMA has OAM in the M-cycle under way; ppu_step() clears it. */
+    bool oam_held;
+
     /*
      * The CGB's palette memory. A colour is RGB555, low byte first; bit 15 is
      * kept but not shown. Compatibility mode draws with background palette 0
@@ -212,7 +223,8 @@ typedef struct Ppu {
  * writes made during the line, and so are WX and the window enable bit that
  * start the window, which restarts the fetcher and so delays its pixels by 6
  * dots. The line's sprites are picked at the
- * start of drawing and fetched through the FIFO: reaching one stops the
+ * start of drawing by the positions the OAM scan read, two sprites in 4 dots,
+ * and fetched through the FIFO: reaching one stops the
  * pixels until the fetcher has its next tile, then for the 6 dots of the
  * sprite's own fetch, which reads the sprite size for each byte of the row.
  * Drawing lasts until the last pixel is out (see ppu_render.c), which moves
@@ -281,6 +293,14 @@ void ppu_load_boot_map(Ppu *ppu);
  */
 uint8_t ppu_read(const Ppu *ppu, uint16_t address);
 void ppu_write(Ppu *ppu, uint16_t address, uint8_t value);
+
+/*
+ * The OAM DMA has OAM in the M-cycle that the next ppu_step() passes: the scan
+ * finds none of the sprites it comes to in that time, and they are not drawn on
+ * the line. To be called in each M-cycle of a transfer, before its byte is
+ * written, and also while it stands still.
+ */
+void ppu_hold_oam(Ppu *ppu);
 
 /* Writes an OAM byte regardless of the mode, as OAM DMA does. */
 void ppu_oam_dma_write(Ppu *ppu, uint8_t index, uint8_t value);

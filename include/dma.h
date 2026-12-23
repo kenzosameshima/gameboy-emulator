@@ -53,9 +53,9 @@ typedef struct Dma {
  * copies during M = 2 to M = 161, and everything is free again at M = 162.
  * Sources from E000 up read the work RAM mirror on a DMG and 0xFF on a CGB.
  *
- * While it copies, OAM is unreachable, and an access of the CPU to the bus the
- * source is on meets the transfer: see bus.h for what comes of it. The I/O
- * registers and high RAM are always free.
+ * While it copies, OAM is unreachable, also to the PPU's scan (ppu_hold_oam()),
+ * and an access of the CPU to the bus the source is on meets the transfer: see
+ * bus.h for what comes of it. The I/O registers and high RAM are always free.
  *
  * A write while a transfer is running does not stop it at once: it holds the
  * bus through the start-up cycles, after the write itself already that of the
@@ -83,6 +83,10 @@ uint8_t dma_fetch(Dma *dma);
 void dma_replace_byte(Dma *dma, uint8_t value);
 
 void dma_step(Dma *dma, CpuCycles cycles);
+
+/* In place of dma_step() while the DMA stands still. A transfer under way keeps
+ * OAM. */
+void dma_pause(Dma *dma);
 
 void dma_sync_state(Dma *dma, StateIo *io);
 

@@ -412,6 +412,159 @@ static void test_bank_change(void)
     }
 }
 
+/* ---- The PPU's OAM scan ---- */
+
+enum {
+    SCAN_LINE = 2,
+    BLANK_LINE_END = 252,       /* where drawing ends on a line with no sprite */
+    BLANK_PAGE = 0xC2,
+    SPRITE_PAGE = 0xC3
+};
+
+/*
+ * A machine at the start of line 0, whose OAM or whose SPRITE_PAGE has one
+ * sprite, number `sprite`, on the first lines. A sprite makes drawing longer,
+ * which tells whether the scan found it.
+ */
+static void scan_machine_init(TestMachine *m, unsigned sprite, bool in_oam)
+{
+    machine_init(m);
+
+    for (unsigned i = 0; i < 0x100; i++) {
+        bus_write(&m->bus, (uint16_t)((BLANK_PAGE << 8) + i), 0);
+        bus_write(&m->bus, (uint16_t)((SPRITE_PAGE << 8) + i), 0);
+    }
+
+    bus_write(&m->bus, (uint16_t)((SPRITE_PAGE << 8) + 4 * sprite), 16);
+    bus_write(&m->bus, (uint16_t)((SPRITE_PAGE << 8) + 4 * sprite + 1), 8);
+
+    if (in_oam) {
+        m->ppu.oam[4 * sprite] = 16;
+        m->ppu.oam[4 * sprite + 1] = 8;
+    }
+
+    ppu_write(&m->ppu, PPU_LCDC_ADDRESS,
+              PPU_LCDC_LCD_ENABLE | PPU_LCDC_OBJ_ENABLE);
+}
+
+/* Both run for `dots`, an M-cycle at a time, as in the emulator. */
+static void run_dots(TestMachine *m, unsigned dots, unsigned dots_per_cycle)
+{
+    for (unsigned i = 0; i < dots; i += dots_per_cycle) {
+        dma_step(&m->dma, CYCLES_PER_MCYCLE);
+        ppu_step(&m->ppu, dots_per_cycle);
+    }
+}
+
+/* Has a transfer from `page` take OAM `dot` dots after line 0 began, then goes
+ * to the drawing of SCAN_LINE. True if the scan found the sprite. */
+static bool scan_finds_sprite(
+    TestMachine *m,
+    uint8_t page,
+    unsigned dot,
+    unsigned dots_per_cycle
+)
+{
+    unsigned drawing = SCAN_LINE * PPU_DOTS_PER_LINE + 80;
+
+    dot -= DMA_STARTUP_CYCLES * dots_per_cycle;
+    run_dots(m, dot, dots_per_cycle);
+    bus_write(&m->bus, DMA_ADDRESS, page);
+    run_dots(m, drawing - dot, dots_per_cycle);
+    assert(m->ppu.ly == SCAN_LINE && m->ppu.mode == PPU_MODE_DRAWING);
+
+    return m->ppu.drawing_end_dot > BLANK_LINE_END;
+}
+
+/*
+ * The scan reads sprite n at dot 2n. While the DMA has OAM it finds nothing; a
+ * sprite it has read stays where it was, though the transfer writes over it.
+ */
+static void test_hides_sprites_from_the_scan(void)
+{
+    static const unsigned sprites[] = { 0, 1, 2, 17, 39 };
+    unsigned line = SCAN_LINE * PPU_DOTS_PER_LINE;
+
+    for (unsigned per_cycle = 4; per_cycle >= 2; per_cycle -= 2) {
+        for (size_t i = 0; i < sizeof(sprites) / sizeof(sprites[0]); i++) {
+            unsigned read = 2 * sprites[i];
+
+            for (unsigned dot = 0; dot <= 80; dot += per_cycle) {
+                TestMachine m;
+
+                /* A transfer that begins at `dot` of the line. */
+                scan_machine_init(&m, sprites[i], true);
+                assert(scan_finds_sprite(&m, BLANK_PAGE, line + dot,
+                                         per_cycle) == (read < dot));
+                test_machine_destroy(&m);
+
+                /* One that ends there. */
+                scan_machine_init(&m, sprites[i], false);
+                assert(scan_finds_sprite(&m, SPRITE_PAGE,
+                                         line + dot - DMA_BYTES * per_cycle,
+                                         per_cycle) == (read >= dot));
+                test_machine_destroy(&m);
+            }
+        }
+    }
+}
+
+/* Nor does it get a look in while one transfer replaces another. */
+static void test_a_restart_keeps_oam(void)
+{
+    unsigned line = SCAN_LINE * PPU_DOTS_PER_LINE;
+
+    for (unsigned restart = 0; restart <= 80; restart += 4) {
+        TestMachine m;
+
+        scan_machine_init(&m, 17, true);
+        run_dots(&m, line - 80, 4);
+        bus_write(&m.bus, DMA_ADDRESS, SPRITE_PAGE);
+        run_dots(&m, 72 + restart, 4);
+        assert(dma_is_copying(&m.dma));
+        bus_write(&m.bus, DMA_ADDRESS, SPRITE_PAGE);
+
+        while (m.ppu.mode != PPU_MODE_DRAWING || m.ppu.ly != SCAN_LINE) {
+            run_dots(&m, 4, 4);
+        }
+
+        assert(m.ppu.oam[4 * 17] == 16);
+        assert(m.ppu.drawing_end_dot == BLANK_LINE_END);
+        test_machine_destroy(&m);
+    }
+}
+
+/* A transfer that stands still copies nothing, but keeps OAM. */
+static void test_a_paused_transfer_keeps_oam(void)
+{
+    TestMachine m;
+
+    scan_machine_init(&m, 0, true);
+    bus_write(&m.bus, DMA_ADDRESS, BLANK_PAGE);
+    run_dots(&m, DMA_STARTUP_CYCLES * 4, 4);
+    assert(dma_is_copying(&m.dma));
+
+    while (m.ppu.ly != SCAN_LINE || m.ppu.mode != PPU_MODE_DRAWING) {
+        dma_pause(&m.dma);
+        ppu_step(&m.ppu, 4);
+    }
+
+    assert(m.ppu.oam[0] == 16);
+    assert(m.ppu.drawing_end_dot == BLANK_LINE_END);
+
+    /* With no transfer there is nothing to keep. */
+    test_machine_destroy(&m);
+    scan_machine_init(&m, 0, true);
+
+    while (m.ppu.ly != SCAN_LINE || m.ppu.mode != PPU_MODE_DRAWING) {
+        dma_pause(&m.dma);
+        ppu_step(&m.ppu, 4);
+    }
+
+    assert(m.ppu.drawing_end_dot > BLANK_LINE_END);
+    test_machine_destroy(&m);
+}
+
 int main(void)
 {
     test_copies_one_byte_per_m_cycle();
@@ -422,6 +575,9 @@ int main(void)
     test_vram_source_blocks_only_vram();
     test_conflicts();
     test_bank_change();
+    test_hides_sprites_from_the_scan();
+    test_a_restart_keeps_oam();
+    test_a_paused_transfer_keeps_oam();
 
     printf("OAM DMA tests passed!\n");
 
