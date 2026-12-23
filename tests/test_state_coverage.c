@@ -64,6 +64,9 @@ static const Field left_out[] = {
     /* In the header of the file: a state is only loaded on the same one. */
     FIELD(hardware),
 
+    /* Follows from the console. */
+    FIELD(interrupts.all_late),
+
     /* The host's side. */
     FIELD(model),
     FIELD(serial.output),

@@ -124,7 +124,7 @@ ROM_TESTS = roms/[0-9]*.gb roms/cpu_instrs.gb roms/mem_timing.gb \
 
 
 .PHONY: all clean test rom-test check sdl mooneye mooneye-cgb microtest mealybug blargg \
-	cgb-acid2 blargg-cgb mealybug-dma
+	mealybug-cgb cgb-acid2 blargg-cgb mealybug-dma
 
 # Keep object files between runs so unchanged tests are not rebuilt.
 .SECONDARY:
@@ -239,6 +239,10 @@ microtest: $(ROM_TEST)
 # compared with the screenshots of a real DMG, pixel for pixel.
 mealybug: $(SCREEN_TEST)
 	tools/testroms.sh mealybug $(SCREEN_TEST)
+
+# The same ROMs on a Game Boy Color, against the pictures of a CPU CGB C.
+mealybug-cgb: $(SCREEN_TEST)
+	tools/testroms.sh mealybug-cgb $(SCREEN_TEST)
 
 blargg: $(SCREEN_TEST)
 	tools/testroms.sh blargg $(SCREEN_TEST)

@@ -7,11 +7,16 @@ void interrupts_init(InterruptRegisters *interrupts)
     interrupts->interrupt_flag = 0;
     interrupts->interrupt_enable = 0;
     interrupts->late = 0;
+    interrupts->all_late = false;
 }
 
 void interrupts_request(InterruptRegisters *interrupts, uint8_t mask)
 {
     interrupts->interrupt_flag |= (uint8_t)(mask & INTERRUPT_VALID_MASK);
+
+    if (interrupts->all_late) {
+        interrupts->late |= (uint8_t)(mask & INTERRUPT_VALID_MASK);
+    }
 }
 
 void interrupts_request_late(InterruptRegisters *interrupts, uint8_t mask)

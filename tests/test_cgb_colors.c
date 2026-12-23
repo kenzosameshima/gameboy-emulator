@@ -338,6 +338,10 @@ static void test_palette_memory_is_closed_while_drawing(void)
             memory[5] = 0x12;
             run_to(&m, moments[i].ly, moments[i].mode);
 
+            /* It closes and opens a few dots after the mode changes (see
+             * test_cgb_timing). */
+            ppu_step(&m.ppu, 4);
+
             write(&m, at->index, 0x05);
             assert(read(&m, at->index) == 0x45);
             assert(read(&m, at->data) == (open ? 0x12 : 0xFF));
@@ -763,8 +767,8 @@ static void test_a_hidden_sprite_hides_later_ones(void)
 
 /* ---- Writes while a line is drawn ---- */
 
-/* A palette written at the first chance after a line, even before its last
- * pixel was drawn, shows from the next line on. */
+/* A palette written at the first chance after a line, which is a few dots into
+ * HBlank, shows from the next line on. */
 static void test_palette_written_in_hblank(void)
 {
     TestMachine m;
@@ -772,10 +776,10 @@ static void test_palette_written_in_hblank(void)
     begin(&m, HARDWARE_CGB);
     write(&m, PPU_LCDC_ADDRESS, LCD | BG_ON);
     run_to(&m, 0, PPU_MODE_DRAWING);
+    run_to(&m, 0, PPU_MODE_HBLANK);
     write(&m, PPU_BCPS_ADDRESS, 0x00);
     write(&m, PPU_BCPD_ADDRESS, 0x77);          /* too early */
-    run_to(&m, 0, PPU_MODE_HBLANK);
-    assert(m.ppu.render_pending);
+    ppu_step(&m.ppu, 4);
     write(&m, PPU_BCPD_ADDRESS, 0x55);
     run_to(&m, 2, PPU_MODE_OAM_SCAN);
 
