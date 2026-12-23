@@ -51,6 +51,8 @@ void cpu_init(CPU *cpu, Bus *bus, InterruptRegisters *interrupts)
     cpu->step_status = CPU_STEP_EXECUTED;
     cpu->step_cycles = 0;
     cpu->speed_switch_wait = 0;
+    cpu->opcode_fetched = false;
+    cpu->fetched_opcode = 0;
 
     cpu->tick = NULL;
     cpu->tick_context = NULL;
@@ -214,7 +216,9 @@ CpuCycles cpu_step(CPU *cpu)
      * Undefined opcodes are detected before any time is consumed, so PC
      * keeps pointing at the faulting instruction.
      */
-    uint8_t opcode = bus_read(cpu->bus, cpu->registers.pc);
+    uint8_t opcode = cpu->opcode_fetched
+        ? cpu->fetched_opcode
+        : bus_read(cpu->bus, cpu->registers.pc);
 
     if (cpu_opcode_is_illegal(opcode)) {
         cpu->fault_pc = cpu->registers.pc;
@@ -231,6 +235,7 @@ CpuCycles cpu_step(CPU *cpu)
     }
 
     cpu_idle(cpu);
+    cpu->opcode_fetched = false;
 
     cpu_execute_opcode(cpu, opcode);
 
@@ -293,6 +298,14 @@ void cpu_halt(CPU *cpu)
  *    switch stays armed (SameBoy) and DIV is not reset, so that a wait has no
  *    end but an interrupt.
  *
+ * A block of the VRAM DMA that falls due in the first M-cycle makes the STOP one
+ * byte long too: what the second reads is the next opcode, which runs after the
+ * pause without being read again. gambatte's hdma_late_*speedchange_inc and
+ * hdma_transition_speedchange_7fffstop_inc show it, the latter with an opcode in
+ * VRAM that the PPU has locked by then. A block that would fall due in the
+ * second M-cycle does not: the CPU waits already. An interrupt that ends the
+ * pause drops the opcode, which is assumed.
+ *
  * With an interrupt pending and IME off the real CPU "glitches in a
  * non-deterministic fashion"; like SameBoy, this treats it as with IME on.
  *
@@ -315,8 +328,16 @@ void cpu_stop(CPU *cpu)
     bool pending = interrupts_pending(cpu->interrupts) != 0;
 
     if (!pending) {
-        (void)cpu_fetch8(cpu);
         cpu->halted = true;
+
+        uint8_t second = cpu_read8(cpu, cpu->registers.pc);
+
+        if (!button && bus_vram_dma_meets_switch(cpu->bus)) {
+            cpu->opcode_fetched = true;
+            cpu->fetched_opcode = second;
+        } else {
+            cpu->registers.pc++;
+        }
     }
 
     if (button) {
@@ -368,6 +389,7 @@ static void cpu_service_interrupt(CPU *cpu)
     cpu->ime_enable_delay = 0;
     cpu->halted = false;
     cpu->speed_switch_wait = 0;
+    cpu->opcode_fetched = false;
 
     cpu_idle(cpu);
     cpu_idle_increment(cpu, cpu->registers.sp);
@@ -668,4 +690,6 @@ void cpu_sync_state(CPU *cpu, StateIo *io)
     state_u16(io, &cpu->speed_switch_wait);
     state_require(io, cpu->speed_switch_wait <= CPU_SPEED_SWITCH_MCYCLES);
     state_require(io, cpu->speed_switch_wait == 0 || cpu->halted);
+    state_bool(io, &cpu->opcode_fetched);
+    state_u8(io, &cpu->fetched_opcode);
 }

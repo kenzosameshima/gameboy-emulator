@@ -923,6 +923,190 @@ static void test_budgets_frames_and_sound(void)
     emulator_destroy(emulator);
 }
 
+/*
+ * A machine in line 2 with an HBlank transfer of two blocks under way, `early`
+ * M-cycles before the one in which HBlank begins, and a STOP that switches the
+ * speed next, with INC A behind it. The HBlank is found by running NOPs, so the
+ * dots, which another test has, do not matter here.
+ */
+static Emulator *before_hblank(bool doubled, unsigned early)
+{
+    unsigned nops = 0;
+    Emulator *emulator;
+
+    for (unsigned pass = 0; ; pass++) {
+        emulator = boot();
+
+        if (doubled) {
+            to_double_speed(emulator);
+        }
+
+        run_to(emulator, 1, 0);
+        run_to(emulator, 2, 100);
+        clear_vram(emulator);
+        set_addresses(emulator, SOURCE, 0x8000);
+        bus_write(&emulator->bus, HDMA5, 0x81);
+
+        if (pass == 1) {
+            break;
+        }
+
+        while (hdma_request(&emulator->hdma) == HDMA_REQUEST_NONE) {
+            nop(emulator);
+            nops++;
+        }
+
+        emulator_destroy(emulator);
+    }
+
+    for (unsigned i = early; i < nops; i++) {
+        nop(emulator);
+    }
+
+    assert(hdma5(emulator) == 0x01);
+    assert(untouched(emulator, 0, 2 * BLOCK));
+    bus_write(&emulator->bus, PROGRAM, 0x10);
+    bus_write(&emulator->bus, PROGRAM + 1, 0x3C);
+    bus_write(&emulator->bus, PROGRAM + 2, 0x00);
+    bus_write(&emulator->bus, KEY1, 0x01);
+    emulator->cpu.registers.a = 0x10;
+    emulator->cpu.registers.pc = PROGRAM;
+
+    return emulator;
+}
+
+static void wait_out_the_pause(Emulator *emulator)
+{
+    while (emulator->cpu.halted) {
+        step(emulator);
+    }
+}
+
+/*
+ * HBlank begins in the second M-cycle of the STOP: the CPU waits already, so
+ * there is no block, not after the pause either (gambatte's
+ * hdma_late_m3speedchange_*_scx1_1 and *_ds_1).
+ */
+static void test_hblank_as_the_pause_begins(void)
+{
+    for (unsigned doubled = 0; doubled < 2; doubled++) {
+        Emulator *emulator = before_hblank(doubled != 0, 2);
+
+        step(emulator);
+        assert(emulator->cpu.halted);
+        assert(ppu_hblank_for_dma(&emulator->ppu));
+        wait_out_the_pause(emulator);
+        assert(!ppu_hblank_for_dma(&emulator->ppu));
+        assert(emulator->cpu.registers.pc == PROGRAM + 2);
+        step(emulator);
+        assert(hdma5(emulator) == 0x01);
+        assert(untouched(emulator, 0, 2 * BLOCK));
+        assert(emulator->cpu.registers.a == 0x10);
+        emulator_destroy(emulator);
+    }
+}
+
+/*
+ * HBlank begins in the first M-cycle of the STOP. The byte behind it is the
+ * next instruction, as it was before the pause. Going to double speed the block
+ * takes no time and ends the transfer uncounted; going back it comes after the
+ * pause, without the M-cycle a transfer takes otherwise (gambatte's
+ * hdma_transition_speedchange_* and hdma_late_*speedchange_*_scx1_2 and
+ * *_ds_2, _ds_3 and _ds_4).
+ */
+static void test_block_as_the_speed_changes(void)
+{
+    for (unsigned doubled = 0; doubled < 2; doubled++) {
+        Emulator *emulator = before_hblank(doubled != 0, 1);
+
+        step(emulator);
+        assert(emulator->cpu.halted);
+        wait_out_the_pause(emulator);
+        assert(emulator->speed.doubled == (doubled == 0));
+        assert(emulator->cpu.registers.pc == PROGRAM + 1);
+
+        /* DEC A, which is not read. */
+        bus_write(&emulator->bus, PROGRAM + 1, 0x3D);
+
+        uint64_t took = step(emulator);
+
+        assert(emulator->cpu.registers.a == 0x11);
+        assert(emulator->cpu.registers.pc == PROGRAM + 2);
+        assert(took == (doubled ? 4 + BLOCK_CYCLES : 2));
+        assert(hdma5(emulator) == (doubled ? 0x00 : 0x81));
+        assert(copied(emulator, 0, 0, BLOCK));
+        assert(untouched(emulator, BLOCK, BLOCK));
+
+        /* The one after it is read again, and takes its own time. */
+        bus_write(&emulator->bus, PROGRAM + 2, 0x3D);
+        assert(step(emulator) == (doubled ? 4 : 2));
+        assert(emulator->cpu.registers.a == 0x10);
+        emulator_destroy(emulator);
+    }
+}
+
+/* HBlank begins right before the STOP: the block comes first, and is one like
+ * any other (gambatte's hdma_late_m3speedchange_*_scx1_3 and *_ds_5). */
+static void test_block_before_the_switch(void)
+{
+    for (unsigned doubled = 0; doubled < 2; doubled++) {
+        Emulator *emulator = before_hblank(doubled != 0, 0);
+
+        assert(hdma_request(&emulator->hdma) == HDMA_REQUEST_BLOCK);
+        step(emulator);
+        assert(hdma5(emulator) == 0x00);
+        assert(copied(emulator, 0, 0, BLOCK));
+        wait_out_the_pause(emulator);
+        assert(emulator->cpu.registers.pc == PROGRAM + 2);
+        emulator_destroy(emulator);
+    }
+}
+
+/* With a button held the STOP switches nothing and is a HALT of two bytes: the
+ * block waits like in any other. No ROM shows it. */
+static void test_block_in_a_stop_with_a_button_held(void)
+{
+    Emulator *emulator = before_hblank(false, 1);
+
+    bus_write(&emulator->bus, JOYPAD_ADDRESS, 0x10);
+    emulator_set_buttons(emulator, EMULATOR_BUTTON_A);
+    bus_write(&emulator->bus, 0xFF0F, 0x00);
+    step(emulator);
+    assert(emulator->cpu.halted && !emulator->speed.doubled);
+    assert(emulator->cpu.registers.pc == PROGRAM + 2);
+    assert(!emulator->cpu.opcode_fetched);
+    assert(hdma_request(&emulator->hdma) == HDMA_REQUEST_BLOCK);
+    assert(hdma5(emulator) == 0x01);
+    emulator_destroy(emulator);
+}
+
+/* An interrupt that ends the pause returns to the byte behind the STOP, and its
+ * handler runs its own first instruction. The byte is dropped, not kept for
+ * later; no ROM shows it. */
+static void test_interrupt_drops_the_opcode(void)
+{
+    Emulator *emulator = before_hblank(false, 1);
+
+    step(emulator);
+    assert(emulator->cpu.opcode_fetched);
+    emulator->cpu.registers.sp = 0xDFF0;
+    emulator->cpu.ime = true;
+    bus_write(&emulator->bus, 0xFFFF, INTERRUPT_TIMER);
+    interrupts_request(&emulator->interrupts, INTERRUPT_TIMER);
+    step(emulator);
+
+    while (emulator->cpu.halted) {
+        step(emulator);
+    }
+
+    assert(emulator->cpu.registers.pc == 0x0050);
+    assert(emulator->memory.wram[0x1FEE] == (uint8_t)(PROGRAM + 1));
+    step(emulator);                                     /* a NOP */
+    assert(emulator->cpu.registers.a == 0x10);
+    assert(emulator->cpu.registers.pc == 0x0051);
+    emulator_destroy(emulator);
+}
+
 int main(void)
 {
     test_registers_read_ff();
@@ -946,6 +1130,11 @@ int main(void)
     test_wakes_in_hblank();
     test_waits_in_stop();
     test_interrupt_before_the_block();
+    test_hblank_as_the_pause_begins();
+    test_block_as_the_speed_changes();
+    test_block_before_the_switch();
+    test_block_in_a_stop_with_a_button_held();
+    test_interrupt_drops_the_opcode();
     test_budgets_frames_and_sound();
 
     remove(rom_path);

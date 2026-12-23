@@ -85,6 +85,17 @@ static inline HdmaRequest hdma_request(const Hdma *hdma)
     return hdma->request;
 }
 
+/*
+ * For a STOP that switches the speed, `to_double` or back, once its two
+ * M-cycles are over. True if a block had fallen due in the first of them.
+ *
+ * On the way to double speed the block is copied at once, which takes no time,
+ * and ends the transfer without being counted: HDMA5 then has the length from
+ * before it and bit 7 set. On the way back it stays asked for, and is copied
+ * and counted as always once the pause is over.
+ */
+bool hdma_meet_speed_switch(Hdma *hdma, bool to_double);
+
 /* Copies the next `count` bytes of a block. */
 void hdma_copy(Hdma *hdma, unsigned count);
 
