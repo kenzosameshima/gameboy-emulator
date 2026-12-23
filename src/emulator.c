@@ -79,8 +79,9 @@ static void emulator_tick(void *context, CpuCycles cycles)
  * Docs), so 8 or 16 M-cycles, and the transfer one M-cycle of the CPU besides:
  * mealybug's hdma_timing-C measures that with DIV at both speeds, and SameBoy
  * and gambatte count the same. That it comes before the first byte is assumed.
- * It is not there when the CPU had read the opcode before the pause of a speed
- * switch (gambatte's hdma_late_m3speedchange_tima_*_ds_3 and 4).
+ * It is not there when the CPU had read the opcode before a HALT or the pause of
+ * a speed switch (gambatte's hdma_late_m3halt_m2unhalt_ly_*_3 and
+ * hdma_late_m3speedchange_tima_*_ds_3 and 4).
  */
 static void emulator_run_hdma(Emulator *emulator)
 {
@@ -107,8 +108,9 @@ static void emulator_run_hdma(Emulator *emulator)
  * the CPU's M-cycle just lasts longer, and the CPU knows nothing of it. It is
  * done in the M-cycle that fetches an opcode and before the time of that cycle
  * passes, so between the fetch of one instruction and all it does, where
- * SameBoy and gambatte have it. An interrupt goes first, and its handler's
- * first instruction has the transfer.
+ * SameBoy and gambatte have it. In an interrupt dispatch it is the first M-cycle
+ * too, before PC is pushed (gambatte's hdma_vs_* and late_hdma_vs_* in
+ * irq_precedence, where the pushed bytes are in the block's source).
  *
  * The DMA looks at the PPU as an M-cycle ends, so the CPU's access in the next
  * one is too late to stop a block (gambatte's hdma_late_disable_2 and the

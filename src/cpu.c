@@ -173,13 +173,16 @@ CpuCycles cpu_step(CPU *cpu)
     uint8_t pending = interrupts_pending(cpu->interrupts);
 
     /*
+     * An opcode read before the wait runs before any interrupt.
+     *
      * A CPU waiting in HALT samples earlier in the M-cycle than one between
      * instructions, so it does not yet see a request made late in the cycle
      * that just ended: it notices it one cycle later.
      */
     uint8_t awake = (uint8_t)(pending & ~cpu->interrupts->late);
 
-    if (cpu->ime && (cpu->halted ? awake : pending) != 0) {
+    if (cpu->ime && !cpu->opcode_fetched &&
+        (cpu->halted ? awake : pending) != 0) {
         cpu_service_interrupt(cpu);
         return cpu->step_cycles;
     }
@@ -273,11 +276,25 @@ bool cpu_is_stalled(const CPU *cpu)
  *
  * The pending set is read after the HALT's own opcode fetch cycle, which is
  * where this runs.
+ *
+ * If a block of the VRAM DMA fell due in that cycle, a CGB halts with the next
+ * opcode already read and PC not moved past it. The byte is so read twice, as in
+ * the HALT bug, and the first of the two runs before the interrupt that ended
+ * the HALT. The block itself is copied then. gambatte's ROMs in dma show it:
+ * hdma_late_m3halt_m2unhalt_inc_*_2 the second reading, hdma_transition_halt_
+ * hdmadst_unhalt that the first comes before the block, and
+ * hdma_transition_ei_halt_late_unhalt_ldaaimm_* the interrupt.
  */
 void cpu_halt(CPU *cpu)
 {
     if (interrupts_pending(cpu->interrupts) == 0) {
         cpu->halted = true;
+
+        if (bus_vram_dma_block_is_due(cpu->bus)) {
+            cpu->opcode_fetched = true;
+            cpu->fetched_opcode = bus_read(cpu->bus, cpu->registers.pc);
+            cpu->halt_bug = true;
+        }
     } else if (cpu->ime || cpu->ime_enable_delay == 1) {
         cpu->registers.pc--;
     } else {
@@ -304,7 +321,8 @@ void cpu_halt(CPU *cpu)
  * hdma_transition_speedchange_7fffstop_inc show it, the latter with an opcode in
  * VRAM that the PPU has locked by then. A block that would fall due in the
  * second M-cycle does not: the CPU waits already. An interrupt that ends the
- * pause drops the opcode, which is assumed.
+ * pause is dispatched after the opcode, as at the end of a HALT, which is
+ * assumed.
  *
  * With an interrupt pending and IME off the real CPU "glitches in a
  * non-deterministic fashion"; like SameBoy, this treats it as with IME on.
@@ -389,7 +407,6 @@ static void cpu_service_interrupt(CPU *cpu)
     cpu->ime_enable_delay = 0;
     cpu->halted = false;
     cpu->speed_switch_wait = 0;
-    cpu->opcode_fetched = false;
 
     cpu_idle(cpu);
     cpu_idle_increment(cpu, cpu->registers.sp);

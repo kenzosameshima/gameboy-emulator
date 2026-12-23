@@ -847,9 +847,9 @@ static void test_waits_in_stop(void)
     }
 }
 
-/* An interrupt taken as HBlank begins comes first: the block waits for the
- * handler's first instruction (SameBoy). */
-static void test_interrupt_before_the_block(void)
+/* A block that falls due during an interrupt dispatch waits for the handler's
+ * first instruction (SameBoy). */
+static void test_block_during_a_dispatch(void)
 {
     Emulator *emulator = boot();
 
@@ -861,6 +861,7 @@ static void test_interrupt_before_the_block(void)
         nop(emulator);
     }
 
+    assert(hdma_request(&emulator->hdma) == HDMA_REQUEST_NONE);
     emulator->cpu.ime = true;
     bus_write(&emulator->bus, 0xFFFF, INTERRUPT_TIMER);
     bus_write(&emulator->bus, 0xFF0F, INTERRUPT_TIMER);
@@ -869,6 +870,62 @@ static void test_interrupt_before_the_block(void)
     assert(hdma5(emulator) == 0x00);
     assert(step(emulator) == 4 + START_CYCLES + BLOCK_CYCLES);
     assert(emulator->cpu.registers.pc == 0x0051);
+    emulator_destroy(emulator);
+}
+
+/* With an interrupt taken as HBlank begins, the block is copied in the first
+ * M-cycle of the dispatch: PC, pushed into its source here, comes too late for it
+ * (gambatte's hdma_vs_* and late_hdma_vs_*). */
+static void test_block_before_the_interrupt(void)
+{
+    Emulator *emulator = boot();
+
+    run_to(emulator, 100, 200);
+    set_addresses(emulator, SOURCE, 0x8000);
+    start(emulator, 0x80);
+
+    while (hdma_request(&emulator->hdma) == HDMA_REQUEST_NONE) {
+        nop(emulator);
+    }
+
+    uint8_t source[BLOCK];
+
+    memcpy(source, emulator->memory.wram + (SOURCE - 0xC000), BLOCK);
+    emulator->cpu.registers.sp = SOURCE + 2;
+    emulator->cpu.ime = true;
+    bus_write(&emulator->bus, 0xFFFF, INTERRUPT_TIMER);
+    bus_write(&emulator->bus, 0xFF0F, INTERRUPT_TIMER);
+    assert(step(emulator) == 20 + START_CYCLES + BLOCK_CYCLES);
+    assert(hdma5(emulator) == 0xFF);
+    assert(emulator->cpu.registers.pc == 0x0050);
+    assert(memcmp(emulator->ppu.vram, source, BLOCK) == 0);
+    assert(!copied(emulator, 0, 0, BLOCK));
+    emulator_destroy(emulator);
+}
+
+/* The same if the interrupt ends a HALT in HBlank (hdma_vs_m0_scx2_halt). */
+static void test_block_before_the_interrupt_after_halt(void)
+{
+    Emulator *emulator = boot();
+
+    run_to(emulator, 80, 100);
+    set_addresses(emulator, SOURCE, 0x8000);
+    start(emulator, 0x83);
+    bus_write(&emulator->bus, PPU_STAT_ADDRESS, PPU_STAT_HBLANK_INTERRUPT);
+    bus_write(&emulator->bus, 0xFF0F, 0x00);
+    bus_write(&emulator->bus, 0xFFFF, INTERRUPT_LCD_STAT);
+    emulator->cpu.registers.sp = 0xDFF0;
+    emulator->cpu.ime = true;
+    run_program(emulator, 0x76, 0x00);
+    assert(emulator->cpu.halted);
+
+    while (emulator->cpu.halted) {
+        assert(hdma5(emulator) == 0x03);
+        step(emulator);
+    }
+
+    assert(emulator->cpu.registers.pc == 0x0048);
+    assert(hdma5(emulator) == 0x02);
     emulator_destroy(emulator);
 }
 
@@ -1080,10 +1137,9 @@ static void test_block_in_a_stop_with_a_button_held(void)
     emulator_destroy(emulator);
 }
 
-/* An interrupt that ends the pause returns to the byte behind the STOP, and its
- * handler runs its own first instruction. The byte is dropped, not kept for
- * later; no ROM shows it. */
-static void test_interrupt_drops_the_opcode(void)
+/* An interrupt that ends the pause waits for the opcode read before it, as one
+ * that ends a HALT does. No ROM shows it for the pause. */
+static void test_opcode_before_the_interrupt(void)
 {
     Emulator *emulator = before_hblank(false, 1);
 
@@ -1093,18 +1149,126 @@ static void test_interrupt_drops_the_opcode(void)
     emulator->cpu.ime = true;
     bus_write(&emulator->bus, 0xFFFF, INTERRUPT_TIMER);
     interrupts_request(&emulator->interrupts, INTERRUPT_TIMER);
+    wait_out_the_pause(emulator);
+    assert(emulator->cpu.speed_switch_wait == 0);
+    assert(emulator->cpu.registers.a == 0x11);
+    assert(emulator->cpu.registers.pc == PROGRAM + 2);
     step(emulator);
+    assert(emulator->cpu.registers.pc == 0x0050);
+    assert(emulator->memory.wram[0x1FEE] == (uint8_t)(PROGRAM + 2));
+    emulator_destroy(emulator);
+}
 
-    while (emulator->cpu.halted) {
+/* The machine of before_hblank() with a HALT in the place of the STOP, run. */
+static Emulator *halt_near_hblank(bool doubled, unsigned early)
+{
+    Emulator *emulator = before_hblank(doubled, early);
+
+    bus_write(&emulator->bus, PROGRAM, 0x76);
+    bus_write(&emulator->bus, KEY1, 0x00);
+    bus_write(&emulator->bus, 0xFFFF, INTERRUPT_TIMER);
+    bus_write(&emulator->bus, 0xFF0F, 0x00);
+    emulator->cpu.registers.sp = 0xDFF0;
+    step(emulator);
+    assert(emulator->cpu.halted);
+
+    return emulator;
+}
+
+/* Lets it wait until `dot` of line 3, where an interrupt wakes it with the next
+ * step. */
+static void wake_in_line_3(Emulator *emulator, unsigned dot)
+{
+    while (emulator->ppu.ly != 3 || emulator->ppu.line_dot < dot) {
         step(emulator);
+        assert(emulator->cpu.halted);
     }
 
-    assert(emulator->cpu.registers.pc == 0x0050);
-    assert(emulator->memory.wram[0x1FEE] == (uint8_t)(PROGRAM + 1));
-    step(emulator);                                     /* a NOP */
-    assert(emulator->cpu.registers.a == 0x10);
-    assert(emulator->cpu.registers.pc == 0x0051);
+    interrupts_request(&emulator->interrupts, INTERRUPT_TIMER);
+    emulator->interrupts.late = 0;
+}
+
+/*
+ * HBlank begins in the M-cycle of the HALT: the byte behind it is read before
+ * the wait and again after it. The block comes between the two, in the step of
+ * the first and without the M-cycle a transfer takes otherwise, and an interrupt
+ * after the first.
+ */
+static void test_block_as_halt_begins(void)
+{
+    for (unsigned variant = 0; variant < 4; variant++) {
+        bool doubled = (variant & 1) != 0;
+        bool ime = (variant & 2) != 0;
+        Emulator *emulator = halt_near_hblank(doubled, 1);
+
+        emulator->cpu.ime = ime;
+        assert(emulator->cpu.registers.pc == PROGRAM + 1);
+        wake_in_line_3(emulator, 100);
+        assert(hdma5(emulator) == 0x01);
+        assert(untouched(emulator, 0, 2 * BLOCK));
+
+        /* DEC A, which only the second reading finds. Mode 3 locks VRAM, so
+         * what the block copies is lost, but not that it was one. */
+        bus_write(&emulator->bus, PROGRAM + 1, 0x3D);
+        assert(step(emulator) == BLOCK_CYCLES + (doubled ? 2 : 4));
+        assert(emulator->cpu.registers.a == 0x11);
+        assert(emulator->cpu.registers.pc == PROGRAM + 1);
+        assert(hdma5(emulator) == 0x00);
+
+        if (ime) {
+            assert(step(emulator) == (doubled ? 10 : 20));
+            assert(emulator->cpu.registers.pc == 0x0050);
+            assert(emulator->memory.wram[0x1FEE] == (uint8_t)(PROGRAM + 1));
+        } else {
+            assert(step(emulator) == (doubled ? 2 : 4));
+            assert(emulator->cpu.registers.a == 0x10);
+            assert(emulator->cpu.registers.pc == PROGRAM + 2);
+        }
+
+        emulator_destroy(emulator);
+    }
+}
+
+/* One M-cycle sooner or later there is nothing special: the byte is read once,
+ * after the wait. */
+static void test_block_next_to_the_halt(void)
+{
+    for (unsigned early = 0; early <= 2; early += 2) {
+        Emulator *emulator = halt_near_hblank(false, early);
+
+        /* Copied right before the HALT, or still to come. */
+        assert(hdma5(emulator) == (early == 0 ? 0x00 : 0x01));
+        wake_in_line_3(emulator, 100);
+        bus_write(&emulator->bus, PROGRAM + 1, 0x3D);
+        assert(step(emulator) == 4);
+        assert(emulator->cpu.registers.a == 0x0F);
+        assert(emulator->cpu.registers.pc == PROGRAM + 2);
+        assert(hdma5(emulator) == (early == 0 ? 0x00 : 0x01));
+        emulator_destroy(emulator);
+    }
+}
+
+/* The block a HALT held back is copied right before an HBlank. If that begins
+ * while the bytes move it gets no block of its own; if it begins in the M-cycle
+ * after them it does. */
+static void test_hblank_during_a_held_block(void)
+{
+    Emulator *emulator = before_hblank(false, 0);
+    unsigned hblank = emulator->ppu.line_dot;
+
     emulator_destroy(emulator);
+
+    for (unsigned sooner = 0; sooner < 2; sooner++) {
+        emulator = halt_near_hblank(false, 1);
+        wake_in_line_3(emulator, hblank - BLOCK_CYCLES - 4 * sooner);
+        step(emulator);
+        assert(emulator->ppu.ly == 3);
+        assert(ppu_hblank_for_dma(&emulator->ppu));
+        assert(hdma5(emulator) == 0x00);
+        step(emulator);
+        assert(hdma5(emulator) == (sooner ? 0xFF : 0x00));
+        emulator_destroy(emulator);
+    }
 }
 
 int main(void)
@@ -1129,12 +1293,17 @@ int main(void)
     test_not_in_the_first_cycle_of_halt();
     test_wakes_in_hblank();
     test_waits_in_stop();
-    test_interrupt_before_the_block();
+    test_block_during_a_dispatch();
+    test_block_before_the_interrupt();
+    test_block_before_the_interrupt_after_halt();
     test_hblank_as_the_pause_begins();
     test_block_as_the_speed_changes();
     test_block_before_the_switch();
     test_block_in_a_stop_with_a_button_held();
-    test_interrupt_drops_the_opcode();
+    test_opcode_before_the_interrupt();
+    test_block_as_halt_begins();
+    test_block_next_to_the_halt();
+    test_hblank_during_a_held_block();
     test_budgets_frames_and_sound();
 
     remove(rom_path);
