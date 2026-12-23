@@ -218,14 +218,14 @@ static void test_stat_mode_interrupts(void)
 
     /*
      * OAM scan: a pulse in the last M-cycle of the line before, so the
-     * interrupt is requested at dot 452, before the line starts.
+     * interrupt is requested at dot 454, before the line starts.
      */
     setup_quiet();
     ppu_write(&ppu, PPU_STAT_ADDRESS, PPU_STAT_OAM_INTERRUPT);
     clear_irqs();
-    run(LINE - 8);
+    run(LINE - 4);
     assert(!irq(INTERRUPT_LCD_STAT));
-    run(4);
+    ppu_step(&ppu, 2);
     assert(irq(INTERRUPT_LCD_STAT));
 
     /* VBlank: only when line 144 starts. */
@@ -547,7 +547,7 @@ static void test_lyc_flag_gap_at_line_change(void)
 
 /*
  * With the OAM interrupt enabled, line 144 is announced like any visible line
- * (a pulse at dot 452 of line 143), and VBlank follows when it starts.
+ * (a pulse at dot 454 of line 143), and VBlank follows when it starts.
  */
 static void test_mode2_interrupt_at_vblank_start(void)
 {
@@ -561,11 +561,14 @@ static void test_mode2_interrupt_at_vblank_start(void)
     assert(!irq(INTERRUPT_LCD_STAT));
     assert(!irq(INTERRUPT_VBLANK));
 
-    run(8);
+    run(8);     /* dot 452: LY moves on, 2 dots before the pulse */
+    assert(read(PPU_LY_ADDRESS) == 144);
+    assert(!irq(INTERRUPT_LCD_STAT));
+    ppu_step(&ppu, 2);
     assert(irq(INTERRUPT_LCD_STAT));
     assert(!irq(INTERRUPT_VBLANK));
 
-    run(4);
+    ppu_step(&ppu, 2);
     assert(read(PPU_LY_ADDRESS) == 144);
     assert(irq(INTERRUPT_VBLANK));
 
@@ -894,9 +897,9 @@ static void test_late_requests(void)
     setup();
     ppu_write(&ppu, PPU_STAT_ADDRESS, PPU_STAT_OAM_INTERRUPT);
     clear_irqs();
-    run(LINE - 8);
+    run(LINE - 4);
     interrupts.late = 0;
-    run(4);
+    ppu_step(&ppu, 2);
     assert(irq(INTERRUPT_LCD_STAT));
     assert((interrupts.late & INTERRUPT_LCD_STAT) != 0);
 

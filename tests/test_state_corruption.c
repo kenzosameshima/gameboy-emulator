@@ -26,20 +26,20 @@ enum {
     /* The registers of every component but the cartridge come first, as far
      * as the 32nd write in the PPU's log; the rest of the log is the same
      * again, then come the PPU's memories. See "Save states" in README.md. */
-    REGISTERS_SIZE = 351,
+    REGISTERS_SIZE = 353,
 
     /* SVBK and FF72-FF75, ahead of the work RAM. */
-    MEMORY_AT = 63540,
+    MEMORY_AT = 63542,
     MEMORY_REGISTERS_SIZE = 5,
 
     /* Double speed, and whether a switch is armed. */
-    SPEED_AT = 96440,
+    SPEED_AT = 96442,
 
     /* Source, destination, length, transfer, request, HBlank seen. */
-    HDMA_AT = 96442,
+    HDMA_AT = 96444,
     HDMA_SIZE = 8,
 
-    CARTRIDGE_OFFSET = 96450,
+    CARTRIDGE_OFFSET = 96452,
     CARTRIDGE_REGISTERS_SIZE = 22,      /* the most: the MBC3 and its clock */
 
     ROM_SIZE = 0x200,
@@ -282,21 +282,21 @@ enum {
     JOYPAD_AT = 48,
     DMA_AT = 50,
     APU_AT = 56,
-    CHANNEL_AT = 97,
+    CHANNEL_AT = 99,
     CHANNEL_SIZE = 19,
-    PPU_AT = 173,
-    VBK_AT = 207,
-    BCPS_AT = 208,
-    OCPS_AT = 209,
-    OPRI_AT = 210,
-    UNSIGNED_BYTE_AT = 211,
-    WINDOW_REACHED_AT = 212,
-    WINDOW_CARRIED_AT = 213,
-    LOG_AT = 222,
+    PPU_AT = 175,
+    VBK_AT = 209,
+    BCPS_AT = 210,
+    OCPS_AT = 211,
+    OPRI_AT = 212,
+    UNSIGNED_BYTE_AT = 213,
+    WINDOW_REACHED_AT = 214,
+    WINDOW_CARRIED_AT = 215,
+    LOG_AT = 224,
     LOG_ENTRIES = 115,
-    OAM_EXTRA_AT = 17227,
-    SCANNED_SPRITES_AT = 17331,
-    FRAMEBUFFER_AT = 17460,
+    OAM_EXTRA_AT = 17229,
+    SCANNED_SPRITES_AT = 17333,
+    FRAMEBUFFER_AT = 17462,
     PIXELS = EMULATOR_SCREEN_WIDTH * EMULATOR_SCREEN_HEIGHT,
     LAST_PIXEL_AT = FRAMEBUFFER_AT + 2 * (PIXELS - 1)
 };
@@ -378,6 +378,8 @@ static void test_every_limit(void)
         { "powered", APU_AT + 39, 2, 0, 0 },
         { "frame_step", APU_AT + 40, 8, 0, 0 },
         { "frame_step", APU_AT + 40, 10, 0, 0 },
+        { "ticks_late on a DMG", APU_AT + 41, 1, 0, 0 },
+        { "tick_waiting", APU_AT + 42, 1, 0, 0 },
         { "stat", PPU_AT + 1, 0x80, 0, 0 },
         { "ly", PPU_AT + 4, 154, 0, 0 },
         { "mode", PPU_AT + 11, 4, 0, 0 },
@@ -566,6 +568,7 @@ static void test_register_limits(void)
             { MEMORY_AT + 4, 0x70 },
             { SPEED_AT, consoles[i].speed },
             { SPEED_AT + 1, consoles[i].speed },
+            { APU_AT + 41, consoles[i].speed },     /* ticks_late */
             { SERIAL_AT + 1, consoles[i].sc }
         };
 

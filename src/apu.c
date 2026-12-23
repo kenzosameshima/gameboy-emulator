@@ -508,6 +508,8 @@ static void power_off(Apu *apu)
 
     memset(apu->registers, 0, sizeof(apu->registers));
     apu->powered = false;
+    apu->ticks_late = false;
+    apu->tick_waiting = false;
 }
 
 /*
@@ -749,6 +751,18 @@ void apu_write(Apu *apu, uint16_t address, uint8_t value, uint16_t counter)
 
 /* ---- Time ---- */
 
+/* Holds a tick back to the next M-cycle in double speed, where one is shorter
+ * than CYCLES_PER_MCYCLE here. Returns whether there is a tick now. */
+static bool delay_tick(Apu *apu, CpuCycles cycles, bool tick)
+{
+    bool wait = tick && cycles < CYCLES_PER_MCYCLE;
+    bool now = apu->tick_waiting || (tick && !wait);
+
+    apu->tick_waiting = wait;
+
+    return now;
+}
+
 void apu_step(Apu *apu, CpuCycles cycles, CounterEdges fell)
 {
     bool tick = (fell & FRAME_SEQUENCER_BIT) != 0;
@@ -756,9 +770,30 @@ void apu_step(Apu *apu, CpuCycles cycles, CounterEdges fell)
     if (apu->powered) {
         advance_channels(apu, cycles);
 
+        if (apu->ticks_late) {
+            tick = delay_tick(apu, cycles, tick);
+        }
+
         if (tick) {
             clock_frame_sequencer(apu);
         }
+    }
+}
+
+void apu_switch_speed(Apu *apu, bool doubled, CounterEdges fell)
+{
+    if (!apu->powered) {
+        return;
+    }
+
+    if (apu->tick_waiting || (fell & FRAME_SEQUENCER_BIT) != 0) {
+        clock_frame_sequencer(apu);
+    }
+
+    apu->tick_waiting = false;
+
+    if (doubled) {
+        apu->ticks_late = !apu->ticks_late;
     }
 }
 
@@ -807,6 +842,13 @@ void apu_sync_state(Apu *apu, StateIo *io)
     state_u8(io, &apu->frame_step);
     state_require(io, apu->frame_step < FRAME_STEPS ||
                       apu->frame_step == FRAME_STEP_SKIP);
+
+    /* Only CGB mode has double speed, and power_off() clears both. */
+    state_bool(io, &apu->ticks_late);
+    state_require(io, !apu->ticks_late ||
+                      (apu->powered && hardware_in_cgb_mode(*apu->hardware)));
+    state_bool(io, &apu->tick_waiting);
+    state_require(io, !apu->tick_waiting || apu->ticks_late);
 
     for (unsigned channel = 0; channel < CHANNEL_COUNT; channel++) {
         sync_channel(apu, channel, io);

@@ -78,6 +78,10 @@ typedef struct Apu {
     uint8_t frame_step;        /* the step the next frame sequencer tick runs,
                                   0-7, or 9 when that tick does nothing */
 
+    /* Only on a CGB; see apu_switch_speed(). */
+    bool ticks_late;
+    bool tick_waiting;          /* a late tick, due in the next M-cycle */
+
     ApuChannel channel[4];
 
     const HardwareMode *hardware;
@@ -129,6 +133,21 @@ uint8_t apu_read(const Apu *apu, uint16_t address);
 void apu_write(Apu *apu, uint16_t address, uint8_t value, uint16_t counter);
 
 void apu_step(Apu *apu, CpuCycles cycles, CounterEdges fell);
+
+/*
+ * The moment the speed changes, to double speed if `doubled`. `fell` is what
+ * apu_step() would be given for the counter's reset, at the speed being left.
+ * Its tick is never late.
+ *
+ * The first time after the APU was switched on that double speed begins, the
+ * sequencer ticks one M-cycle late for as long as the speed lasts, the second
+ * time it does not, the third it does, and so on; switched on in double speed
+ * it is on time. That is what gambatte's ROMs *_ch2_nr52_* in speedchange/ and
+ * ch2_*_nr52_ds_* in sound/ and AGE's spsw-ch2-lc-delay show together, all
+ * checked on a CPU CGB C. The reason is not known: a phase that each round trip
+ * moves by half an M-cycle would do it.
+ */
+void apu_switch_speed(Apu *apu, bool doubled, CounterEdges fell);
 
 /*
  * What the mixer puts out now: the four channel DACs panned by NR51 and

@@ -177,6 +177,14 @@ void timer_write(Timer *timer, uint16_t address, uint8_t value)
     }
 }
 
+void timer_switch_speed(Timer *timer)
+{
+    uint16_t earlier = (uint16_t)(timer->divider - CYCLES_PER_MCYCLE);
+
+    timer->divider &= (uint16_t)(earlier | 0x00FF);
+    timer_write(timer, TIMER_DIV_ADDRESS, 0);
+}
+
 void timer_step(Timer *timer, CpuCycles cycles)
 {
     for (CpuCycles cycle = 0; cycle < cycles; cycle++) {

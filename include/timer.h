@@ -55,6 +55,16 @@ void timer_power_on(Timer *timer);
 uint8_t timer_read(const Timer *timer, uint16_t address);
 void timer_write(Timer *timer, uint16_t address, uint8_t value);
 
+/*
+ * The reset of the divider that a CGB's speed switch makes. It is a DIV write,
+ * but for the bits DIV shows, the upper 8: those count as set only if they were
+ * an M-cycle earlier too. So one that has just risen gives no falling edge, to
+ * TIMA at its slowest rate or to the APU. Of gambatte's speedchange/ ROMs,
+ * *_tima0* show it for TIMA, where the lower bits do count at once, and
+ * *_ch2_nr52_* for the APU, as AGE's spsw-ch2-lc-delay does.
+ */
+void timer_switch_speed(Timer *timer);
+
 void timer_step(Timer *timer, CpuCycles cycles);
 
 /*
