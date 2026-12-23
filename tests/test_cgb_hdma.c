@@ -737,6 +737,40 @@ static void test_waits_in_halt(void)
     emulator_destroy(emulator);
 }
 
+/* Nor in the first M-cycle of a HALT, whichever cycle the HBlank begins in. */
+static void test_not_in_the_first_cycle_of_halt(void)
+{
+    unsigned late = 0;
+
+    for (unsigned dot = 200; dot < 300; dot += 4) {
+        Emulator *emulator = boot();
+
+        run_to(emulator, 70, 100);
+        set_addresses(emulator, SOURCE, 0x8000);
+        start(emulator, 0x83);
+        run_to(emulator, 70, dot);
+        run_program(emulator, 0x76, 0x00);
+        assert(emulator->cpu.halted);
+
+        uint8_t left = hdma5(emulator);
+
+        /* The block was still to come as the CPU went into HALT. */
+        late += left == 0x03;
+
+        for (unsigned i = 0; i < 40; i++) {
+            /* With IE = 0 nothing can end this HALT, which is reported. */
+            emulator_step(emulator);
+            assert(emulator->cpu.halted);
+            assert(hdma5(emulator) == left);
+        }
+
+        emulator_destroy(emulator);
+    }
+
+    /* Both kinds were met, so the limit lies between two of the dots. */
+    assert(late > 0 && late < 25);
+}
+
 /*
  * A CPU that went into HALT outside HBlank and wakes in one has the block
  * copied then; one that went in during an HBlank does not get one when it
@@ -908,6 +942,7 @@ int main(void)
     test_lcd_switched_off();
     test_new_length_while_running();
     test_waits_in_halt();
+    test_not_in_the_first_cycle_of_halt();
     test_wakes_in_hblank();
     test_waits_in_stop();
     test_interrupt_before_the_block();

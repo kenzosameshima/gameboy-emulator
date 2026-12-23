@@ -48,9 +48,11 @@ static inline void emulator_advance(
     audio_output_step(&emulator->audio_output, real);
     apu_step(&emulator->apu, real, speed_apu_edges(doubled, fell));
 
-    /* OAM DMA stands still while the speed changes (TCAGBD 3.8; SameBoy). They
-     * say the same of HALT, which this does not model. */
-    if (switching) {
+    /* OAM DMA stands still while the speed changes and in HALT (TCAGBD 3.8;
+     * SameBoy). The first M-cycle of a HALT still copies a byte: gambatte's
+     * oamdma/oamdmasrc80_halt_* and oamdma_late_halt_stat_*, checked on a DMG
+     * and on a CPU CGB C, pass only with that. */
+    if (switching || cpu_is_deep_in_halt(&emulator->cpu)) {
         dma_pause(&emulator->dma);
     } else {
         dma_step(&emulator->dma, cycles);

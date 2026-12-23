@@ -20,6 +20,9 @@ enum {
 
 static const char *rom_path = "test_emulator_input_dma_rom.gb";
 
+/* The console boot() starts. */
+static EmulatorModel model = EMULATOR_MODEL_DMG;
+
 typedef struct SerialLog {
     uint8_t bytes[LOG_CAPACITY];
     size_t length;
@@ -49,6 +52,7 @@ static Emulator *boot(const uint8_t *code, size_t size, SerialLog *log)
     Emulator *emulator = emulator_create();
 
     assert(emulator != NULL);
+    emulator_set_model(emulator, model);
     memset(log, 0, sizeof(*log));
     emulator_set_serial_output(emulator, log_serial, log);
     assert(emulator_load_rom(emulator, rom_path) == EMULATOR_OK);
@@ -191,11 +195,89 @@ static void test_oam_dma_from_a_program(void)
     emulator_destroy(emulator);
 }
 
+/*
+ * HALT right after the write to FF46. The first M-cycle of the wait still
+ * copies byte 0, the rest of it nothing, and the transfer goes on as the CPU
+ * wakes: with the NOP and the three bytes of the LD that is bytes 1 to 4, so
+ * the LD reads byte 5, however long the wait was.
+ */
+static void test_oam_dma_stands_still_in_halt(void)
+{
+    static const uint8_t timers[] = { 0xF8, 0xC0, 0x00 };   /* TIMA */
+    static const uint8_t routine[] = {
+        0x3E, 0xC0,         /* LD A,0xC0 */
+        0xE0, 0x46,         /* LDH [DMA],A */
+        0x76,               /* HALT */
+        0x00,               /* NOP */
+        0xFA, 0x00, 0xC0,   /* LD A,[0xC000]    reads the byte copied */
+        0x47,               /* LD B,A */
+        0x3E, 0x2A,         /* LD A,42 */
+        0x3D,               /* wait: DEC A */
+        0x20, 0xFD,         /* JR NZ,wait */
+        0xC9                /* RET */
+    };
+
+    for (size_t i = 0; i < sizeof(timers); i++) {
+        uint8_t code[160];
+        size_t n = 0;
+
+        static const uint8_t fill[] = {
+            0xF3,                   /* DI */
+            0x21, 0x00, 0xC0,       /* LD HL,0xC000 */
+            0x06, 0xA0,             /* LD B,160 */
+            0x7D,                   /* fill: LD A,L     byte n is n */
+            0x22,                   /* LD [HL+],A */
+            0x05,                   /* DEC B */
+            0x20, 0xFB,             /* JR NZ,fill */
+            0x21, 0x80, 0xFF        /* LD HL,0xFF80 */
+        };
+
+        memcpy(code + n, fill, sizeof(fill));
+        n += sizeof(fill);
+
+        for (size_t at = 0; at < sizeof(routine); at++) {
+            code[n++] = 0x3E;           /* LD A,byte */
+            code[n++] = routine[at];
+            code[n++] = 0x22;           /* LD [HL+],A */
+        }
+
+        const uint8_t rest[] = {
+            0x3E, 0x04, 0xE0, 0xFF,     /* IE: the timer's interrupt only */
+            0x3E, timers[i], 0xE0, 0x05,
+            0x3E, 0x05, 0xE0, 0x07,     /* TIMA counts every 4 M-cycles */
+            0xAF, 0xE0, 0x0F,           /* IF = 0 */
+            0xCD, 0x80, 0xFF,           /* CALL 0xFF80 */
+            0x3E, 0x00, 0xE0, 0x40,     /* LCD off, so the CPU may read OAM */
+            0x78,                       /* LD A,B */
+            0xE0, 0x01, 0x3E, 0x81, 0xE0, 0x02,
+            0xFA, 0x9F, 0xFE,           /* LD A,[OAM + 159] */
+            0xE0, 0x01, 0x3E, 0x81, 0xE0, 0x02,
+            0x18, 0xFE                  /* spin */
+        };
+
+        memcpy(code + n, rest, sizeof(rest));
+        n += sizeof(rest);
+
+        SerialLog log;
+        Emulator *emulator = boot(code, n, &log);
+
+        assert(emulator_run_cycles(emulator, 200000) == EMULATOR_OK);
+        assert(log.length == 2);
+        assert(log.bytes[0] == 5);
+        assert(log.bytes[1] == 159);
+
+        emulator_destroy(emulator);
+    }
+}
+
 int main(void)
 {
     test_joypad_polling();
     test_stop_wakes_on_button();
     test_oam_dma_from_a_program();
+    test_oam_dma_stands_still_in_halt();
+    model = EMULATOR_MODEL_CGB;
+    test_oam_dma_stands_still_in_halt();
 
     assert(remove(rom_path) == 0);
 

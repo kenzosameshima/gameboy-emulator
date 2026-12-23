@@ -184,8 +184,9 @@ CpuCycles cpu_step(CPU *cpu)
 
     if (cpu->halted) {
         if (awake == 0) {
-            cpu->step_status = CPU_STEP_HALTED;
+            /* After the tick: see cpu_is_deep_in_halt(). */
             cpu_idle(cpu);
+            cpu->step_status = CPU_STEP_HALTED;
             cpu_advance_speed_switch(cpu);
             return cpu->step_cycles;
         }
