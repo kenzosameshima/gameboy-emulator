@@ -125,29 +125,52 @@ static BusRegion bus_decode(uint16_t address)
     return BUS_REGION_UNMAPPED;
 }
 
+/* What an access of the CPU meets while the OAM DMA copies. */
+typedef enum BusConflict {
+    BUS_CONFLICT_NONE,
+    BUS_CONFLICT_OAM,           /* the DMA has OAM, whatever its source */
+    BUS_CONFLICT_BYTE,          /* the CPU meets the byte being copied */
+    BUS_CONFLICT_WRAM_ADDRESS   /* CGB: work RAM, with a wrong address */
+} BusConflict;
+
 /*
- * While OAM DMA copies, the CPU shares a bus with it: OAM is always taken,
- * and so is the bus the source is on, the external bus (ROM, cartridge RAM,
- * work RAM, echo) or the video bus (VRAM).
+ * The DMA holds the bus its source is on. A DMG has two: the video bus, with
+ * VRAM, and the external bus, with the cartridge and work RAM. A CGB has work
+ * RAM on a third.
  */
-static bool bus_blocked_by_dma(const Bus *bus, BusRegion region)
+static BusConflict bus_find_conflict(const Bus *bus, BusRegion region)
 {
     if (!dma_is_copying(bus->dma)) {
-        return false;
+        return BUS_CONFLICT_NONE;
     }
+
+    DmaSource source = dma_source(bus->dma);
+    bool cgb = hardware_is_cgb(*bus->hardware);
+    bool conflict = false;
 
     switch (region) {
         case BUS_REGION_OAM:
-            return true;
+            return BUS_CONFLICT_OAM;
 
         case BUS_REGION_VRAM:
-            return dma_source_is_vram(bus->dma);
+            conflict = source == DMA_SOURCE_VRAM;
+            break;
 
         case BUS_REGION_ROM:
         case BUS_REGION_CART_RAM:
+            conflict = source != DMA_SOURCE_VRAM &&
+                       !(cgb && source == DMA_SOURCE_WRAM);
+            break;
+
         case BUS_REGION_WRAM:
         case BUS_REGION_ECHO:
-            return !dma_source_is_vram(bus->dma);
+            if (cgb && source != DMA_SOURCE_VRAM &&
+                source != DMA_SOURCE_WRAM) {
+                return BUS_CONFLICT_WRAM_ADDRESS;
+            }
+
+            conflict = source != DMA_SOURCE_VRAM;
+            break;
 
         case BUS_REGION_JOYPAD:
         case BUS_REGION_SERIAL:
@@ -162,11 +185,79 @@ static bool bus_blocked_by_dma(const Bus *bus, BusRegion region)
         case BUS_REGION_HRAM:
         case BUS_REGION_IE:
         case BUS_REGION_UNMAPPED:
+            /* The I/O registers and HRAM are free. */
             break;
     }
 
-    /* The I/O registers and HRAM are free. */
-    return false;
+    return conflict ? BUS_CONFLICT_BYTE : BUS_CONFLICT_NONE;
+}
+
+/* On a CGB whose DMA reads the cartridge, bit 12 of a work RAM address comes
+ * from the DMA's source, so C000-CFFF and D000-DFFF can change places. */
+static uint16_t bus_conflict_wram_address(const Bus *bus, uint16_t address)
+{
+    return (uint16_t)(MEM_WRAM_START |
+                      (dma_source_address(bus->dma) & 0x1000) |
+                      (address & 0x0FFF));
+}
+
+/* A read that meets the OAM DMA. */
+static uint8_t bus_read_conflict(
+    Bus *bus,
+    BusConflict conflict,
+    uint16_t address
+)
+{
+    if (conflict == BUS_CONFLICT_WRAM_ADDRESS) {
+        return memory_read(bus->memory,
+                           bus_conflict_wram_address(bus, address));
+    }
+    if (conflict == BUS_CONFLICT_OAM) {
+        return 0xFF;
+    }
+
+    uint8_t value = dma_fetch(bus->dma);
+
+    /* On a CGB an access to VRAM leaves 0 in OAM in place of the byte. */
+    if (hardware_is_cgb(*bus->hardware) &&
+        dma_source(bus->dma) == DMA_SOURCE_VRAM) {
+        dma_replace_byte(bus->dma, 0);
+    }
+
+    return value;
+}
+
+/* A write that meets it: the memory keeps its value, and what OAM gets
+ * depends on the console and on the bus. */
+static void bus_write_conflict(
+    Bus *bus,
+    BusConflict conflict,
+    uint16_t address,
+    uint8_t value
+)
+{
+    if (conflict == BUS_CONFLICT_WRAM_ADDRESS) {
+        memory_write(bus->memory, bus_conflict_wram_address(bus, address),
+                     value);
+        return;
+    }
+    if (conflict == BUS_CONFLICT_OAM) {
+        return;
+    }
+
+    DmaSource source = dma_source(bus->dma);
+
+    if (!hardware_is_cgb(*bus->hardware)) {
+        bool work_ram = source == DMA_SOURCE_WRAM || source == DMA_SOURCE_HIGH;
+
+        dma_replace_byte(bus->dma, work_ram
+            ? (uint8_t)(dma_fetch(bus->dma) & value)
+            : value);
+    } else if (source == DMA_SOURCE_VRAM) {
+        dma_replace_byte(bus->dma, 0);
+    } else if (source != DMA_SOURCE_WRAM) {
+        dma_replace_byte(bus->dma, value);
+    }
 }
 
 void bus_init(
@@ -273,8 +364,10 @@ static uint8_t bus_read_value(Bus *bus, uint16_t address)
 {
     BusRegion region = bus_decode(address);
 
-    if (bus_blocked_by_dma(bus, region)) {
-        return 0xFF;
+    BusConflict conflict = bus_find_conflict(bus, region);
+
+    if (conflict != BUS_CONFLICT_NONE) {
+        return bus_read_conflict(bus, conflict, address);
     }
 
     return bus_read_region(bus, region, address);
@@ -302,6 +395,10 @@ uint8_t bus_read_increment(Bus *bus, uint16_t address)
 uint8_t bus_dma_read(Bus *bus, uint16_t address)
 {
     if (address >= MEM_ECHO_START) {
+        if (hardware_is_cgb(*bus->hardware)) {
+            return 0xFF;
+        }
+
         address = (uint16_t)(address - MEM_ECHO_OFFSET);
     }
 
@@ -359,8 +456,16 @@ void bus_write(Bus *bus, uint16_t address, uint8_t value)
 
     bus_oam_bug(bus, address, PPU_OAM_BUG_WRITE);
 
-    if (bus_blocked_by_dma(bus, region)) {
+    BusConflict conflict = bus_find_conflict(bus, region);
+
+    if (conflict != BUS_CONFLICT_NONE) {
+        bus_write_conflict(bus, conflict, address, value);
         return;
+    }
+
+    /* A write that changes a bank is too late for the byte of its M-cycle. */
+    if (dma_is_copying(bus->dma)) {
+        dma_fetch(bus->dma);
     }
 
     switch (region) {

@@ -63,11 +63,21 @@ typedef struct Bus {
  * Everything else (FEA0-FEFF and the unused I/O addresses) reads 0xFF and
  * ignores writes. So do the CGB's registers on a DMG.
  *
- * While OAM DMA is copying, bus_read() and bus_write() cannot reach OAM or
- * the bus the DMA source is on (the external bus for ROM, cartridge RAM, work
- * RAM and echo; the video bus for VRAM): reads give 0xFF and writes are
- * ignored, as on hardware. The I/O registers and high RAM stay reachable.
- * The DMA itself reads through bus_dma_read().
+ * While OAM DMA is copying, bus_read() gives 0xFF for OAM and bus_write()
+ * ignores it. An access to the bus the DMA's source is on conflicts with it.
+ * Those buses are the video bus (VRAM) and the external bus (ROM, cartridge
+ * RAM and, on a DMG, work RAM with its echo); a CGB has work RAM on its own.
+ *  - A read gives the byte the DMA is copying. On a CGB with a VRAM source, OAM
+ *    then gets 0 in its place.
+ *  - A write does not reach its address. On a DMG, OAM gets the CPU's value, or
+ *    with a work RAM source the AND of it and the byte. On a CGB, OAM gets the
+ *    CPU's value with a cartridge source, 0 with a VRAM source, and the byte as
+ *    always with a work RAM source.
+ *  - On a CGB with a cartridge source, or one from E000 up, work RAM answers
+ *    the CPU, but bit 12 of the address is that of the source.
+ * The I/O registers and high RAM stay reachable. These are the rules of
+ * gambatte, whose oamdma ROMs were checked on a DMG and on a CPU CGB C. The DMA
+ * itself reads through bus_dma_read().
  */
 
 /*
@@ -107,7 +117,7 @@ uint8_t bus_read_increment(Bus *bus, uint16_t address);
 
 /*
  * A read for the OAM DMA: not blocked by the transfer itself. Addresses from
- * E000 up read the work RAM mirror.
+ * E000 up read the work RAM mirror on a DMG, and nothing (0xFF) on a CGB.
  */
 uint8_t bus_dma_read(Bus *bus, uint16_t address);
 

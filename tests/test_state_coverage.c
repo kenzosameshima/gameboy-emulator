@@ -64,6 +64,10 @@ static const Field left_out[] = {
     /* In the header of the file: a state is only loaded on the same one. */
     FIELD(hardware),
 
+    /* Of the M-cycle under way: a state is saved between instructions. */
+    FIELD(dma.fetched),
+    FIELD(dma.byte),
+
     /* Follows from the console. */
     FIELD(interrupts.all_late),
 

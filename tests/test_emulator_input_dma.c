@@ -136,7 +136,7 @@ static void test_oam_dma_from_a_program(void)
     static const uint8_t routine[] = {
         0x3E, 0xC0,         /* LD A,0xC0 */
         0xE0, 0x46,         /* LDH [DMA],A */
-        0xFA, 0x00, 0xC0,   /* LD A,[0xC000]    blocked: reads 0xFF */
+        0xFA, 0x00, 0xC0,   /* LD A,[0xC000]    reads the byte copied */
         0x47,               /* LD B,A */
         0x3E, 0x2A,         /* LD A,42 */
         0x3D,               /* wait: DEC A */
@@ -146,9 +146,10 @@ static void test_oam_dma_from_a_program(void)
     uint8_t code[128];
     size_t n = 0;
 
-    /* Work RAM page C0 starts with 0x5A and ends with 0xA5. */
+    /* Work RAM page C0 starts with 0x5A, has 0x77 at 2 and ends with 0xA5. */
     static const uint8_t setup[] = {
         0x3E, 0x5A, 0xEA, 0x00, 0xC0,
+        0x3E, 0x77, 0xEA, 0x02, 0xC0,
         0x3E, 0xA5, 0xEA, 0x9F, 0xC0,
         0x21, 0x80, 0xFF    /* LD HL,0xFF80 */
     };
@@ -182,7 +183,8 @@ static void test_oam_dma_from_a_program(void)
 
     assert(emulator_run_cycles(emulator, 100000) == EMULATOR_OK);
     assert(log.length == 3);
-    assert(log.bytes[0] == 0xFF);   /* work RAM was blocked during DMA */
+    /* The LD reads 4 M-cycles after the write to FF46, when byte 2 is copied. */
+    assert(log.bytes[0] == 0x77);
     assert(log.bytes[1] == 0x5A);   /* OAM[0] */
     assert(log.bytes[2] == 0xA5);   /* OAM[159] */
 

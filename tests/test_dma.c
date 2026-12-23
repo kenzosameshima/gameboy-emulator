@@ -117,13 +117,18 @@ static void test_the_cpu_bus_is_taken(void)
     m_cycles(&m, 2);
     assert(dma_is_copying(&m.dma));
 
-    /* The source is work RAM, so the external bus is taken: ROM, work RAM,
-     * its echo and cartridge RAM are blocked, and OAM always is. */
-    assert(bus_read(&m.bus, 0x0000) == 0xFF);
-    assert(bus_read(&m.bus, 0xC000) == 0xFF);
-    assert(bus_read(&m.bus, 0xE000) == 0xFF);
-    assert(bus_read(&m.bus, 0xFE00) == 0xFF);
-    assert(bus_read(&m.bus, 0xA000) == 0xFF);
+    /* The source is work RAM, so the external bus is taken: reads of ROM, work
+     * RAM, its echo and cartridge RAM give the byte being copied, which moves
+     * on with the transfer. OAM always reads FF. */
+    for (unsigned i = 0; i < 3; i++) {
+        assert(bus_read(&m.bus, 0x0000) == (uint8_t)(3 * i + 1));
+        assert(bus_read(&m.bus, 0xC050) == (uint8_t)(3 * i + 1));
+        assert(bus_read(&m.bus, 0xE050) == (uint8_t)(3 * i + 1));
+        assert(bus_read(&m.bus, 0xA000) == (uint8_t)(3 * i + 1));
+        assert(bus_read(&m.bus, 0xFE00) == 0xFF);
+        m_cycles(&m, 1);
+        assert(m.ppu.oam[i] == (uint8_t)(3 * i + 1));
+    }
 
     /* Video RAM is on the other bus and stays reachable. */
     m.ppu.vram[0x10] = 0x6B;
@@ -137,10 +142,10 @@ static void test_the_cpu_bus_is_taken(void)
     assert(bus_read(&m.bus, INTERRUPT_FLAG_ADDRESS) == (INTERRUPT_TIMER | 0xE0));
     assert(bus_read(&m.bus, INTERRUPT_ENABLE_ADDRESS) == 0);
 
-    /* Writes to blocked areas are dropped. */
+    /* Writes to blocked areas do not reach them. */
     bus_write(&m.bus, 0xC000, 0xEE);
 
-    m_cycles(&m, 160);
+    m_cycles(&m, 157);
     assert(!dma_is_copying(&m.dma));
     assert(bus_read(&m.bus, 0xC000) == 1);
     assert(bus_read(&m.bus, 0x0000) == 0x40);
@@ -212,8 +217,14 @@ static void test_restart(void)
     assert(dma_is_copying(&m.dma));
     m_cycles(&m, 1);
     assert(dma_is_copying(&m.dma));
+
+    /* The byte of the write's own M-cycle is still of the old page. In the
+     * next one the CPU meets one of the new page, which OAM does not get. */
+    assert(m.ppu.oam[40] == (uint8_t)(3 * 40 + 1));
+    assert(bus_read(&m.bus, 0x0000) == (uint8_t)(0xFF - 41));
     m_cycles(&m, 1);
     assert(dma_is_copying(&m.dma));
+    assert(m.ppu.oam[41] == 0);
 
     /* The new transfer then runs its full 160 M-cycles. */
     m_cycles(&m, 159);
@@ -244,7 +255,8 @@ static void test_vram_source_blocks_only_vram(void)
     m_cycles(&m, 2);
     assert(dma_is_copying(&m.dma));
 
-    assert(bus_read(&m.bus, 0x8020) == 0xFF);   /* video bus: taken */
+    m.ppu.vram[0] = 0x5C;
+    assert(bus_read(&m.bus, 0x8020) == 0x5C);   /* video bus: taken */
     assert(bus_read(&m.bus, 0xFE00) == 0xFF);   /* OAM: always */
 
     assert(bus_read(&m.bus, 0x0000) == 0x40);   /* external bus: free */
@@ -262,6 +274,144 @@ static void test_vram_source_blocks_only_vram(void)
     test_machine_destroy(&m);
 }
 
+/* A machine whose DMA is about to copy byte 0x10 of `page`. */
+static void start_conflict(TestMachine *m, HardwareMode hardware, uint8_t page)
+{
+    machine_init(m);
+    m->hardware = hardware;
+
+    /* The byte copied is 5A for every source; C010 and D010 differ in the
+     * other tests, so they get it only as a source. */
+    m->cartridge.rom[0x0010] = 0x5A;
+    m->cartridge.rom[0x1010] = 0x5A;
+    m->ppu.vram[0x0010] = 0x5A;
+    bus_write(&m->bus, 0xC010, 0x5A);
+
+    bus_write(&m->bus, 0xC234, 0xC2);
+    bus_write(&m->bus, 0xD234, 0xD2);
+    m->cartridge.rom[0x0234] = 0x02;
+    m->ppu.vram[0x0234] = 0x82;
+
+    bus_write(&m->bus, DMA_ADDRESS, page);
+    m_cycles(m, 2 + 0x10);
+    assert(dma_is_copying(&m->dma));
+}
+
+/*
+ * What a read or write of the CPU gives and what OAM gets, for each bus and
+ * console (the rules of gambatte's oamdma_src*_busypop* and _busypush* ROMs).
+ */
+static void test_conflicts(void)
+{
+    static const struct {
+        bool cgb;
+        uint8_t page;
+        uint16_t address;
+        uint8_t read;           /* what the CPU reads */
+        uint8_t oam_read;       /* what OAM gets then */
+        uint8_t oam_written;    /* and if the CPU writes F0 instead */
+        uint16_t written;       /* where the F0 went, or 0 */
+    } cases[] = {
+        /* DMG: the cartridge and work RAM share the external bus. */
+        { false, 0x00, 0x0234, 0x5A, 0x5A, 0xF0, 0 },
+        { false, 0x00, 0xC234, 0x5A, 0x5A, 0xF0, 0 },
+        { false, 0x00, 0xE234, 0x5A, 0x5A, 0xF0, 0 },
+        { false, 0x00, 0x8234, 0x82, 0x5A, 0x5A, 0x8234 },
+        { false, 0x80, 0x8234, 0x5A, 0x5A, 0xF0, 0 },
+        { false, 0x80, 0xC234, 0xC2, 0x5A, 0x5A, 0xC234 },
+        { false, 0xC0, 0x0234, 0x5A, 0x5A, 0x50, 0 },
+        { false, 0xC0, 0xC234, 0x5A, 0x5A, 0x50, 0 },
+        { false, 0xE0, 0xC234, 0x5A, 0x5A, 0x50, 0 },
+
+        /* CGB: work RAM has its own bus, and answers with bit 12 of the
+         * source when the DMA reads the cartridge or from E000 up. */
+        { true, 0x00, 0x0234, 0x5A, 0x5A, 0xF0, 0 },
+        { true, 0x00, 0xC234, 0xC2, 0x5A, 0x5A, 0xC234 },
+        { true, 0x00, 0xD234, 0xC2, 0x5A, 0x5A, 0xC234 },
+        { true, 0x10, 0xC234, 0xD2, 0x5A, 0x5A, 0xD234 },
+        { true, 0x10, 0xE234, 0xD2, 0x5A, 0x5A, 0xD234 },
+        { true, 0x00, 0x8234, 0x82, 0x5A, 0x5A, 0x8234 },
+        { true, 0x80, 0x8234, 0x5A, 0x00, 0x00, 0 },
+        { true, 0x80, 0x0234, 0x02, 0x5A, 0x5A, 0 },
+        { true, 0x80, 0xC234, 0xC2, 0x5A, 0x5A, 0xC234 },
+        { true, 0xC0, 0x0234, 0x02, 0x5A, 0x5A, 0 },
+        { true, 0xC0, 0xC234, 0x5A, 0x5A, 0x5A, 0 },
+        { true, 0xC0, 0xF234, 0x5A, 0x5A, 0x5A, 0 },
+        { true, 0xE0, 0x0234, 0xFF, 0xFF, 0xF0, 0 },
+        { true, 0xE0, 0xD234, 0xC2, 0xFF, 0xFF, 0xC234 },
+        { true, 0xF0, 0xC234, 0xD2, 0xFF, 0xFF, 0xD234 }
+    };
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        /* A CGB in compatibility mode has the same buses. */
+        for (unsigned mode = 0; mode < (cases[i].cgb ? 2u : 1u); mode++) {
+            HardwareMode hardware = !cases[i].cgb ? HARDWARE_DMG
+                : mode == 0 ? HARDWARE_CGB : HARDWARE_CGB_COMPATIBILITY;
+            TestMachine m;
+
+            start_conflict(&m, hardware, cases[i].page);
+            assert(bus_read(&m.bus, cases[i].address) == cases[i].read);
+            m_cycles(&m, 1);
+            assert(m.ppu.oam[0x10] == cases[i].oam_read);
+            test_machine_destroy(&m);
+
+            start_conflict(&m, hardware, cases[i].page);
+            bus_write(&m.bus, cases[i].address, 0xF0);
+            m_cycles(&m, 160);
+            assert(!dma_is_copying(&m.dma));
+            assert(m.ppu.oam[0x10] == cases[i].oam_written);
+            assert(bus_read(&m.bus, 0xC234) ==
+                   (cases[i].written == 0xC234 ? 0xF0 : 0xC2));
+            assert(bus_read(&m.bus, 0xD234) ==
+                   (cases[i].written == 0xD234 ? 0xF0 : 0xD2));
+            assert(bus_read(&m.bus, 0x8234) ==
+                   (cases[i].written == 0x8234 ? 0xF0 : 0x82));
+            test_machine_destroy(&m);
+        }
+    }
+}
+
+/* A new bank comes too late for the byte of the M-cycle that selects it
+ * (gambatte oamdma_src8000_vrambankchange, _srcD000_wrambankchange). */
+static void test_bank_change(void)
+{
+    static const struct {
+        uint8_t page;
+        uint16_t select;
+        uint16_t source;
+        uint8_t first;
+        uint8_t second;
+    } cases[] = {
+        { 0x80, PPU_VBK_ADDRESS, 0x8000, 0, 1 },
+        { 0xD0, MEM_SVBK_ADDRESS, 0xD000, 2, 3 }
+    };
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        TestMachine m;
+
+        machine_init(&m);
+        m.hardware = HARDWARE_CGB;
+
+        for (uint16_t byte = 0; byte < 160; byte++) {
+            uint16_t address = (uint16_t)(cases[i].source + byte);
+
+            bus_write(&m.bus, cases[i].select, cases[i].second);
+            bus_write(&m.bus, address, 0x22);
+            bus_write(&m.bus, cases[i].select, cases[i].first);
+            bus_write(&m.bus, address, 0x11);
+        }
+
+        bus_write(&m.bus, DMA_ADDRESS, cases[i].page);
+        m_cycles(&m, 2 + 7);
+        bus_write(&m.bus, cases[i].select, cases[i].second);
+        m_cycles(&m, 2);
+        assert(m.ppu.oam[6] == 0x11);
+        assert(m.ppu.oam[7] == 0x11);
+        assert(m.ppu.oam[8] == 0x22);
+        test_machine_destroy(&m);
+    }
+}
+
 int main(void)
 {
     test_copies_one_byte_per_m_cycle();
@@ -270,6 +420,8 @@ int main(void)
     test_sources();
     test_restart();
     test_vram_source_blocks_only_vram();
+    test_conflicts();
+    test_bank_change();
 
     printf("OAM DMA tests passed!\n");
 

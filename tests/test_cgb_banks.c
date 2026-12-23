@@ -257,11 +257,12 @@ static void run_dma(TestMachine *m, uint8_t page)
 
 static void test_dma_reads_the_selected_work_ram_bank(void)
 {
-    static const uint8_t pages[] = { 0xD0, 0xF0 };     /* and through echo */
+    static const uint8_t pages[] = { 0xD0, 0xF0 };     /* the echo, on a DMG only */
 
     for (size_t i = 0; i < MACHINES; i++) {
         for (size_t p = 0; p < sizeof(pages); p++) {
             TestMachine m;
+            bool nothing = pages[p] == 0xF0 && hardware_is_cgb(machines[i]);
 
             machine_init(&m, machines[i]);
             write(&m, 0xD000, 0x11);
@@ -270,12 +271,13 @@ static void test_dma_reads_the_selected_work_ram_bank(void)
             run_dma(&m, pages[p]);
 
             /* Outside CGB mode there is one bank, written last with 66. */
-            assert(m.ppu.oam[0] == 0x66);
+            assert(m.ppu.oam[0] == (nothing ? 0xFF : 0x66));
 
             write(&m, SVBK, 1);
             run_dma(&m, pages[p]);
             assert(m.ppu.oam[0] ==
-                   (hardware_in_cgb_mode(machines[i]) ? 0x11 : 0x66));
+                   (nothing ? 0xFF
+                    : hardware_in_cgb_mode(machines[i]) ? 0x11 : 0x66));
 
             test_machine_destroy(&m);
         }
