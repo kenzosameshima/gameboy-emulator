@@ -1,6 +1,7 @@
 #ifndef INTERRUPTS_H
 #define INTERRUPTS_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #include <state_io.h>
@@ -30,9 +31,17 @@ typedef struct InterruptRegisters {
      * the set as each M-cycle begins.
      */
     uint8_t late;
+
+    /*
+     * Whether every request counts as late, as on a CGB. There a CPU in HALT
+     * samples before its M-cycle begins, and a DMG's in the middle of it
+     * (SameBoy, Core/sm83_cpu.c). That is what gambatte's halt/ ROMs show, and
+     * Mooneye's vblank_stat_intr-C. Part of the console, not of its state.
+     */
+    bool all_late;
 } InterruptRegisters;
 
-/* Initial state: IF = 0, IE = 0. IME lives in the CPU. */
+/* Initial state: IF = 0, IE = 0, on a DMG. IME lives in the CPU. */
 void interrupts_init(InterruptRegisters *interrupts);
 
 /* Hardware components raise interrupts through this call. */

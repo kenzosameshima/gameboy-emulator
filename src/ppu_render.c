@@ -21,7 +21,8 @@
  * 1 for OBP1 (Pan Docs, "Power Up Sequence", "Compatibility palettes").
  *
  * Sources for the CGB, by the names used below: Pan Docs (gbdev.io/pandocs),
- * and SameBoy, the emulator, Core/display.c.
+ * SameBoy, the emulator, Core/display.c, and the pictures of two sets of ROMs
+ * that were taken on a CPU CGB C: mealybug's (*_cgb_c.png) and AGE's m3-bg-*.
  */
 
 enum {
@@ -202,36 +203,75 @@ enum {
     FETCH_HIGH_AGE = 4,
 
     /*
-     * A fetch step takes 2 dots and reads in the second: LCDC (the map select
-     * for the number, the tile data select for the bytes), SCX (the tile
-     * column) and SCY are read 1 dot into their step. Registers take hold on
-     * the dot the write's M-cycle starts, so a write in the M-cycle starting
-     * at dot D is seen by the steps that begin at D - 1 or later (exactly that,
-     * for SCX and SCY: the mealybug m3_scx_high_5_bits and m3_scy_change
-     * pictures). The number of pixels to throw away and WX are read at fitted
-     * dots instead: the first from SCX 3 dots after the start of drawing (82
-     * to 85 fit m3_scx_low_3_bits), and WX is compared one dot earlier than
-     * the pixel's own dot (the m3_wx_*_change pictures).
+     * The number of pixels to throw away and WX are read at fitted dots: the
+     * first from SCX 3 dots after the start of drawing (82 to 85 fit
+     * m3_scx_low_3_bits), and WX is compared one dot earlier than the pixel's
+     * own dot (the m3_wx_*_change pictures).
      */
-    STEP_READ_DOT = 1,
     SCX_DISCARD_READ_DOT = 3,
     WX_COMPARE_LAG = 1,
 
     /*
      * The shifter starts 4 dots after drawing does. While a sprite waits for
      * the fetcher, LCDC is read 1 dot ahead of each dot, as the fetcher's
-     * steps read it, and the OBJ layer off drops the sprite. The sprite's
-     * fetch reads the sprite size (LCDC bit 2) for the low byte of its row 4
-     * dots in and for the high byte 6 dots in. Fitted to the mealybug
-     * m3_lcdc_obj_en_change_variant (exactly 1) and m3_lcdc_obj_size_change*
-     * pictures (3 or 4 for the low byte, exactly 6 for the high one).
+     * steps read it on a DMG, and the OBJ layer off drops the sprite there.
+     * Fitted to the mealybug m3_lcdc_obj_en_change_variant (exactly 1).
      */
     SHIFT_START_DOT = 84,
     SPRITE_FETCH_DOTS = 6,
-    OBJ_ENABLE_DELAY = 1,
-    SPRITE_LOW_READ_DOT = 4,
-    SPRITE_HIGH_READ_DOT = 6
+    OBJ_ENABLE_DELAY = 1
 };
+
+/*
+ * When a console's renderer reads the registers. Together with the dot a write
+ * takes hold at (ppu_write_delay() in ppu.c) this is all that tells the two
+ * apart in time.
+ */
+typedef struct RenderTiming {
+    /* Into a fetch step of 2 dots: LCDC (the map select for the number, the
+     * tile data select for the bytes), SCX (the tile column) and SCY. */
+    uint8_t step_read_dot;
+
+    /* After the dot of the line's first pixel: the BG and OBJ enable bits. The
+     * other pixels read them at their own dot, and all do the palettes. */
+    uint8_t first_pixel_delay;
+
+    /* Into a sprite's fetch: the sprite size (LCDC bit 2), once for each of
+     * the two bytes of its row. */
+    uint8_t sprite_low_read_dot;
+    uint8_t sprite_high_read_dot;
+
+    /* Whether a sprite is fetched, and so stops the pixels, with the OBJ layer
+     * off. It never shows then. */
+    bool fetches_hidden_sprites;
+} RenderTiming;
+
+/*
+ * DMG, fitted to mealybug's DMG pictures:
+ *   step_read_dot      exactly 1 for SCX and SCY (m3_scx_high_5_bits and
+ *                      m3_scy_change)
+ *   first_pixel_delay  m3_lcdc_bg_en_change and m3_lcdc_obj_en_change
+ *   sprite reads       m3_lcdc_obj_size_change*: 3 or 4 for the low byte,
+ *                      exactly 6 for the high one
+ *
+ * CGB, from mealybug's CGB pictures. A write takes hold a dot later than on a
+ * DMG, so these dots are one of the two halves of what they show:
+ *   step_read_dot      the bg_map, win_map, scx_high_5_bits and scy ones, each
+ *                      with its second version; SameBoy too
+ *   first_pixel_delay  m3_lcdc_bg_en_change*, m3_lcdc_obj_en_change*
+ *   sprite reads       m3_lcdc_obj_size_change*: exactly 2 for the low byte, 4
+ *                      or 5 for the high one; SameBoy has them 2 dots apart
+ *   hidden sprites     SameBoy, and two of gambatte's sprites/ ROMs
+ */
+static const RenderTiming render_timing[2] = {
+    { 1, 1, 4, 6, false },
+    { 0, 0, 2, 4, true }
+};
+
+static const RenderTiming *ppu_render_timing(const Ppu *ppu)
+{
+    return &render_timing[hardware_is_cgb(*ppu->hardware)];
+}
 
 typedef struct Fetcher {
     bool window;        /* fetching the window's tiles, not the background's */
@@ -243,6 +283,7 @@ typedef struct Fetcher {
     uint8_t attributes; /* read with the number; 0 outside CGB mode */
     uint8_t low;
     uint8_t high;
+    uint8_t unsigned_byte;  /* see cgb_tile_byte() */
 } Fetcher;
 
 /* VRAM offset of one row's byte of a background or window tile. */
@@ -262,14 +303,22 @@ static size_t tile_row_address(
 }
 
 /*
+ * For the functions that take `is_cgb` and run for every dot of a line. They
+ * are compiled into run_line() twice, once for each console, so that a DMG
+ * does not spend time on what only a CGB does.
+ */
+#define PER_CONSOLE [[gnu::always_inline]]
+
+/*
  * Reads the number of the tile being fetched, and in CGB mode its attributes,
  * which are at the same place in VRAM bank 1 and read at the same time
  * (SameBoy). `pixel` is the screen column its first pixel is for, which
  * matters when the window turns out to be off: the background goes on from the
  * tile at that column.
  */
-static void fetch_tile_number(
+PER_CONSOLE static inline void fetch_tile_number(
     const Ppu *ppu,
+    bool is_cgb,
     Fetcher *fetcher,
     unsigned dot,
     int pixel
@@ -289,6 +338,16 @@ static void fetch_tile_number(
     size_t map =
         (lcdc & map_select) != 0 ? TILEMAP_HIGH_OFFSET : TILEMAP_LOW_OFFSET;
     unsigned column = fetcher->window ? fetcher->tile : (scx >> 3) + fetcher->tile;
+
+    /*
+     * A DMG counts tiles from SCX / 8. A CGB adds the pixel's column to the
+     * whole of SCX each time, so a change of its low 3 bits during the line can
+     * move it to another tile too (SameBoy; AGE's four m3-bg-scx pictures).
+     */
+    if (is_cgb && !fetcher->window && fetcher->tile > 0) {
+        column = (scx + (unsigned)pixel) / 8;
+    }
+
     unsigned y = fetcher->window
         ? fetcher->window_row
         : (unsigned)(ppu->ly + ppu_register_at(ppu, PPU_LOGGED_SCY, dot)) & 0xFF;
@@ -301,10 +360,44 @@ static void fetch_tile_number(
         ? ppu->vram[PPU_VRAM_SIZE + entry] : 0;
 }
 
-/* Reads one byte (0 low, 1 high) of the tile being fetched. */
-static uint8_t fetch_tile_byte(
+/*
+ * What a CGB's fetcher gets for a byte of a tile when `dot` is the one that
+ * puts its address out. The data comes a dot later, and if LCDC bit 4, which
+ * is part of the address, changes in that dot, it is not the tile's:
+ *
+ *   from 1 to 0   the tile's number, if that is below 80
+ *   from 0 to 1   the byte VRAM gave last with the bit set, be it a tile's or
+ *                 a sprite's, on this line or an earlier one
+ *
+ * All four mealybug m3_lcdc_tile_sel*_change pictures need both; two of them
+ * need the byte kept from the line before. SameBoy has much the same.
+ */
+static uint8_t cgb_tile_byte(
     const Ppu *ppu,
-    const Fetcher *fetcher,
+    Fetcher *fetcher,
+    unsigned dot,
+    uint8_t lcdc,
+    uint8_t byte
+)
+{
+    bool now = (lcdc & PPU_LCDC_TILE_DATA_UNSIGNED) != 0;
+    bool next = (ppu_register_at(ppu, PPU_LOGGED_LCDC, dot + 1) &
+                 PPU_LCDC_TILE_DATA_UNSIGNED) != 0;
+
+    if (!now) {
+        return next ? fetcher->unsigned_byte : byte;
+    }
+
+    fetcher->unsigned_byte = byte;
+
+    return !next && fetcher->number < 0x80 ? fetcher->number : byte;
+}
+
+/* Reads one byte (0 low, 1 high) of the tile being fetched. */
+PER_CONSOLE static inline uint8_t fetch_tile_byte(
+    const Ppu *ppu,
+    bool is_cgb,
+    Fetcher *fetcher,
     unsigned dot,
     unsigned byte
 )
@@ -322,7 +415,10 @@ static uint8_t fetch_tile_byte(
 
     uint8_t lcdc = ppu_register_at(ppu, PPU_LOGGED_LCDC, dot);
 
-    return ppu->vram[bank + tile_row_address(lcdc, fetcher->number, row, byte)];
+    uint8_t value =
+        ppu->vram[bank + tile_row_address(lcdc, fetcher->number, row, byte)];
+
+    return is_cgb ? cgb_tile_byte(ppu, fetcher, dot, lcdc, value) : value;
 }
 
 /* The bits of a byte in the opposite order. */
@@ -364,20 +460,25 @@ static void push_tile(const Fetcher *fetcher, uint8_t fifo[FIFO_PIXELS])
     }
 }
 
-/* Does the step of the fetch in progress that falls on this dot, if any. */
-static void fetch_step(
+/*
+ * Does the step of the fetch in progress that falls on this dot, if any.
+ */
+PER_CONSOLE static inline void fetch_step(
     const Ppu *ppu,
+    bool is_cgb,
     Fetcher *fetcher,
     unsigned dot,
     int pixel
 )
 {
+    unsigned read_dot = dot + render_timing[is_cgb].step_read_dot;
+
     if (fetcher->age == FETCH_NUMBER_AGE) {
-        fetch_tile_number(ppu, fetcher, dot + STEP_READ_DOT, pixel);
+        fetch_tile_number(ppu, is_cgb, fetcher, read_dot, pixel);
     } else if (fetcher->age == FETCH_LOW_AGE) {
-        fetcher->low = fetch_tile_byte(ppu, fetcher, dot + STEP_READ_DOT, 0);
+        fetcher->low = fetch_tile_byte(ppu, is_cgb, fetcher, read_dot, 0);
     } else if (fetcher->age == FETCH_HIGH_AGE) {
-        fetcher->high = fetch_tile_byte(ppu, fetcher, dot + STEP_READ_DOT, 1);
+        fetcher->high = fetch_tile_byte(ppu, is_cgb, fetcher, read_dot, 1);
     }
 
     fetcher->age++;
@@ -424,26 +525,65 @@ static WindowMatch window_match(
 }
 
 /*
+ * Reads one byte (0 low, 1 high) of the sprite's row on this line, with the
+ * sprite size (LCDC bit 2) as it is at `dot`, when the fetch reads that byte.
+ * A size change between the two reads mixes rows, or tiles, of the sprite.
+ */
+static uint8_t sprite_row_byte(
+    const Ppu *ppu,
+    const LineSprite *sprite,
+    unsigned dot,
+    unsigned byte
+)
+{
+    unsigned height =
+        (ppu_register_at(ppu, PPU_LOGGED_LCDC, dot) & PPU_LCDC_OBJ_TALL) != 0
+            ? 16 : 8;
+    unsigned row = sprite->row;
+    uint8_t tile_number = sprite->tile;
+    size_t bank = hardware_in_cgb_mode(*ppu->hardware) &&
+                  (sprite->flags & SPRITE_BANK_1) != 0 ? PPU_VRAM_SIZE : 0;
+
+    if ((sprite->flags & SPRITE_Y_FLIP) != 0) {
+        row = (height - 1 - row) & (height - 1);
+    }
+
+    row &= height - 1;
+
+    if (height == 16) {
+        /* A tall sprite is two consecutive tiles; bit 0 is ignored. */
+        tile_number = (uint8_t)((tile_number & 0xFE) | (row >= 8 ? 1 : 0));
+    }
+
+    return ppu->vram[
+        bank + (size_t)tile_number * TILE_BYTES + (row % 8) * 2 + byte
+    ];
+}
+
+/*
  * Runs the fetcher and the FIFO over the line. Fills `pixels` with the
  * background or window pixel in each column (see PIXEL_COLOR) and `dots` with
  * the dot each one comes out at, and for each sprite whether it was fetched
- * and the dot its fetch began. Returns how many times the window started.
+ * and the dot its fetch began. `unsigned_byte` goes from line to line (see
+ * cgb_tile_byte()). Returns how many times the window started.
  */
-static unsigned run_fifo(
+PER_CONSOLE static inline unsigned run_fifo(
     const Ppu *ppu,
+    bool is_cgb,
     uint8_t lcdc,
     const LineSprite sprites[SPRITES_PER_LINE],
     unsigned sprite_count,
     bool fetched[SPRITES_PER_LINE],
     unsigned fetch_dots[SPRITES_PER_LINE],
     uint8_t pixels[PPU_SCREEN_WIDTH],
-    unsigned dots[PPU_SCREEN_WIDTH]
+    unsigned dots[PPU_SCREEN_WIDTH],
+    uint8_t *unsigned_byte
 )
 {
     /* The 8 pixels shifted out before tile 0 are never shown. */
     uint8_t fifo[FIFO_PIXELS] = {0};
     unsigned size = FIFO_PIXELS;
-    Fetcher fetcher = {0};
+    Fetcher fetcher = { .unsigned_byte = *unsigned_byte };
     const unsigned fine_scroll =
         ppu_register_at(ppu, PPU_LOGGED_SCX,
                         DRAW_START_DOT + SCX_DISCARD_READ_DOT) & 7;
@@ -460,8 +600,7 @@ static unsigned run_fifo(
     const bool layers_on = (lcdc & PPU_LCDC_BG_ENABLE) != 0 ||
                            hardware_in_cgb_mode(*ppu->hardware);
     const bool window_line = layers_on && ppu->ly >= ppu->wy;
-    /* Read once: the compiler cannot tell that it stays the same. */
-    const bool is_cgb = hardware_is_cgb(*ppu->hardware);
+    const RenderTiming *timing = &render_timing[is_cgb];
     bool window_deferred = false;
     unsigned window_starts = 0;
 
@@ -480,7 +619,7 @@ static unsigned run_fifo(
             since_push = 0;
         }
 
-        fetch_step(ppu, &fetcher, dot,
+        fetch_step(ppu, is_cgb, &fetcher, dot,
                    (int)(position + size) - SPRITE_X_OFFSET);
         since_push++;
 
@@ -523,7 +662,8 @@ static unsigned run_fifo(
             if (match == WINDOW_MATCH_START) {
                 fetcher = (Fetcher){
                     .window = true,
-                    .window_row = (uint8_t)(ppu->window_line + window_starts)
+                    .window_row = (uint8_t)(ppu->window_line + window_starts),
+                    .unsigned_byte = fetcher.unsigned_byte
                 };
                 window_starts++;
                 size = 0;
@@ -531,7 +671,7 @@ static unsigned run_fifo(
                 /* With WX 0, SCX mod 8 above 0 makes it start 1 dot later (the
                  * source of mealybug m3_window_timing_wx_0 says so). */
                 if (position != 1 || fine_scroll == 0) {
-                    fetch_step(ppu, &fetcher, dot, 0);
+                    fetch_step(ppu, is_cgb, &fetcher, dot, 0);
                 }
 
                 continue;
@@ -541,8 +681,9 @@ static unsigned run_fifo(
         /*
          * When the position reaches a sprite, its fetch waits for the fetcher
          * to have the next tile, then takes this dot and 5 more with
-         * everything frozen. If the OBJ layer is off at any dot before the
-         * fetch begins, the sprite is dropped and the pixels go on at once.
+         * everything frozen. On a DMG, if the OBJ layer is off at any dot
+         * before the fetch begins, the sprite is dropped and the pixels go on
+         * at once.
          */
         for (;;) {
             if (!sprite_waiting) {
@@ -554,7 +695,8 @@ static unsigned run_fifo(
                 sprite_waiting = true;
             }
 
-            if ((ppu_register_at(ppu, PPU_LOGGED_LCDC,
+            if (timing->fetches_hidden_sprites ||
+                (ppu_register_at(ppu, PPU_LOGGED_LCDC,
                                  dot + OBJ_ENABLE_DELAY) &
                  PPU_LCDC_OBJ_ENABLE) != 0) {
                 break;
@@ -566,6 +708,12 @@ static unsigned run_fifo(
 
         if (sprite_waiting) {
             if (since_push >= FETCH_DOTS) {
+                if (is_cgb) {
+                    fetcher.unsigned_byte = sprite_row_byte(
+                        ppu, &sprites[next_sprite],
+                        dot + timing->sprite_high_read_dot, 1);
+                }
+
                 fetched[next_sprite] = true;
                 fetch_dots[next_sprite++] = dot;
                 sprite_waiting = false;
@@ -605,53 +753,16 @@ static unsigned run_fifo(
         }
     }
 
+    *unsigned_byte = fetcher.unsigned_byte;
+
     return window_starts;
 }
 
-/*
- * The BG and OBJ enable bits of LCDC are read at the pixel's own dot, except
- * for the first pixel of the line, which reads them 1 dot later. (The palettes
- * are not affected.) Fitted to m3_lcdc_bg_en_change and m3_lcdc_obj_en_change.
- */
-static unsigned enable_delay(unsigned x)
+/* How long after the dot of the pixel in column `x` its BG and OBJ enable bits
+ * are read. */
+static unsigned enable_delay(const RenderTiming *timing, unsigned x)
 {
-    return x == 0 ? 1 : 0;
-}
-
-/*
- * Reads one byte (0 low, 1 high) of the sprite's row on this line, with the
- * sprite size (LCDC bit 2) as it is at `dot`, when the fetch reads that byte.
- * A size change between the two reads mixes rows, or tiles, of the sprite.
- */
-static uint8_t sprite_row_byte(
-    const Ppu *ppu,
-    const LineSprite *sprite,
-    unsigned dot,
-    unsigned byte
-)
-{
-    unsigned height =
-        (ppu_register_at(ppu, PPU_LOGGED_LCDC, dot) & PPU_LCDC_OBJ_TALL) != 0
-            ? 16 : 8;
-    unsigned row = sprite->row;
-    uint8_t tile_number = sprite->tile;
-    size_t bank = hardware_in_cgb_mode(*ppu->hardware) &&
-                  (sprite->flags & SPRITE_BANK_1) != 0 ? PPU_VRAM_SIZE : 0;
-
-    if ((sprite->flags & SPRITE_Y_FLIP) != 0) {
-        row = (height - 1 - row) & (height - 1);
-    }
-
-    row &= height - 1;
-
-    if (height == 16) {
-        /* A tall sprite is two consecutive tiles; bit 0 is ignored. */
-        tile_number = (uint8_t)((tile_number & 0xFE) | (row >= 8 ? 1 : 0));
-    }
-
-    return ppu->vram[
-        bank + (size_t)tile_number * TILE_BYTES + (row % 8) * 2 + byte
-    ];
+    return x == 0 ? timing->first_pixel_delay : 0;
 }
 
 /*
@@ -740,6 +851,7 @@ static void render_sprites(
     uint16_t *line
 )
 {
+    const RenderTiming *timing = ppu_render_timing(ppu);
     bool claimed[PPU_SCREEN_WIDTH] = {false};
     uint8_t order[SPRITES_PER_LINE] = {0};
 
@@ -753,10 +865,10 @@ static void render_sprites(
             continue;
         }
 
-        uint8_t low = sprite_row_byte(ppu, sprite,
-                                      fetch_dots[i] + SPRITE_LOW_READ_DOT, 0);
-        uint8_t high = sprite_row_byte(ppu, sprite,
-                                       fetch_dots[i] + SPRITE_HIGH_READ_DOT, 1);
+        uint8_t low = sprite_row_byte(
+            ppu, sprite, fetch_dots[i] + timing->sprite_low_read_dot, 0);
+        uint8_t high = sprite_row_byte(
+            ppu, sprite, fetch_dots[i] + timing->sprite_high_read_dot, 1);
 
         for (unsigned column = 0; column < 8; column++) {
             int x = sprite->x + (int)column;
@@ -767,8 +879,9 @@ static void render_sprites(
 
             /* The OBJ layer and the palette are those at the pixel's dot. */
             unsigned dot = dots[x];
-            uint8_t lcdc = ppu_register_at(ppu, PPU_LOGGED_LCDC,
-                                           dot + enable_delay((unsigned)x));
+            uint8_t lcdc = ppu_register_at(
+                ppu, PPU_LOGGED_LCDC,
+                dot + enable_delay(timing, (unsigned)x));
 
             if ((lcdc & PPU_LCDC_OBJ_ENABLE) == 0) {
                 continue;
@@ -807,24 +920,29 @@ typedef struct LineRun {
     uint8_t pixels[PPU_SCREEN_WIDTH];
     unsigned dots[PPU_SCREEN_WIDTH];
     unsigned window_starts;
+    uint8_t unsigned_byte;
 } LineRun;
 
 /*
  * The line's sprites are picked at the start of drawing; the background and
- * window tiles are read as the fetcher gets to them, and each sprite is
- * fetched, and stops the pixels, only if the OBJ layer is on when its turn
+ * window tiles are read as the fetcher gets to them, and on a DMG each sprite
+ * is fetched, and stops the pixels, only if the OBJ layer is on when its turn
  * comes.
  */
 static void run_line(const Ppu *ppu, LineRun *run)
 {
+    bool is_cgb = hardware_is_cgb(*ppu->hardware);
     uint8_t lcdc = ppu_register_at(ppu, PPU_LOGGED_LCDC, DRAW_START_DOT);
 
-    *run = (LineRun){0};
+    *run = (LineRun){ .unsigned_byte = ppu->unsigned_tile_byte };
     run->sprite_count = select_sprites(ppu, lcdc, run->sprites);
-    run->window_starts = run_fifo(
-        ppu, lcdc, run->sprites, run->sprite_count, run->fetched,
-        run->fetch_dots, run->pixels, run->dots
-    );
+    run->window_starts = is_cgb
+        ? run_fifo(ppu, true, lcdc, run->sprites, run->sprite_count,
+                   run->fetched, run->fetch_dots, run->pixels, run->dots,
+                   &run->unsigned_byte)
+        : run_fifo(ppu, false, lcdc, run->sprites, run->sprite_count,
+                   run->fetched, run->fetch_dots, run->pixels, run->dots,
+                   &run->unsigned_byte);
 }
 
 /*
@@ -850,7 +968,8 @@ static uint16_t background_pixel(
     }
 
     uint8_t lcdc = ppu_register_at(ppu, PPU_LOGGED_LCDC,
-                                   dot + enable_delay(x));
+                                   dot + enable_delay(ppu_render_timing(ppu),
+                                                      x));
     uint8_t shade = (lcdc & PPU_LCDC_BG_ENABLE) != 0
         ? palette_shade(ppu_register_at(ppu, PPU_LOGGED_BGP, dot), pixel)
         : 0;
@@ -872,6 +991,7 @@ void ppu_render_scanline(Ppu *ppu)
     uint16_t *line = &ppu->framebuffer[ppu->ly * PPU_SCREEN_WIDTH];
 
     run_line(ppu, &run);
+    ppu->unsigned_tile_byte = run.unsigned_byte;
 
     const HardwareMode mode = *ppu->hardware;
 

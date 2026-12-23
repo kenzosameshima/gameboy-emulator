@@ -360,8 +360,9 @@ static uint8_t read_register(uint8_t cgb_flag, uint8_t low_address,
         0x3E, 0x81, 0xE0, 0x02,     /* start the transfer */
         0x18, 0xFE                  /* spin */
     };
-    uint8_t code[64] = {0};
+    static uint8_t code[1200];
 
+    memset(code, 0, sizeof(code));
     assert(nops + sizeof(read) <= sizeof(code));
     memcpy(code + nops, read, sizeof(read));
     clear_rom(cgb_flag);
@@ -507,6 +508,31 @@ static void test_div(void)
     assert(read_register(CGB_FLAG_NONE, 0x04, 27) == 0x27);
 }
 
+/*
+ * What gambatte's ROMs read at the start of CGB mode on a CPU CGB C. Theirs
+ * have two jumps before the NOPs, 8 M-cycles, where the ROMs here have a NOP
+ * and a jump, 5, so 3 NOPs more give the same moment.
+ */
+static void test_time_at_entry_in_cgb_mode(void)
+{
+    static const struct {
+        uint8_t address;
+        size_t nops;
+        uint8_t value;
+    } reads[] = {
+        { 0x04, 13 + 3, 0x1E },         /* div/start_inc_1 */
+        { 0x04, 14 + 3, 0x1F },         /* div/start_inc_2 */
+        { 0x44, 0 + 3, 0x90 },          /* display_startstate/ly */
+        { 0x41, 1151 + 3, 0x87 },       /* display_startstate/stat_1 */
+        { 0x41, 1152 + 3, 0x84 }        /* display_startstate/stat_2 */
+    };
+
+    for (size_t i = 0; i < sizeof(reads) / sizeof(reads[0]); i++) {
+        assert(read_register(CGB_FLAG_ONLY, reads[i].address, reads[i].nops)
+               == reads[i].value);
+    }
+}
+
 int main(void)
 {
     test_default_is_auto();
@@ -521,6 +547,7 @@ int main(void)
     test_boot_note();
     test_palette_memory();
     test_div();
+    test_time_at_entry_in_cgb_mode();
 
     assert(remove(rom_path) == 0);
     printf("Emulator model tests passed!\n");

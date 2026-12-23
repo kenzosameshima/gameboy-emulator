@@ -770,7 +770,7 @@ static void run_ppu_to(unsigned ly, unsigned dot)
  * The most writes a line can take. One instruction writes every 2 M-cycles at
  * best, here 4 dots, but LD [a16],SP writes in two M-cycles running: a line
  * that starts with those has 2 writes and then 113 more in its other 226
- * M-cycles. Each is to a palette, which logs two entries.
+ * M-cycles.
  */
 static void test_log_holds_a_line_of_writes(void)
 {
@@ -788,9 +788,9 @@ static void test_log_holds_a_line_of_writes(void)
     }
 
     assert(ppu.ly == 1 && ppu.line_dot == 454);
-    assert(ppu.write_count == 2 * 115);
-    assert(ppu.writes[2 * 115 - 1].dot == 454);
-    assert(ppu.writes[2 * 115 - 1].value == 113);
+    assert(ppu.write_count == 115);
+    assert(ppu.writes[115 - 1].dot == 454);
+    assert(ppu.writes[115 - 1].value == 113);
 }
 
 /* 42 palette writes on a line, and then one that shows: SCY moves the rest of

@@ -3,8 +3,4 @@
 # exits 1 only for a failure that is not listed here, and reports listed ROMs
 # that now pass: delete their lines.
 #
-# 85 of 86 ROMs pass.
-
-# On a CGB the mode 2 STAT interrupt of line 144 comes one M-cycle before the
-# VBlank interrupt. The PPU still has the DMG's timing.
-misc/ppu/vblank_stat_intr-C.gb
+# All 86 ROMs pass.

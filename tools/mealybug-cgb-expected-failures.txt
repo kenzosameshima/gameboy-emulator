@@ -1,0 +1,6 @@
+# mealybug tearoom PPU tests whose picture of a Game Boy Color with a CPU CGB C
+# this emulator does not match, one path per line relative to the collection.
+# tools/testroms.sh mealybug-cgb exits 1 only for a failure that is not listed
+# here, and reports listed ROMs that now pass: delete their lines.
+#
+# All 27 ROMs pass.

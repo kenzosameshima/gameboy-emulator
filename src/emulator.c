@@ -164,6 +164,7 @@ static void emulator_reset(Emulator *emulator)
 
     /* The boot ROM leaves with the first VBlank still pending. */
     interrupts_request(&emulator->interrupts, INTERRUPT_VBLANK);
+    emulator->interrupts.all_late = hardware_is_cgb(emulator->hardware);
 
     timer_init(&emulator->timer, &emulator->interrupts);
     timer_power_on(&emulator->timer);

@@ -16,8 +16,8 @@
  *   gambatte     the emulator's test ROMs, in the same collection. The ones
  *                used here were checked on a CPU CGB C, in CGB mode
  *
- * The PPU keeps the DMG's position in the frame: Pan Docs says that LY and
- * STAT depend on the header, and the Mooneye ROMs skip them.
+ * In compatibility mode the PPU keeps the DMG's position in the frame: Pan Docs
+ * says that LY and STAT depend on the header, and the Mooneye ROMs skip them.
  */
 
 enum {
@@ -28,10 +28,16 @@ enum {
      *
      * How long the boot ROM runs depends on the header (Pan Docs gives no
      * value for that reason), so this is exact only for headers like that
-     * ROM's: compatibility mode, not published by Nintendo. No source gives a
-     * measured value for CGB mode, which starts with this one too.
+     * ROM's: compatibility mode, not published by Nintendo.
      */
-    CGB_BOOT_DIVIDER = 0x2678,
+    COMPATIBILITY_BOOT_DIVIDER = 0x2678,
+
+    /*
+     * From gambatte's div/start_inc_1 and _2: DIV turns 1F between the 23rd and
+     * the 24th M-cycle after the entry point, so the counter was 1F00 - 24 * 4.
+     * That emulator starts with this value too (initstate.cpp).
+     */
+    CGB_BOOT_DIVIDER = 0x1EA0,
 
     HEADER_TITLE = 0x0134,
     HEADER_TITLE_SIZE = 16,
@@ -165,6 +171,9 @@ void emulator_apply_cgb_boot_state(Emulator *emulator)
         registers->l = 0x0D;
 
         /* P1 stays CF (Pan Docs): this path never writes it (disassembly). */
+
+        emulator->timer.divider = CGB_BOOT_DIVIDER;
+        ppu_enter_cgb_boot_phase(&emulator->ppu);
     } else {
         uint8_t checksum = title_checksum(emulator);
 
@@ -187,11 +196,11 @@ void emulator_apply_cgb_boot_state(Emulator *emulator)
          * player can pick colours with the buttons, and the boot ROM leaves
          * them like this each time it has read them (disassembly). */
         joypad_write(&emulator->joypad, 0x30);
+
+        emulator->timer.divider = COMPATIBILITY_BOOT_DIVIDER;
     }
 
     load_boot_palettes(&emulator->ppu, emulator->hardware);
-
-    emulator->timer.divider = CGB_BOOT_DIVIDER;
 
     /* Pan Docs. Mooneye's boot_hwio-C has 00 too, but does not check it. */
     emulator->dma.register_value = 0x00;

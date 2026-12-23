@@ -23,6 +23,10 @@
 #               cgb-acid2 for CGB mode, and dmg-acid2 for compatibility mode
 #               with the colours the boot ROM gives a game it does not know.
 #               Every colour must match exactly. Runner: build/screen_test.
+#   mealybug-cgb  the mealybug PPU tests that have a picture of a CPU CGB C, on
+#               that model. The ROMs have no CGB flag, so they show
+#               compatibility mode. Every colour must match exactly.
+#               Runner: build/screen_test.
 #   blargg-cgb  Blargg's ROMs for a Game Boy Color, compared with their CGB
 #               pictures: interrupt_time, which measures how long an interrupt
 #               takes at both CPU speeds and so needs the speed switch, and
@@ -34,7 +38,8 @@
 #               (hdma_during_halt-C). They send their verdict over the serial
 #               port as the Mooneye ROMs do. Runner: build/rom_test.
 #
-# All suites but cgb-acid2, blargg-cgb and mealybug-dma run on a DMG.
+# The suites with cgb in the name and mealybug-dma run on a Game Boy Color, the
+# others on a DMG.
 #
 # The collection is downloaded once into roms/testroms/ (ignored by git), from
 # a fixed release and checked against a SHA-256, so every run sees the same
@@ -76,6 +81,11 @@ case "$suite_name" in
         rom_dirs=(mealybug-tearoom-tests)
         runner="${runner:-$root/build/screen_test}"
         ;;
+    mealybug-cgb)
+        rom_dirs=(mealybug-tearoom-tests)
+        runner="${runner:-$root/build/screen_test}"
+        model=cgb
+        ;;
     blargg)
         rom_dirs=(blargg)
         runner="${runner:-$root/build/screen_test}"
@@ -96,7 +106,7 @@ case "$suite_name" in
         model=cgb
         ;;
     *)
-        echo "Usage: $0 microtest|mealybug|blargg|cgb-acid2|blargg-cgb|mealybug-dma [runner binary]" >&2
+        echo "Usage: $0 microtest|mealybug|mealybug-cgb|blargg|cgb-acid2|blargg-cgb|mealybug-dma [runner binary]" >&2
         exit 2
         ;;
 esac
@@ -175,6 +185,12 @@ list_roms() {
                 [ -f "$ref" ] || ref="${base}_dmg_b.png"
                 # Tests for the CGB alone have no DMG screenshot.
                 [ -f "$ref" ] && echo "$rom|$ref|"
+            done
+            ;;
+        mealybug-cgb)
+            local ref
+            for ref in "$release/mealybug-tearoom-tests"/ppu/*_cgb_c.png; do
+                echo "${ref%_cgb_c.png}.gb|$ref|"
             done
             ;;
         blargg)

@@ -1,0 +1,575 @@
+/*
+ * What a CGB does a few dots off from a DMG: when a write to a PPU register
+ * takes hold during drawing, what the fetchers do that a DMG's do not, when
+ * palette memory is closed, the STAT write and the end of HALT.
+ *
+ * The dots are worked out by hand from the pictures and verdicts of ROMs that
+ * were checked on a console with a CPU CGB C, named at each test: mealybug
+ * tearoom (the *_cgb_c.png pictures), AGE and gambatte. Without scrolling and
+ * sprites, pixel x comes out at dot 92 + x, and the fetch of the tile for
+ * columns 8 to 15 begins at dot 92, with 2 dots for each of its three steps:
+ * the number, the low byte and the high byte.
+ */
+
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "../src/emulator_internal.h"
+#include "test_util.h"
+
+enum {
+    MAP_LOW = 0x1800,
+    MAP_HIGH = 0x1C00,
+    MAP_COLUMNS = 32,
+
+    LCD = PPU_LCDC_LCD_ENABLE,
+    BG_ON = PPU_LCDC_BG_ENABLE,
+    OBJ_ON = PPU_LCDC_OBJ_ENABLE,
+    OBJ_TALL = PPU_LCDC_OBJ_TALL,
+    BG_MAP_HIGH = PPU_LCDC_BG_MAP_HIGH,
+    TILES_8000 = PPU_LCDC_TILE_DATA_UNSIGNED,
+    WINDOW_ON = PPU_LCDC_WINDOW_ENABLE,
+
+    IDENTITY = 0xE4,
+    BLANK = 0,          /* a tile of color 0 */
+    SOLID = 1,          /* a tile of color 3 */
+
+    DRAWING_END = 80 + 172
+};
+
+static Ppu ppu;
+static InterruptRegisters interrupts;
+static HardwareMode hardware;
+static SpeedSwitch speed;
+
+static void write(uint16_t address, uint8_t value)
+{
+    ppu_write(&ppu, address, value);
+}
+
+/* The LCD off, both kinds of palette memory with a colour for each number that
+ * is the number itself, and tiles BLANK and SOLID. */
+static void begin(HardwareMode mode, bool doubled)
+{
+    hardware = mode;
+    interrupts_init(&interrupts);
+    speed_init(&speed, &hardware);
+    speed.doubled = doubled;
+    ppu_init(&ppu, &interrupts, &hardware, &speed);
+    write(PPU_LCDC_ADDRESS, 0x00);
+    write(PPU_BGP_ADDRESS, IDENTITY);
+    write(PPU_OBP0_ADDRESS, IDENTITY);
+
+    for (unsigned color = 0; color < 4; color++) {
+        ppu.bg_palettes[color * 2] = (uint8_t)color;
+        ppu.obj_palettes[color * 2] = (uint8_t)color;
+    }
+
+    memset(ppu.vram + SOLID * 16, 0xFF, 16);
+}
+
+static void run_to(unsigned ly, unsigned dot)
+{
+    while (ppu.ly != ly || ppu.line_dot != dot) {
+        ppu_step(&ppu, 1);
+    }
+}
+
+/* The color number on line `y`: a shade on a DMG, and the same number as a
+ * colour on a CGB (see begin()). */
+static unsigned pixel(unsigned x, unsigned y)
+{
+    return ppu.framebuffer[y * PPU_SCREEN_WIDTH + x];
+}
+
+static void expect(unsigned x, unsigned y, unsigned want)
+{
+    if (pixel(x, y) != want) {
+        fprintf(stderr, "pixel (%u,%u): got %u, want %u\n", x, y, pixel(x, y),
+                want);
+    }
+
+    assert(pixel(x, y) == want);
+}
+
+/* Fills every row of 8 lines of a tile with the same two bytes. */
+static void put_rows(size_t vram_offset, uint8_t low, uint8_t high)
+{
+    for (unsigned row = 0; row < 8; row++) {
+        ppu.vram[vram_offset + row * 2] = low;
+        ppu.vram[vram_offset + row * 2 + 1] = high;
+    }
+}
+
+/* ---- When a write takes hold ---- */
+
+/*
+ * A write at dot D is seen by a DMG's fetch steps that begin at D - 1 or later,
+ * and by a CGB's from D + 1, since both the write and the read differ by a dot:
+ * mealybug's m3_lcdc_bg_map_change, m3_scx_high_5_bits and m3_scy_change, each
+ * with its second version. In double speed LCDC takes hold a dot earlier (AGE
+ * m3-bg-lcdc-ds).
+ */
+static void test_write_and_the_fetch_of_a_tile_number(void)
+{
+    static const struct {
+        HardwareMode mode;
+        bool doubled;
+        unsigned dot;
+        bool seen;
+    } cases[] = {
+        { HARDWARE_DMG, false, 93, true },
+        { HARDWARE_DMG, false, 94, false },
+        { HARDWARE_CGB_COMPATIBILITY, false, 91, true },
+        { HARDWARE_CGB_COMPATIBILITY, false, 92, false },
+        { HARDWARE_CGB, false, 91, true },
+        { HARDWARE_CGB, false, 92, false },
+        { HARDWARE_CGB, true, 92, true },
+        { HARDWARE_CGB, true, 93, false }
+    };
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        uint8_t lcdc = LCD | BG_ON | TILES_8000;
+        unsigned want = cases[i].seen ? 3 : 0;
+
+        begin(cases[i].mode, cases[i].doubled);
+        memset(ppu.vram + MAP_HIGH, SOLID, MAP_COLUMNS);
+        write(PPU_LCDC_ADDRESS, lcdc);
+        run_to(1, cases[i].dot);
+        write(PPU_LCDC_ADDRESS, lcdc | BG_MAP_HIGH);
+        run_to(2, 0);
+        expect(7, 1, 0);
+        expect(8, 1, want);
+        expect(16, 1, 3);
+
+        if (cases[i].doubled) {
+            continue;
+        }
+
+        /* SCX 8 moves column 1 to the solid tile in column 2. */
+        begin(cases[i].mode, false);
+        memset(ppu.vram + MAP_LOW + 2, SOLID, MAP_COLUMNS - 2);
+        write(PPU_LCDC_ADDRESS, lcdc);
+        run_to(1, cases[i].dot);
+        write(PPU_SCX_ADDRESS, 8);
+        run_to(2, 0);
+        expect(7, 1, 0);
+        expect(8, 1, want);
+        expect(16, 1, 3);
+
+        /* SCY 8 moves to the map's second row. */
+        begin(cases[i].mode, false);
+        memset(ppu.vram + MAP_LOW + MAP_COLUMNS, SOLID, MAP_COLUMNS);
+        write(PPU_LCDC_ADDRESS, lcdc);
+        run_to(1, cases[i].dot);
+        write(PPU_SCY_ADDRESS, 8);
+        run_to(2, 0);
+        expect(7, 1, 0);
+        expect(8, 1, want);
+        expect(16, 1, 3);
+    }
+}
+
+/* The window at column 40 is compared with WX at dot 131. A CGB has the write
+ * a dot later (gambatte's source, video.cpp). */
+static void test_write_to_wx(void)
+{
+    static const struct {
+        HardwareMode mode;
+        unsigned dot;
+        bool seen;
+    } cases[] = {
+        { HARDWARE_DMG, 131, true },
+        { HARDWARE_DMG, 132, false },
+        { HARDWARE_CGB, 130, true },
+        { HARDWARE_CGB, 131, false }
+    };
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        begin(cases[i].mode, false);
+        memset(ppu.vram + MAP_HIGH, SOLID, MAP_COLUMNS);
+        write(PPU_WX_ADDRESS, 200);
+        write(PPU_LCDC_ADDRESS, LCD | BG_ON | TILES_8000 | WINDOW_ON |
+                                PPU_LCDC_WINDOW_MAP_HIGH);
+        run_to(1, cases[i].dot);
+        write(PPU_WX_ADDRESS, 47);
+        run_to(2, 0);
+        expect(39, 1, 0);
+        expect(40, 1, cases[i].seen ? 3 : 0);
+    }
+}
+
+/*
+ * The background switched off at a dot is off for the pixels from that dot on
+ * a DMG and from the next one on a CGB. Only the DMG's first pixel, at dot 92,
+ * looks a dot ahead (mealybug m3_lcdc_bg_en_change, m3_lcdc_obj_en_change and
+ * its variant).
+ */
+static void test_background_switched_off(void)
+{
+    static const struct {
+        HardwareMode mode;
+        unsigned dot;
+        unsigned first_blank;
+    } cases[] = {
+        { HARDWARE_DMG, 112, 20 },
+        { HARDWARE_DMG, 93, 0 },
+        { HARDWARE_CGB_COMPATIBILITY, 112, 21 },
+        { HARDWARE_CGB_COMPATIBILITY, 92, 1 },
+        { HARDWARE_CGB_COMPATIBILITY, 91, 0 }
+    };
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        unsigned first = cases[i].first_blank;
+
+        begin(cases[i].mode, false);
+        memset(ppu.vram + MAP_LOW, SOLID, MAP_COLUMNS);
+        write(PPU_LCDC_ADDRESS, LCD | BG_ON | TILES_8000);
+        run_to(1, cases[i].dot);
+        write(PPU_LCDC_ADDRESS, LCD | TILES_8000);
+        run_to(2, 0);
+
+        if (first > 0) {
+            expect(first - 1, 1, 3);
+        }
+
+        expect(first, 1, 0);
+        expect(PPU_SCREEN_WIDTH - 1, 1, 0);
+    }
+}
+
+/*
+ * A palette write shows on a CGB from the pixel at its own dot. A DMG has it
+ * one pixel earlier, where the old and the new value are ORed (mealybug
+ * m3_bgp_change, m3_bgp_change_sprites and m3_obp0_change).
+ */
+static void test_palette_write_has_no_glitch(void)
+{
+    static const struct {
+        HardwareMode mode;
+        unsigned before;        /* column 19, at the dot before the write */
+    } cases[] = {
+        { HARDWARE_DMG, 3 },
+        { HARDWARE_CGB_COMPATIBILITY, 1 }
+    };
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        begin(cases[i].mode, false);
+        put_rows(BLANK * 16, 0xFF, 0x00);       /* now color 1 */
+        write(PPU_LCDC_ADDRESS, LCD | BG_ON | TILES_8000);
+        run_to(1, 112);
+        write(PPU_BGP_ADDRESS, 0x1B);           /* color 1 to shade 2 */
+        run_to(2, 0);
+        expect(18, 1, 1);
+        expect(19, 1, cases[i].before);
+        expect(20, 1, 2);
+    }
+}
+
+/* ---- What the fetchers do ---- */
+
+/*
+ * A CGB adds the pixel's column to the whole of SCX to find the tile, and a DMG
+ * counts tiles from SCX / 8. With SCX 7 at the start of the line, the second
+ * tile is for column 1 on, so if SCX is 0 by then, the CGB is still in the
+ * map's first column (AGE's four m3-bg-scx pictures of a CGB).
+ */
+static void test_tile_column_counts_all_of_scx(void)
+{
+    begin(HARDWARE_CGB, false);
+    ppu.vram[MAP_LOW] = SOLID;
+    write(PPU_SCX_ADDRESS, 7);
+    write(PPU_LCDC_ADDRESS, LCD | BG_ON | TILES_8000);
+    run_to(1, 88);
+    write(PPU_SCX_ADDRESS, 0);
+    run_to(2, 0);
+    expect(0, 1, 3);
+    expect(1, 1, 3);
+    expect(8, 1, 3);
+    expect(9, 1, 0);
+}
+
+/* A sprite whose layer is off still takes its 11 dots on a CGB (SameBoy;
+ * gambatte sprites/, two more ROMs of which pass), but does not show. */
+static void test_hidden_sprite_is_fetched(void)
+{
+    static const struct {
+        HardwareMode mode;
+        unsigned end;
+    } cases[] = {
+        { HARDWARE_DMG, DRAWING_END },
+        { HARDWARE_CGB_COMPATIBILITY, DRAWING_END + 11 },
+        { HARDWARE_CGB, DRAWING_END + 11 }
+    };
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        begin(cases[i].mode, false);
+        memcpy(ppu.oam, (const uint8_t[]){ 16, 8, SOLID, 0 }, 4);
+        write(PPU_LCDC_ADDRESS, LCD | BG_ON | TILES_8000);
+        run_to(1, 81);
+        assert(ppu.drawing_end_dot == cases[i].end);
+        run_to(2, 0);
+        expect(0, 1, 0);
+    }
+}
+
+/*
+ * The sprite at column 8 is fetched from dot 105. It is tile 2 while sprites
+ * are tall, color 3, and tile 3 when they are not, color 0, so what shows is
+ * how many of its two bytes were read before the write. A CGB reads them 2 dots
+ * earlier into the fetch than a DMG (mealybug m3_lcdc_obj_size_change and
+ * m3_lcdc_obj_size_change_scx).
+ */
+static void test_sprite_size_is_read_earlier(void)
+{
+    static const struct {
+        HardwareMode mode;
+        unsigned dot;
+        unsigned color;
+    } cases[] = {
+        { HARDWARE_DMG, 109, 0 }, { HARDWARE_DMG, 110, 1 },
+        { HARDWARE_DMG, 111, 1 }, { HARDWARE_DMG, 112, 3 },
+        { HARDWARE_CGB_COMPATIBILITY, 106, 0 },
+        { HARDWARE_CGB_COMPATIBILITY, 107, 1 },
+        { HARDWARE_CGB_COMPATIBILITY, 108, 1 },
+        { HARDWARE_CGB_COMPATIBILITY, 109, 3 }
+    };
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        uint8_t lcdc = LCD | BG_ON | TILES_8000 | OBJ_ON;
+
+        begin(cases[i].mode, false);
+        put_rows(2 * 16, 0xFF, 0xFF);
+        memcpy(ppu.oam, (const uint8_t[]){ 16, 16, 3, 0 }, 4);
+        write(PPU_LCDC_ADDRESS, lcdc | OBJ_TALL);
+        run_to(1, cases[i].dot);
+        write(PPU_LCDC_ADDRESS, lcdc);
+        run_to(2, 0);
+        expect(8, 1, cases[i].color);
+    }
+}
+
+/* Checks the 8 pixels from column `x` on line `y`, given as two bytes. */
+static void expect_bytes(unsigned x, unsigned y, unsigned low, unsigned high)
+{
+    for (unsigned i = 0; i < 8; i++) {
+        unsigned bit = 7 - i;
+
+        expect(x + i, y, ((high >> bit) & 1u) << 1 | ((low >> bit) & 1u));
+    }
+}
+
+/*
+ * LCDC bit 4 changing right after a byte's address went out spoils the byte on
+ * a CGB (mealybug m3_lcdc_tile_sel_change and _win_change, each with its second
+ * version). From 1 to 0 the byte is the tile's number, if that is below 80.
+ */
+static void test_tile_select_cleared_during_a_fetch(void)
+{
+    static const struct {
+        uint8_t number;
+        unsigned dot;
+        uint8_t low;
+        uint8_t high;
+    } cases[] = {
+        { 0x35, 93, 0x00, 0x00 },
+        { 0x35, 94, 0x35, 0x00 },
+        { 0x35, 95, 0xFF, 0x00 },
+        { 0x35, 96, 0xFF, 0x35 },
+        { 0x35, 97, 0xFF, 0xFF },
+        { 0x85, 94, 0xFF, 0xFF }    /* the same tile with either setting */
+    };
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        begin(HARDWARE_CGB_COMPATIBILITY, false);
+        put_rows((size_t)cases[i].number * 16, 0xFF, 0xFF);
+        memset(ppu.vram + MAP_LOW, cases[i].number, MAP_COLUMNS);
+        write(PPU_LCDC_ADDRESS, LCD | BG_ON | TILES_8000);
+        run_to(1, cases[i].dot);
+        write(PPU_LCDC_ADDRESS, LCD | BG_ON);
+        run_to(2, 0);
+        expect_bytes(8, 1, cases[i].low, cases[i].high);
+    }
+}
+
+/* From 0 to 1 the byte is the last one that was read with bit 4 set, also when
+ * that was on an earlier line, or a sprite's. */
+static void test_tile_select_set_during_a_fetch(void)
+{
+    uint8_t number = 0x35;
+
+    begin(HARDWARE_CGB_COMPATIBILITY, false);
+    put_rows((size_t)number * 16, 0x0F, 0x3C);
+    put_rows(0x1000 + (size_t)number * 16, 0xFF, 0xFF);
+    memset(ppu.vram + MAP_LOW, number, MAP_COLUMNS);
+    write(PPU_LCDC_ADDRESS, LCD | BG_ON | TILES_8000);
+    run_to(1, 300);
+    write(PPU_LCDC_ADDRESS, LCD | BG_ON);
+    run_to(3, 94);
+    write(PPU_LCDC_ADDRESS, LCD | BG_ON | TILES_8000);
+    run_to(4, 0);
+    expect_bytes(0, 3, 0xFF, 0xFF);
+    expect_bytes(8, 3, 0x3C, 0x3C);
+    expect_bytes(16, 3, 0x0F, 0x3C);
+
+    /* A sprite at column 0 is fetched from dot 97 and moves the fetch of the
+     * tile for column 16 to dot 111, so its low byte is read at 113. */
+    begin(HARDWARE_CGB_COMPATIBILITY, false);
+    put_rows(SOLID * 16, 0x00, 0xF0);
+    put_rows((size_t)number * 16, 0x0F, 0x3C);
+    put_rows(0x1000 + (size_t)number * 16, 0xFF, 0xFF);
+    memset(ppu.vram + MAP_LOW, number, MAP_COLUMNS);
+    memcpy(ppu.oam, (const uint8_t[]){ 16, 8, SOLID, 0 }, 4);
+    write(PPU_LCDC_ADDRESS, LCD | BG_ON);
+    run_to(1, 113);
+    write(PPU_LCDC_ADDRESS, LCD | BG_ON | TILES_8000);
+    run_to(2, 0);
+    expect_bytes(16, 1, 0xF0, 0x3C);
+
+    /* The low byte at dot 94 is spoiled by a change from 1 to 0, and is the
+     * tile's number. What is kept is still what VRAM gave, and the low byte at
+     * dot 102 is that. */
+    begin(HARDWARE_CGB_COMPATIBILITY, false);
+    put_rows((size_t)number * 16, 0x0F, 0x3C);
+    put_rows(0x1000 + (size_t)number * 16, 0xFF, 0xFF);
+    memset(ppu.vram + MAP_LOW, number, MAP_COLUMNS);
+    write(PPU_LCDC_ADDRESS, LCD | BG_ON | TILES_8000);
+    run_to(1, 94);
+    write(PPU_LCDC_ADDRESS, LCD | BG_ON);
+    run_to(1, 102);
+    write(PPU_LCDC_ADDRESS, LCD | BG_ON | TILES_8000);
+    run_to(2, 0);
+    expect_bytes(8, 1, number, 0xFF);
+    expect_bytes(16, 1, 0x0F, 0x3C);
+}
+
+/* ---- What the CPU sees ---- */
+
+/*
+ * Palette memory closes 2 dots after the scan and opens 3 after drawing, or 1
+ * and 2 in double speed: the only dots that pass all 28 of gambatte's ROMs for
+ * the first (cgbpal_m3start*, ly0_late_cgbp*) and all 24 for the second
+ * (cgbpal_m3end*).
+ */
+static void test_palette_memory_is_closed_off_drawing(void)
+{
+    static const struct {
+        bool doubled;
+        unsigned dot;
+        bool open;
+    } cases[] = {
+        { false, 81, true }, { false, 82, false },
+        { false, DRAWING_END + 2, false }, { false, DRAWING_END + 3, true },
+        { true, 80, true }, { true, 81, false },
+        { true, DRAWING_END + 1, false }, { true, DRAWING_END + 2, true }
+    };
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        begin(HARDWARE_CGB, cases[i].doubled);
+        write(PPU_LCDC_ADDRESS, LCD | BG_ON);
+        run_to(1, cases[i].dot);
+        write(PPU_BCPS_ADDRESS, 2);
+        assert(ppu_read(&ppu, PPU_BCPD_ADDRESS) == (cases[i].open ? 1 : 0xFF));
+    }
+}
+
+/*
+ * A DMG's STAT write reads as every enable set for a moment, and so asks for an
+ * interrupt in HBlank whatever is written. A CGB's does not (SameBoy; gambatte
+ * has 127 more ROMs pass without it).
+ */
+static void test_stat_write_has_no_glitch(void)
+{
+    static const struct {
+        HardwareMode mode;
+        uint8_t value;
+        bool requested;
+    } cases[] = {
+        { HARDWARE_DMG, 0x00, true },
+        { HARDWARE_CGB_COMPATIBILITY, 0x00, false },
+        { HARDWARE_CGB, 0x00, false },
+        { HARDWARE_CGB, PPU_STAT_HBLANK_INTERRUPT, true }
+    };
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        begin(cases[i].mode, false);
+        write(PPU_LYC_ADDRESS, 100);
+        write(PPU_LCDC_ADDRESS, LCD | BG_ON);
+        run_to(1, 300);
+        interrupts.interrupt_flag = 0;
+        write(PPU_STAT_ADDRESS, cases[i].value);
+        assert((interrupts.interrupt_flag != 0) == cases[i].requested);
+    }
+}
+
+/*
+ * In HALT a CGB notices every request an M-cycle later than a DMG notices
+ * VBlank, which is requested early in its cycle (SameBoy; gambatte halt/, all
+ * of whose ROMs pass with it; Mooneye vblank_stat_intr-C).
+ */
+static void test_halt_notices_a_request_later(void)
+{
+    static const char *path = "test_cgb_timing_rom.gb";
+    static const struct {
+        EmulatorModel model;
+        uint8_t cgb_flag;
+        CpuCycles halted;       /* T-cycles from the request to the wake-up */
+    } cases[] = {
+        { EMULATOR_MODEL_DMG, 0x00, 0 },
+        { EMULATOR_MODEL_CGB, 0x00, 4 },
+        { EMULATOR_MODEL_CGB, 0x80, 4 }
+    };
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        static uint8_t rom[0x8000];
+        Emulator *emulator = emulator_create();
+        CpuCycles halted = 0;
+
+        rom[0x0100] = 0x76;     /* HALT */
+        rom[0x0143] = cases[i].cgb_flag;
+        test_write_file(path, rom, sizeof(rom));
+        assert(emulator != NULL);
+        emulator_set_model(emulator, cases[i].model);
+        assert(emulator_load_rom(emulator, path) == EMULATOR_OK);
+        emulator->interrupts.interrupt_flag = 0;
+        emulator->interrupts.interrupt_enable = INTERRUPT_VBLANK;
+
+        while (emulator->interrupts.interrupt_flag == 0) {
+            cpu_step(&emulator->cpu);
+        }
+
+        assert(emulator->cpu.halted);
+
+        while (cpu_step(&emulator->cpu), emulator->cpu.halted) {
+            halted = (CpuCycles)(halted + 4);
+        }
+
+        assert(halted == cases[i].halted);
+        emulator_destroy(emulator);
+    }
+
+    remove(path);
+}
+
+int main(void)
+{
+    test_write_and_the_fetch_of_a_tile_number();
+    test_write_to_wx();
+    test_background_switched_off();
+    test_palette_write_has_no_glitch();
+    test_tile_column_counts_all_of_scx();
+    test_hidden_sprite_is_fetched();
+    test_sprite_size_is_read_earlier();
+    test_tile_select_cleared_during_a_fetch();
+    test_tile_select_set_during_a_fetch();
+    test_palette_memory_is_closed_off_drawing();
+    test_stat_write_has_no_glitch();
+    test_halt_notices_a_request_later();
+
+    printf("CGB timing tests passed!\n");
+
+    return 0;
+}

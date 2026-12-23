@@ -60,6 +60,12 @@ typedef struct CpuViewDots {
 
     /* STAT reads mode 0 this long before the HBlank interrupt condition. */
     uint16_t hblank_lead;
+
+    /* Palette memory is closed. A DMG has none. */
+    uint16_t palettes_blocked;
+
+    /* It stays closed this long after drawing. */
+    uint16_t palettes_blocked_after;
 } CpuViewDots;
 
 /*
@@ -79,14 +85,19 @@ typedef struct CpuViewDots {
  *                      speed
  *   line_0_pulse_end   gambatte m2enable/late_enable_ly0_ds_*
  *   hblank_lead        AGE stat-mode-sprites-ds, gambatte sprites/.._ds_*
+ *
+ * The palettes' two are for a CGB at either speed. Each is the only dot that
+ * passes all of gambatte's ROMs for it: cgbpal_m3/ with m3start in the name and
+ * enable_display/ly0_late_cgbp* for the first, cgbpal_m3end* for the second.
+ * SameBoy closes them a few dots off drawing's ends as well.
  */
 enum {
     LY_ADVANCE_EARLIEST_DOT = 452
 };
 
 static const CpuViewDots cpu_view_dots[2] = {
-    { LY_ADVANCE_EARLIEST_DOT, 452, 76, 76, 4, 1 },
-    { 454, 455, OAM_SCAN_END_DOT, 78, 2, 0 }
+    { LY_ADVANCE_EARLIEST_DOT, 452, 76, 76, 4, 1, 82, 3 },
+    { 454, 455, OAM_SCAN_END_DOT, 78, 2, 0, 81, 2 }
 };
 
 /*
@@ -267,14 +278,23 @@ static bool ppu_oam_write_blocked(const Ppu *ppu)
             ppu->line_dot < ppu_cpu_view(ppu)->oam_write_open);
 }
 
-/*
- * Palette memory is closed to the CPU while the PPU draws (Pan Docs). SameBoy
- * closes it a few dots off mode 3's ends; here it is mode 3 exactly, until
- * the CGB's own timing is modelled.
- */
+/* Palette memory is closed to the CPU while the PPU draws (Pan Docs), a few
+ * dots off: see CpuViewDots. */
 static bool ppu_palettes_blocked(const Ppu *ppu)
 {
-    return ppu_lcd_on(ppu) && ppu->mode == PPU_MODE_DRAWING;
+    const CpuViewDots *view = ppu_cpu_view(ppu);
+
+    if (!ppu_lcd_on(ppu) || ppu->pre_draw) {
+        return false;
+    }
+
+    if (ppu->mode == PPU_MODE_HBLANK) {
+        return ppu->line_dot <
+               ppu->drawing_end_dot + view->palettes_blocked_after;
+    }
+
+    return ppu->mode == PPU_MODE_DRAWING &&
+           ppu->line_dot >= view->palettes_blocked;
 }
 
 /*
@@ -433,11 +453,36 @@ static void ppu_log_entry(
 }
 
 /*
- * Records a write for the pixels still to come. A palette write glitches for
- * one dot: it reads as the old and the new value ORed together, then as the
- * new one, which is why the pixel where a palette change starts and the one
- * where its undoing starts are not the same number of dots apart as the
- * writes.
+ * How many dots later than a DMG a CGB has a write take hold. At normal speed
+ * all but the palettes are one behind them (SameBoy's tables of write conflicts
+ * in Core/sm83_cpu.c, and every mealybug picture of a CPU CGB C that writes one
+ * of them). In double speed LCDC is a dot earlier (AGE's m3-bg-lcdc-ds, and
+ * SameBoy), and so is SCX, but not SCY and WX (SameBoy; no picture here shows
+ * these three at that speed).
+ *
+ * WX is assumed to be like the others: SameBoy has 2 dots and gambatte's
+ * video.cpp 1, and no picture here tells.
+ */
+static unsigned ppu_write_delay(const Ppu *ppu, PpuLoggedRegister reg)
+{
+    static const uint8_t delays[2][PPU_LOGGED_COUNT] = {
+        {
+            [PPU_LOGGED_LCDC] = 1, [PPU_LOGGED_SCX] = 1,
+            [PPU_LOGGED_SCY] = 1, [PPU_LOGGED_WX] = 1
+        },
+        { [PPU_LOGGED_SCY] = 1, [PPU_LOGGED_WX] = 1 }
+    };
+
+    return delays[ppu->speed->doubled][reg];
+}
+
+/*
+ * Records a write for the pixels still to come. On a DMG a palette write
+ * glitches for one dot: it reads as the old and the new value ORed together,
+ * then as the new one, which is why the pixel where a palette change starts and
+ * the one where its undoing starts are not the same number of dots apart as the
+ * writes. A CPU CGB C has no such dot (mealybug m3_bgp_change and
+ * m3_obp0_change; SameBoy).
  */
 static void ppu_log_write(
     Ppu *ppu,
@@ -447,7 +492,13 @@ static void ppu_log_write(
     bool palette
 )
 {
-    if (palette) {
+    if (hardware_is_cgb(*ppu->hardware)) {
+        unsigned dot = ppu->line_dot + ppu_write_delay(ppu, reg);
+
+        /* Past the line's last dot nothing is left to draw on it. */
+        ppu_log_entry(ppu, dot < PPU_DOTS_PER_LINE ? dot : ppu->line_dot, reg,
+                      value);
+    } else if (palette) {
         unsigned dot = ppu->line_dot < PALETTE_WRITE_LEAD
             ? 0
             : ppu->line_dot - PALETTE_WRITE_LEAD;
@@ -491,19 +542,35 @@ static void ppu_start_frame(Ppu *ppu)
     ppu_begin_line_log(ppu);
 }
 
-void ppu_enter_boot_phase(Ppu *ppu)
+/* Moves a reset PPU into VBlank. */
+static void ppu_start_in_vblank(
+    Ppu *ppu,
+    uint8_t ly,
+    uint16_t line_dot,
+    uint8_t ly153_stage
+)
 {
-    ppu->ly = PPU_LINES_PER_FRAME - 1;
-    ppu->line_dot = 398;
+    ppu->ly = ly;
+    ppu->line_dot = line_dot;
     ppu->mode = PPU_MODE_VBLANK;
     ppu->ly_advanced = false;
-    ppu->ly153_stage = 2;
+    ppu->ly153_stage = ly153_stage;
     ppu->oam_pulse = false;
     ppu->window_line = 0;
     ppu_begin_line_log(ppu);
 
     ppu_update_lyc_flag(ppu);
     ppu_update_stat_line(ppu);
+}
+
+void ppu_enter_boot_phase(Ppu *ppu)
+{
+    ppu_start_in_vblank(ppu, PPU_LINES_PER_FRAME - 1, 398, 2);
+}
+
+void ppu_enter_cgb_boot_phase(Ppu *ppu)
+{
+    ppu_start_in_vblank(ppu, FIRST_VBLANK_LINE, 166, 0);
 }
 
 void ppu_load_boot_tiles(Ppu *ppu, const uint8_t logo[PPU_LOGO_SIZE])
@@ -597,6 +664,7 @@ void ppu_reset(Ppu *ppu)
     ppu->wy = 0;
     ppu->wx = 0;
     ppu->vbk = 0;
+    ppu->unsigned_tile_byte = 0;
     ppu->bcps = 0;
     ppu->ocps = 0;
     ppu->opri = 0;
@@ -763,10 +831,13 @@ void ppu_write(Ppu *ppu, uint16_t address, uint8_t value)
              * enable bit reads as set, so the line is high in any mode but
              * drawing, or whenever LY = LYC, and the interrupt is requested
              * if that raises a line that was low. The new enables then
-             * apply as usual.
+             * apply as usual. A CGB has no such moment (SameBoy,
+             * Core/sm83_cpu.c; 127 more of gambatte's ROMs pass without it).
              */
-            ppu->stat = PPU_STAT_WRITE_MASK;
-            ppu_update_stat_line(ppu);
+            if (!hardware_is_cgb(*ppu->hardware)) {
+                ppu->stat = PPU_STAT_WRITE_MASK;
+                ppu_update_stat_line(ppu);
+            }
 
             ppu->stat = (uint8_t)(value & PPU_STAT_WRITE_MASK);
             ppu_update_stat_line(ppu);
@@ -1132,6 +1203,11 @@ void ppu_sync_state(Ppu *ppu, StateIo *io)
     state_u8(io, &ppu->opri);
     state_require(io,
                   ppu->opri <= (hardware_in_cgb_mode(*ppu->hardware) ? 1 : 0));
+
+    /* A DMG has no use for it and leaves it at 0. */
+    state_u8(io, &ppu->unsigned_tile_byte);
+    state_require(io, ppu->unsigned_tile_byte == 0 ||
+                      hardware_is_cgb(*ppu->hardware));
 
     state_bytes(io, ppu->line_registers, sizeof(ppu->line_registers));
 

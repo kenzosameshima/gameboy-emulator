@@ -108,13 +108,13 @@ enum {
      * As many as a line can take. An instruction that writes takes 2 M-cycles
      * at least, which in double speed is 4 dots, so 114 fit in the 456 dots of
      * a line, and one more if it begins inside an instruction that writes in
-     * two M-cycles running, such as LD [a16],SP. A palette write takes two
-     * entries.
+     * two M-cycles running, such as LD [a16],SP.
      */
-    PPU_WRITE_LOG_SIZE = 2 * 115,
+    PPU_WRITE_LOG_SIZE = 115,
 
     /* A DMG keeps the limit this began with and drops what is past it, though
-     * a line can take 57 writes there. */
+     * a line can take 57 writes there, and one to a palette takes two
+     * entries. */
     PPU_DMG_WRITE_LOG_SIZE = 32
 };
 
@@ -166,6 +166,8 @@ typedef struct Ppu {
     bool hblank_late;           /* HBlank began in its cycle's last 2 dots */
     uint8_t ly153_stage;        /* line 153's LYC comparison: 0 compares 153,
                                    1 is the gap, 2 compares 0 */
+    uint8_t unsigned_tile_byte; /* the last byte a CGB's fetchers read with LCDC
+                                   bit 4 set (cgb_tile_byte in ppu_render.c) */
     uint64_t frames;        /* completed frames since reset */
 
     /* The logged registers at the start of the line, and the writes since. */
@@ -187,9 +189,12 @@ typedef struct Ppu {
  *
  * Time comes from ppu_step() in T-cycles, which are dots: 4 for an M-cycle,
  * or 2 in a CGB's double speed, where the picture takes as long as ever. The
- * drawing goes by the same dots in either, which is assumed until the CGB's own
- * timing is modelled; what the CPU sees of a line differs a little (see
- * CpuViewDots in ppu.c). Each visible line is rendered when drawing ends. A
+ * drawing goes by the same dots in either; when a write takes hold and what the
+ * CPU sees of a line differ a little (see ppu_write_delay() and CpuViewDots in
+ * ppu.c). A CGB's renderer reads the registers at other dots of a fetch than a
+ * DMG's, fetches sprites that are switched off, and gets some tiles wrong when
+ * LCDC bit 4 changes (see RenderTiming and cgb_tile_byte() in ppu_render.c).
+ * Each visible line is rendered when drawing ends. A
  * tile fetcher and pixel FIFO produce
  * the background and the window: each tile is read at its own dots, with the
  * scroll registers and the map and tile data selects as they were then, and
@@ -237,8 +242,14 @@ void ppu_reset(Ppu *ppu);
  * CPU clock after the boot ROM. Switching the LCD on starts a line on a whole
  * cycle, but that line is 2 dots short, so the ones after it are aligned the
  * same way. Measured with the gbmicrotest power-on and HBlank ROMs.
+ *
+ * ppu_enter_cgb_boot_phase() is for a game in CGB mode, whose boot ROM ends in
+ * another part of VBlank: dot 166 of line 144. Of the dots an M-cycle apart it
+ * is the only one where all of gambatte's display_startstate ROMs read what
+ * they do on a CPU CGB C, and that emulator starts there too (initstate.cpp).
  */
 void ppu_enter_boot_phase(Ppu *ppu);
+void ppu_enter_cgb_boot_phase(Ppu *ppu);
 
 enum {
     PPU_LOGO_SIZE = 48      /* the Nintendo logo in the cartridge header */
