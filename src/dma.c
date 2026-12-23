@@ -12,7 +12,8 @@ void dma_init(Dma *dma, Bus *bus, Ppu *ppu)
     dma->active_page = 0;
     dma->copied = 0;
     dma->startup = 0;
-    dma->requested_page = 0;
+    dma->fetched = false;
+    dma->byte = 0;
     dma->bus = bus;
     dma->ppu = ppu;
 }
@@ -25,7 +26,7 @@ uint8_t dma_read(const Dma *dma)
 void dma_write(Dma *dma, uint8_t page)
 {
     dma->register_value = page;
-    dma->requested_page = page;
+    dma->active_page = page;
     dma->startup = DMA_STARTUP_CYCLES;
 }
 
@@ -34,9 +35,39 @@ bool dma_is_copying(const Dma *dma)
     return dma->copying;
 }
 
-bool dma_source_is_vram(const Dma *dma)
+DmaSource dma_source(const Dma *dma)
 {
-    return dma->active_page >= 0x80 && dma->active_page <= 0x9F;
+    if (dma->active_page >= 0xE0) {
+        return DMA_SOURCE_HIGH;
+    }
+    if (dma->active_page >= 0xC0) {
+        return DMA_SOURCE_WRAM;
+    }
+
+    return dma->active_page >= 0x80 && dma->active_page <= 0x9F
+        ? DMA_SOURCE_VRAM
+        : DMA_SOURCE_CARTRIDGE;
+}
+
+uint16_t dma_source_address(const Dma *dma)
+{
+    return (uint16_t)((dma->active_page << 8) | dma->copied);
+}
+
+uint8_t dma_fetch(Dma *dma)
+{
+    if (!dma->fetched) {
+        dma->fetched = true;
+        dma->byte = bus_dma_read(dma->bus, dma_source_address(dma));
+    }
+
+    return dma->byte;
+}
+
+void dma_replace_byte(Dma *dma, uint8_t value)
+{
+    dma->fetched = true;
+    dma->byte = value;
 }
 
 /* One M-cycle. */
@@ -51,10 +82,7 @@ static void dma_tick(Dma *dma)
 
     /* A transfer that is already running carries on until it is replaced. */
     if (dma->copying && !starting) {
-        uint16_t source = (uint16_t)((dma->active_page << 8) | dma->copied);
-
-        ppu_oam_dma_write(dma->ppu, dma->copied,
-                          bus_dma_read(dma->bus, source));
+        ppu_oam_dma_write(dma->ppu, dma->copied, dma_fetch(dma));
         dma->copied++;
 
         if (dma->copied == DMA_BYTES) {
@@ -64,9 +92,10 @@ static void dma_tick(Dma *dma)
 
     if (starting) {
         dma->copying = true;
-        dma->active_page = dma->requested_page;
         dma->copied = 0;
     }
+
+    dma->fetched = false;
 }
 
 void dma_step(Dma *dma, CpuCycles cycles)
@@ -87,5 +116,16 @@ void dma_sync_state(Dma *dma, StateIo *io)
     state_require(io, !dma->copying || dma->copied < DMA_BYTES);
     state_u8(io, &dma->startup);
     state_require(io, dma->startup <= DMA_STARTUP_CYCLES);
-    state_u8(io, &dma->requested_page);
+
+    /* The page of the transfer that is waiting. Older files could have another
+     * here than in active_page until it started. */
+    uint8_t requested_page = dma->active_page;
+
+    state_u8(io, &requested_page);
+
+    if (dma->startup != 0) {
+        dma->active_page = requested_page;
+    }
+
+    dma->fetched = false;
 }
