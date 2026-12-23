@@ -794,6 +794,7 @@ static void test_wakes_in_hblank(void)
 
         assert(left == (in_hblank ? 0x02 : 0x03));
         bus_write(&emulator->bus, PPU_STAT_ADDRESS, PPU_STAT_HBLANK_INTERRUPT);
+        step(emulator);             /* the interrupt gets it during this */
         bus_write(&emulator->bus, 0xFF0F, 0x00);
         bus_write(&emulator->bus, 0xFFFF, INTERRUPT_LCD_STAT);
         run_program(emulator, 0x76, 0x00);

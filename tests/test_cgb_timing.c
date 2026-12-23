@@ -501,8 +501,232 @@ static void test_stat_write_has_no_glitch(void)
         run_to(1, 300);
         interrupts.interrupt_flag = 0;
         write(PPU_STAT_ADDRESS, cases[i].value);
+        ppu_step(&ppu, 4);
         assert((interrupts.interrupt_flag != 0) == cases[i].requested);
     }
+}
+
+static bool stat_requested(void)
+{
+    return (interrupts.interrupt_flag & INTERRUPT_LCD_STAT) != 0;
+}
+
+/*
+ * A CGB's STAT interrupt gets a write to STAT or LYC 2 T-cycles into its
+ * M-cycle, after what happens on that dot, and compares a new LYC only on dots
+ * that are a multiple of 4. The dots are those at which gambatte's ROMs write.
+ */
+static void test_stat_and_lyc_writes_land_later(void)
+{
+    enum {
+        LYC = PPU_STAT_LYC_INTERRUPT,
+        OAM = PPU_STAT_OAM_INTERRUPT,
+        VBLANK = PPU_STAT_VBLANK_INTERRUPT,
+        HBLANK = PPU_STAT_HBLANK_INTERRUPT
+    };
+
+    static const struct {
+        const char *name;
+        bool doubled;
+        uint8_t stat;           /* before the write */
+        uint8_t lyc;
+        unsigned ly;            /* when the M-cycle of the write begins */
+        unsigned dot;
+        uint16_t address;
+        uint8_t value;
+        bool requested;
+    } cases[] = {
+        { "LYC disabled before its line", false, LYC, 5,
+          4, 450, PPU_STAT_ADDRESS, 0, false },
+        { "LYC disabled as its line begins", false, LYC, 5,
+          4, 454, PPU_STAT_ADDRESS, 0, true },
+        { "LYC disabled before its line, doubled", true, LYC, 5,
+          4, 454, PPU_STAT_ADDRESS, 0, false },
+        { "LYC disabled on its line, doubled", true, LYC, 5,
+          5, 0, PPU_STAT_ADDRESS, 0, true },
+
+        { "VBlank disabled as it begins", false, VBLANK, 200,
+          143, 454, PPU_STAT_ADDRESS, 0, false },
+        { "VBlank disabled in it", false, VBLANK, 200,
+          144, 2, PPU_STAT_ADDRESS, 0, true },
+        { "line 0's pulse disabled as it begins", false, OAM, 200,
+          153, 454, PPU_STAT_ADDRESS, 0, false },
+        { "line 0's pulse disabled in it", false, OAM, 200,
+          0, 2, PPU_STAT_ADDRESS, 0, true },
+
+        { "the pulse enabled as the line begins", false, 0, 200,
+          4, 454, PPU_STAT_ADDRESS, OAM, true },
+        { "the pulse enabled as it ends", false, 0, 200,
+          5, 0, PPU_STAT_ADDRESS, OAM, false },
+        { "the pulse enabled on the line, doubled", true, 0, 200,
+          5, 0, PPU_STAT_ADDRESS, OAM, true },
+        { "the pulse enabled after it, doubled", true, 0, 200,
+          5, 2, PPU_STAT_ADDRESS, OAM, false },
+        { "line 144's pulse enabled in time", false, 0, 200,
+          143, 450, PPU_STAT_ADDRESS, OAM, true },
+        { "line 144's pulse enabled as VBlank begins", false, 0, 200,
+          143, 454, PPU_STAT_ADDRESS, OAM, false },
+
+        { "HBlank enabled at its end, doubled", true, 0, 200,
+          4, 452, PPU_STAT_ADDRESS, HBLANK, true },
+        { "HBlank enabled after it, doubled", true, 0, 200,
+          4, 454, PPU_STAT_ADDRESS, HBLANK, false },
+        { "HBlank enabled before VBlank, doubled", true, 0, 200,
+          143, 454, PPU_STAT_ADDRESS, HBLANK, true },
+
+        { "LYC moved on in time for a comparison", false, LYC, 5,
+          5, 446, PPU_LYC_ADDRESS, 6, true },
+        { "LYC moved on along with LY", false, LYC, 5,
+          5, 450, PPU_LYC_ADDRESS, 6, false },
+        { "LYC = 153 compared at dot 4, doubled", true, LYC, 200,
+          153, 2, PPU_LYC_ADDRESS, 153, true },
+        { "LYC = 153 after that, doubled", true, LYC, 200,
+          153, 4, PPU_LYC_ADDRESS, 153, false },
+        { "LYC = 0 after that, doubled", true, LYC, 200,
+          153, 4, PPU_LYC_ADDRESS, 0, true },
+
+        /* These write what is there already. */
+        { "LYC on the line after HBlank", false, LYC | HBLANK, 6,
+          5, 450, PPU_LYC_ADDRESS, 6, true },
+        { "LYC = 144 after HBlank", false, LYC | HBLANK, 144,
+          143, 450, PPU_LYC_ADDRESS, 144, false }
+    };
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        CpuCycles cycle = cases[i].doubled ? 2 : 4;
+        bool early = cases[i].dot < 100;
+
+        begin(HARDWARE_CGB, cases[i].doubled);
+        write(PPU_STAT_ADDRESS, cases[i].stat);
+        write(PPU_LYC_ADDRESS, cases[i].lyc);
+        write(PPU_LCDC_ADDRESS, LCD | BG_ON);
+
+        /* Line 0 is one of the second frame. */
+        run_to(cases[i].ly == 0 ? 153 : cases[i].ly - early, 440);
+        interrupts.interrupt_flag = 0;
+        run_to(cases[i].ly, cases[i].dot);
+        write(cases[i].address, cases[i].value);
+
+        for (unsigned dots = 0; dots < 16; dots += cycle) {
+            ppu_step(&ppu, cycle);
+        }
+
+        if (stat_requested() != cases[i].requested) {
+            fprintf(stderr, "%s: requested %d\n", cases[i].name,
+                    stat_requested());
+            assert(false);
+        }
+    }
+}
+
+/* The dot at which a new LYC that matches asks for the interrupt. A DMG has it
+ * at once. The registers read as written on both. */
+static void test_new_lyc_waits_for_a_comparison(void)
+{
+    static const struct {
+        HardwareMode mode;
+        bool doubled;
+        unsigned dot;
+        unsigned requested_at;
+    } cases[] = {
+        { HARDWARE_DMG, false, 50, 50 },
+        { HARDWARE_CGB, false, 48, 52 }, { HARDWARE_CGB, false, 49, 52 },
+        { HARDWARE_CGB, false, 50, 56 }, { HARDWARE_CGB, false, 51, 56 },
+        { HARDWARE_CGB, true, 50, 52 }, { HARDWARE_CGB, true, 51, 56 }
+    };
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        begin(cases[i].mode, cases[i].doubled);
+        write(PPU_LYC_ADDRESS, 200);
+        write(PPU_STAT_ADDRESS, PPU_STAT_LYC_INTERRUPT);
+        write(PPU_LCDC_ADDRESS, LCD | BG_ON);
+        run_to(5, cases[i].dot);
+        interrupts.interrupt_flag = 0;
+        write(PPU_LYC_ADDRESS, 5);
+        assert(ppu_read(&ppu, PPU_LYC_ADDRESS) == 5);
+        assert((ppu_read(&ppu, PPU_STAT_ADDRESS) & PPU_STAT_LYC_FLAG) != 0);
+
+        if (cases[i].mode != HARDWARE_DMG) {
+            assert(!stat_requested());
+            ppu_step(&ppu, cases[i].doubled ? 2 : 4);
+        }
+
+        while (ppu.line_dot < cases[i].requested_at) {
+            assert(!stat_requested());
+            ppu_step(&ppu, 1);
+        }
+
+        assert(stat_requested());
+    }
+}
+
+/* A step shorter than the time a write takes to land has it land at its end. */
+static void test_write_lands_in_a_short_step(void)
+{
+    begin(HARDWARE_CGB, false);
+    write(PPU_LYC_ADDRESS, 143);
+    write(PPU_LCDC_ADDRESS, LCD | BG_ON);
+    run_to(143, 454);
+    interrupts.interrupt_flag = 0;
+    write(PPU_STAT_ADDRESS, PPU_STAT_LYC_INTERRUPT);
+    ppu_step(&ppu, 1);
+    assert(interrupts.interrupt_flag == INTERRUPT_LCD_STAT);
+    assert(ppu.ly == 143 && ppu.line_dot == 455);
+}
+
+/* The pulse of line 0 lasts to dot 4 on a DMG: a write in its first M-cycle
+ * still finds it. */
+static void test_line_0_pulse_on_a_dmg(void)
+{
+    for (unsigned dot = 3; dot <= 4; dot++) {
+        begin(HARDWARE_DMG, false);
+        write(PPU_LYC_ADDRESS, 200);
+        write(PPU_LCDC_ADDRESS, LCD | BG_ON);
+        run_to(153, 440);
+        run_to(0, dot);
+        interrupts.interrupt_flag = 0;
+        write(PPU_STAT_ADDRESS, PPU_STAT_OAM_INTERRUPT);
+        assert(stat_requested() == (dot < 4));
+    }
+}
+
+/* While the LCD is off LY = LYC stays as it was, whatever LYC becomes, and a
+ * STAT write that enables it again asks for the interrupt (gambatte's
+ * lycEnable/lcdoff_lycirqen_*, the same on both consoles). */
+static void test_stat_write_with_the_lcd_off(void)
+{
+    static const HardwareMode modes[] = { HARDWARE_DMG, HARDWARE_CGB };
+
+    for (size_t i = 0; i < 2; i++) {
+        for (unsigned matched = 0; matched < 2; matched++) {
+            begin(modes[i], false);
+            write(PPU_LYC_ADDRESS, matched ? 146 : 200);
+            write(PPU_STAT_ADDRESS, PPU_STAT_LYC_INTERRUPT);
+            write(PPU_LCDC_ADDRESS, LCD | BG_ON);
+            run_to(146, 20);
+            write(PPU_LCDC_ADDRESS, 0x00);
+            write(PPU_LYC_ADDRESS, matched ? 255 : 146);
+            interrupts.interrupt_flag = 0;
+            write(PPU_STAT_ADDRESS, PPU_STAT_LYC_INTERRUPT);
+            assert(modes[i] == HARDWARE_DMG || !stat_requested());
+            write(PPU_STAT_ADDRESS, 0x00);
+            interrupts.interrupt_flag = 0;
+            write(PPU_STAT_ADDRESS, PPU_STAT_LYC_INTERRUPT);
+            assert(stat_requested() == (matched != 0));
+        }
+    }
+}
+
+/* The CGB's boot ROM leaves the PPU on line 144, where LYC = 0 does not match. */
+static void test_boot_phase_does_not_match(void)
+{
+    begin(HARDWARE_CGB, false);
+    write(PPU_LCDC_ADDRESS, LCD | BG_ON);
+    ppu_enter_cgb_boot_phase(&ppu);
+    interrupts.interrupt_flag = 0;
+    write(PPU_STAT_ADDRESS, PPU_STAT_LYC_INTERRUPT);
+    ppu_step(&ppu, 4);
+    assert(!stat_requested());
 }
 
 /*
@@ -567,6 +791,12 @@ int main(void)
     test_tile_select_set_during_a_fetch();
     test_palette_memory_is_closed_off_drawing();
     test_stat_write_has_no_glitch();
+    test_stat_and_lyc_writes_land_later();
+    test_new_lyc_waits_for_a_comparison();
+    test_write_lands_in_a_short_step();
+    test_line_0_pulse_on_a_dmg();
+    test_stat_write_with_the_lcd_off();
+    test_boot_phase_does_not_match();
     test_halt_notices_a_request_later();
 
     printf("CGB timing tests passed!\n");

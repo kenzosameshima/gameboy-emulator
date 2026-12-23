@@ -1357,7 +1357,7 @@ static void test_mode_0_in_double_speed(void)
 }
 
 /* Line 153 compares 153 for 4 dots, nothing for 4, then 0. Its last M-cycle
- * reads as mode 0, and line 0's mode 2 pulse is over after one M-cycle. */
+ * reads as mode 0. */
 static void test_frame_end_in_double_speed(void)
 {
     setup_quiet();
@@ -1379,11 +1379,6 @@ static void test_frame_end_in_double_speed(void)
     assert(stat_mode() == PPU_MODE_VBLANK);
     run_by_2_to(153, 454);
     assert(stat_mode() == PPU_MODE_HBLANK);
-
-    run_by_2_to(0, 0);
-    assert(ppu.oam_pulse);
-    run_by_2_to(0, 2);
-    assert(!ppu.oam_pulse);
 }
 
 /* The line after the LCD comes on is 454 dots long. */
