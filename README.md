@@ -511,6 +511,8 @@ make build/frame_dump
 
 `frame_dump` takes `--model` too, and defaults to `auto`. A DMG gives a grayscale PNG, a CGB an RGB one; an output name not ending in `.png` gives the raw picture, one shade a byte on a DMG and three bytes (red, green, blue) a pixel on a CGB.
 
+While the LCD is off no frame is drawn, and a frame's length of time counts as one, as with the front end's `--frames`.
+
 Hold buttons by frame number to get past title screens (a button is held from the first frame up to, but not including, the second):
 
 ```sh
@@ -573,6 +575,7 @@ The test suite includes:
 - `test_acid2`: runs `roms/dmg-acid2.gb` and compares the picture with the reference screenshot pixel by pixel (`tests/data/dmg-acid2-reference.txt`, from the dmg-acid2 repository, MIT licence).
 - `test_memory_bus`: Memory and Bus boundaries, echo RAM.
 - `test_emulator`, `test_emulator_run`: cycle budgets, stall detection, fault reporting, and serial output through the whole machine.
+- `test_frame_dump`: `frame_dump` stops after the frames asked for and holds buttons in the right ones, with the LCD on and off.
 - `test_sdl_state`: the save state keys of the SDL front end, driven through its loop with scripted key events: a load puts the machine back, the newest battery save stays in `.sav.bak`, and what happens with no state, a damaged one, `--no-save`, a pause, or a file that cannot be written or moved. Built only where SDL2 is installed.
 
 - `test_sdl_model`: the whole SDL front end run for a frame on each model, and whether the window title and stderr say that the game needs a Game Boy Color; also the colours it turns a DMG's and a CGB's picture into. Built only where SDL2 is installed.

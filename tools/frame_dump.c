@@ -8,7 +8,8 @@
  *                  grayscale on a DMG, RGB on a CGB
  *           other  raw, 160x144, no header: on a DMG one byte (shade 0-3)
  *                  per pixel, on a CGB three (red, green, blue)
- *   frames  frames to run before saving (default 60)
+ *   frames  frames to run before saving (default 60); while the LCD is off, a
+ *           frame's length of time counts as one
  *   scale   integer pixel scale for PNG output (default 3)
  *   --press holds a button from one frame up to, but not including, another;
  *           names are right left up down a b select start, for example
@@ -369,18 +370,14 @@ int main(int argc, char **argv)
     emulator_set_model(emulator, model);
 
     EmulatorStatus status = emulator_load_rom(emulator, positional[0]);
-    unsigned long applied_frame = (unsigned long)-1;
+    unsigned long frame = 0;
 
-    while (status == EMULATOR_OK && emulator_frame_count(emulator) < frames) {
-        unsigned long frame = (unsigned long)emulator_frame_count(emulator);
-
-        if (frame != applied_frame) {
-            emulator_set_buttons(emulator,
-                                 held_at(presses, press_count, frame));
-            applied_frame = frame;
-        }
-
+    /* Counted here and not with emulator_frame_count(), which stands still
+     * while the LCD is off: a ROM that leaves it off would never end. */
+    while (status == EMULATOR_OK && frame < frames) {
+        emulator_set_buttons(emulator, held_at(presses, press_count, frame));
         status = emulator_run_frame(emulator);
+        frame++;
     }
 
     /* A CPU that stopped for good just leaves the picture as it is. */
@@ -406,8 +403,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "Could not write %s\n", out);
     }
 
-    printf("%s: %llu frames, %llu cycles%s\n", positional[0],
-           (unsigned long long)emulator_frame_count(emulator),
+    printf("%s: %lu frames, %llu cycles%s\n", positional[0], frame,
            (unsigned long long)emulator_cycles(emulator),
            status == EMULATOR_STALLED ? " (CPU stalled)" : "");
 

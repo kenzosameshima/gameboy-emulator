@@ -277,7 +277,11 @@ static inline uint8_t emulator_rgb555_channel(uint16_t pixel, unsigned shift)
 }
 
 
-/** Frames completed (VBlank entered), counted as emulator_cycles() is. */
+/**
+ * Frames completed (VBlank entered), counted as emulator_cycles() is. Stands
+ * still while the LCD is off, so to run for a number of frames, count the
+ * calls of emulator_run_frame() instead.
+ */
 uint64_t emulator_frame_count(const Emulator *emulator);
 
 
