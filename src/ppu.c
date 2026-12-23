@@ -431,13 +431,8 @@ static void ppu_begin_line_log(Ppu *ppu)
     ppu->line_registers[PPU_LOGGED_SCX] = ppu->scx;
     ppu->line_registers[PPU_LOGGED_SCY] = ppu->scy;
     ppu->line_registers[PPU_LOGGED_WX] = ppu->wx;
+    ppu->line_registers[PPU_LOGGED_WY] = ppu->wy;
     ppu->write_count = 0;
-}
-
-static unsigned ppu_write_log_limit(const Ppu *ppu)
-{
-    return hardware_is_cgb(*ppu->hardware) ? PPU_WRITE_LOG_SIZE
-                                           : PPU_DMG_WRITE_LOG_SIZE;
 }
 
 static void ppu_log_entry(
@@ -447,7 +442,7 @@ static void ppu_log_entry(
     uint8_t value
 )
 {
-    if (ppu->write_count < ppu_write_log_limit(ppu)) {
+    if (ppu->write_count < PPU_WRITE_LOG_SIZE) {
         PpuRegisterWrite *write = &ppu->writes[ppu->write_count++];
 
         write->dot = (uint16_t)dot;
@@ -461,20 +456,21 @@ static void ppu_log_entry(
  * all but the palettes are one behind them (SameBoy's tables of write conflicts
  * in Core/sm83_cpu.c, and every mealybug picture of a CPU CGB C that writes one
  * of them). In double speed LCDC is a dot earlier (AGE's m3-bg-lcdc-ds, and
- * SameBoy), and so is SCX, but not SCY and WX (SameBoy; no picture here shows
- * these three at that speed).
+ * SameBoy), and so is SCX, but not SCY (SameBoy; no picture here shows these
+ * two at that speed).
  *
- * WX is assumed to be like the others: SameBoy has 2 dots and gambatte's
- * video.cpp 1, and no picture here tells.
+ * WX and WY are a dot earlier too, which gambatte's window/ ROMs show: late_wx_*
+ * for WX and late_wy_* for WY, each with its _ds_ versions.
  */
 static unsigned ppu_write_delay(const Ppu *ppu, PpuLoggedRegister reg)
 {
     static const uint8_t delays[2][PPU_LOGGED_COUNT] = {
         {
             [PPU_LOGGED_LCDC] = 1, [PPU_LOGGED_SCX] = 1,
-            [PPU_LOGGED_SCY] = 1, [PPU_LOGGED_WX] = 1
+            [PPU_LOGGED_SCY] = 1, [PPU_LOGGED_WX] = 1,
+            [PPU_LOGGED_WY] = 1
         },
-        { [PPU_LOGGED_SCY] = 1, [PPU_LOGGED_WX] = 1 }
+        { [PPU_LOGGED_SCY] = 1 }
     };
 
     return delays[ppu->speed->doubled][reg];
@@ -500,8 +496,9 @@ static void ppu_log_write(
         unsigned dot = ppu->line_dot + ppu_write_delay(ppu, reg);
 
         /* Past the line's last dot nothing is left to draw on it. */
-        ppu_log_entry(ppu, dot < PPU_DOTS_PER_LINE ? dot : ppu->line_dot, reg,
-                      value);
+        ppu_log_entry(ppu,
+                      dot < PPU_DOTS_PER_LINE ? dot : PPU_DOTS_PER_LINE - 1,
+                      reg, value);
     } else if (palette) {
         unsigned dot = ppu->line_dot < PALETTE_WRITE_LEAD
             ? 0
@@ -529,6 +526,49 @@ uint8_t ppu_register_at(
     }
 
     return value;
+}
+
+/*
+ * Whether the window is on and WY is `ly`, each at its own dot of the line.
+ *
+ * The PPU looks for this at a few moments only, and once it has found it the
+ * window can start on every line to the end of the frame, whatever WY becomes:
+ *
+ *   line 0         dot 1 on a DMG; 2 on a CGB, in double speed 1 for LCDC
+ *   lines 0-142    dot 450 for the line itself, and 454 for the next one
+ *
+ * The moments are gambatte's (ppu.cpp), and its window/ late_wy_*, late_enable_*
+ * and arg/ ROMs, checked on a DMG and on a CPU CGB C, show them, but for the
+ * one at dot 450. While it draws, the PPU also compares WY with the line it is
+ * on, for that line only: see window_on_line() in ppu_render.c.
+ */
+static bool ppu_window_met(
+    const Ppu *ppu,
+    unsigned lcdc_dot,
+    unsigned wy_dot,
+    unsigned ly
+)
+{
+    return (ppu_register_at(ppu, PPU_LOGGED_LCDC, lcdc_dot) &
+            PPU_LCDC_WINDOW_ENABLE) != 0 &&
+           ppu_register_at(ppu, PPU_LOGGED_WY, wy_dot) == ly;
+}
+
+/* Line 0 begins the search again. To be called when its drawing starts. */
+static void ppu_find_window_on_line_0(Ppu *ppu)
+{
+    unsigned wy_dot = hardware_is_cgb(*ppu->hardware) ? 2 : 1;
+    unsigned lcdc_dot = ppu->speed->doubled ? 1 : wy_dot;
+
+    ppu->window_reached = ppu_window_met(ppu, lcdc_dot, wy_dot, 0);
+}
+
+/* To be called when a visible line ends, with its log still there. */
+static void ppu_find_window_at_line_end(Ppu *ppu)
+{
+    ppu->window_reached = ppu->window_reached ||
+                          ppu_window_met(ppu, 450, 450, ppu->ly) ||
+                          ppu_window_met(ppu, 454, 454, ppu->ly + 1u);
 }
 
 /*
@@ -699,6 +739,8 @@ void ppu_reset(Ppu *ppu)
     ppu->wx = 0;
     ppu->vbk = 0;
     ppu->unsigned_tile_byte = 0;
+    ppu->window_reached = false;
+    ppu->window_carried = false;
     ppu->bcps = 0;
     ppu->ocps = 0;
     ppu->opri = 0;
@@ -819,6 +861,28 @@ uint8_t ppu_read(const Ppu *ppu, uint16_t address)
     }
 }
 
+/*
+ * Works out when the drawing under way ends, from the writes logged so far. No
+ * line comes near the limit, which only keeps the PPU from waiting for a dot
+ * that never comes.
+ */
+static void ppu_find_drawing_end(Ppu *ppu)
+{
+    unsigned end = OAM_SCAN_END_DOT + ppu_drawing_dots(ppu);
+
+    ppu->drawing_end_dot = (uint16_t)(
+        end < PPU_DOTS_PER_LINE ? end : PPU_DOTS_PER_LINE - 1);
+}
+
+/* To be called after a write to LCDC, SCX, WX or WY, which can change what is
+ * left of the line. */
+static void ppu_drawing_changed(Ppu *ppu)
+{
+    if (ppu->mode == PPU_MODE_DRAWING) {
+        ppu_find_drawing_end(ppu);
+    }
+}
+
 static void ppu_write_lcdc(Ppu *ppu, uint8_t value)
 {
     bool was_on = ppu_lcd_on(ppu);
@@ -829,6 +893,7 @@ static void ppu_write_lcdc(Ppu *ppu, uint8_t value)
         /* Turning the LCD off blanks the screen and rewinds to line 0. */
         ppu_blank_screen(ppu);
         ppu_start_frame(ppu);
+        ppu->window_carried = false;
         ppu->mode = PPU_MODE_HBLANK;
     } else if (!was_on && ppu_lcd_on(ppu)) {
         /*
@@ -889,6 +954,7 @@ void ppu_write(Ppu *ppu, uint16_t address, uint8_t value)
         case PPU_LCDC_ADDRESS:
             ppu_log_write(ppu, PPU_LOGGED_LCDC, ppu->lcdc, value, false);
             ppu_write_lcdc(ppu, value);
+            ppu_drawing_changed(ppu);
             break;
 
         case PPU_STAT_ADDRESS:
@@ -917,6 +983,7 @@ void ppu_write(Ppu *ppu, uint16_t address, uint8_t value)
         case PPU_SCX_ADDRESS:
             ppu_log_write(ppu, PPU_LOGGED_SCX, ppu->scx, value, false);
             ppu->scx = value;
+            ppu_drawing_changed(ppu);
             break;
 
         case PPU_LYC_ADDRESS:
@@ -944,12 +1011,15 @@ void ppu_write(Ppu *ppu, uint16_t address, uint8_t value)
             break;
 
         case PPU_WY_ADDRESS:
+            ppu_log_write(ppu, PPU_LOGGED_WY, ppu->wy, value, false);
             ppu->wy = value;
+            ppu_drawing_changed(ppu);
             break;
 
         case PPU_WX_ADDRESS:
             ppu_log_write(ppu, PPU_LOGGED_WX, ppu->wx, value, false);
             ppu->wx = value;
+            ppu_drawing_changed(ppu);
             break;
 
         case PPU_VBK_ADDRESS:
@@ -1076,6 +1146,10 @@ void ppu_oam_bug(Ppu *ppu, PpuOamBug kind)
 /* Moves to the next line (or the next frame), picking the new mode. */
 static void ppu_finish_line(Ppu *ppu)
 {
+    if (ppu->ly < FIRST_VBLANK_LINE) {
+        ppu_find_window_at_line_end(ppu);
+    }
+
     ppu->ly++;
     ppu->scanned_sprites = 0;
     ppu->lcd_on_line = false;
@@ -1104,9 +1178,13 @@ static void ppu_start_drawing(Ppu *ppu)
 {
     /* The first line after LCD on has no scan, but shows its sprites here. */
     ppu_scan_oam(ppu, OAM_SCAN_END_DOT, false);
+
+    if (ppu->ly == 0) {
+        ppu_find_window_on_line_0(ppu);
+    }
+
     ppu->mode = PPU_MODE_DRAWING;
-    ppu->drawing_end_dot =
-        (uint16_t)(OAM_SCAN_END_DOT + ppu_drawing_dots(ppu));
+    ppu_find_drawing_end(ppu);
     ppu_update_stat_line(ppu);
 }
 
@@ -1295,12 +1373,18 @@ void ppu_sync_state(Ppu *ppu, StateIo *io)
     state_require(io, ppu->unsigned_tile_byte == 0 ||
                       hardware_is_cgb(*ppu->hardware));
 
+    /* Only a DMG has a window start left over for the next line. */
+    state_bool(io, &ppu->window_reached);
+    state_bool(io, &ppu->window_carried);
+    state_require(io, !ppu->window_carried ||
+                      !hardware_is_cgb(*ppu->hardware));
+
     state_bytes(io, ppu->line_registers, sizeof(ppu->line_registers));
 
     uint8_t write_count = (uint8_t)ppu->write_count;
 
     state_u8(io, &write_count);
-    state_require(io, write_count <= ppu_write_log_limit(ppu));
+    state_require(io, write_count <= PPU_WRITE_LOG_SIZE);
     ppu->write_count = write_count;
 
     /* All of the log, so that the size does not depend on the count. */

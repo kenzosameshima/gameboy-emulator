@@ -100,6 +100,7 @@ typedef enum {
     PPU_LOGGED_SCX,
     PPU_LOGGED_SCY,
     PPU_LOGGED_WX,
+    PPU_LOGGED_WY,
     PPU_LOGGED_COUNT
 } PpuLoggedRegister;
 
@@ -114,14 +115,10 @@ enum {
      * As many as a line can take. An instruction that writes takes 2 M-cycles
      * at least, which in double speed is 4 dots, so 114 fit in the 456 dots of
      * a line, and one more if it begins inside an instruction that writes in
-     * two M-cycles running, such as LD [a16],SP.
+     * two M-cycles running, such as LD [a16],SP. A DMG has time for 57, of
+     * which one to a palette takes two entries.
      */
-    PPU_WRITE_LOG_SIZE = 115,
-
-    /* A DMG keeps the limit this began with and drops what is past it, though
-     * a line can take 57 writes there, and one to a palette takes two
-     * entries. */
-    PPU_DMG_WRITE_LOG_SIZE = 32
+    PPU_WRITE_LOG_SIZE = 115
 };
 
 typedef struct Ppu {
@@ -173,6 +170,10 @@ typedef struct Ppu {
     PpuMode mode;
     uint16_t line_dot;      /* dots into the current line, 0-455 */
     uint8_t window_line;    /* next window row to draw; counts window starts */
+    bool window_reached;    /* LY has met WY on this frame with the window on,
+                               so the window can start on any line */
+    bool window_carried;    /* WX 166 on a DMG: the next line begins with the
+                               window */
     bool stat_line;         /* the ORed STAT interrupt condition */
     bool lyc_flag;          /* latched LY == LYC; frozen while the LCD is off */
     uint16_t drawing_end_dot;   /* dot of the line where mode 3 ends */
@@ -220,9 +221,9 @@ typedef struct Ppu {
  * scroll registers and the map and tile data selects as they were then, and
  * pixel x comes out at dot 92 + SCX mod 8 + x. The palettes and the BG and
  * OBJ enable bits are those in force at the pixel's dot, from a log of the
- * writes made during the line, and so are WX and the window enable bit that
+ * writes made during the line, and so are WX, WY and the window enable bit that
  * start the window, which restarts the fetcher and so delays its pixels by 6
- * dots. The line's sprites are picked at the
+ * dots. A write to one of these or to SCX during drawing moves its end. The line's sprites are picked at the
  * start of drawing by the positions the OAM scan read, two sprites in 4 dots,
  * and fetched through the FIFO: reaching one stops the
  * pixels until the fetcher has its next tile, then for the 6 dots of the
