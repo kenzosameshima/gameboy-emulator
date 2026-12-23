@@ -422,6 +422,11 @@ bool bus_speed_switch_armed(const Bus *bus)
     return bus->speed->armed;
 }
 
+bool bus_vram_dma_block_is_due(const Bus *bus)
+{
+    return hdma_request(bus->hdma) == HDMA_REQUEST_BLOCK;
+}
+
 bool bus_vram_dma_meets_switch(Bus *bus)
 {
     return hdma_meet_speed_switch(bus->hdma, !bus->speed->doubled);

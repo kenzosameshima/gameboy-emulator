@@ -90,8 +90,9 @@ typedef struct {
      */
     uint16_t speed_switch_wait;
 
-    /* The opcode at PC was read before that pause: the next instruction is this
-     * one, whatever memory holds by then. See cpu_stop(). */
+    /* The opcode at PC was read before that pause or before a HALT: the next
+     * instruction is this one, whatever memory holds by then, and it runs before
+     * any interrupt. See cpu_stop() and cpu_halt(). */
     bool opcode_fetched;
     uint8_t fetched_opcode;
 
@@ -142,14 +143,15 @@ static inline bool cpu_is_deep_in_halt(const CPU *cpu)
 }
 
 /*
- * For a tick handler: whether the M-cycle is the one in which an instruction's
- * opcode was fetched, the first of a cpu_step() that executes one. The opcode
- * has been read and nothing of it is done.
+ * For a tick handler: whether the M-cycle is the first of an instruction, in
+ * which its opcode was fetched, or of an interrupt dispatch, in which the CPU
+ * drops the one it fetched. Nothing else of either is done yet.
  */
 static inline bool cpu_is_fetching_opcode(const CPU *cpu)
 {
-    return cpu->step_cycles == CYCLES_PER_MCYCLE &&
-           cpu->step_status == CPU_STEP_EXECUTED && !cpu_is_waiting(cpu);
+    return cpu->step_cycles == CYCLES_PER_MCYCLE && !cpu_is_waiting(cpu) &&
+           (cpu->step_status == CPU_STEP_EXECUTED ||
+            cpu->step_status == CPU_STEP_INTERRUPT_SERVICED);
 }
 
 /*

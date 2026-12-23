@@ -162,6 +162,11 @@ void hdma_copy(Hdma *hdma, unsigned count)
  * the destination overflows (Pan Docs), which leaves the blocks not copied
  * (SameBoy, gambatte). An HBlank transfer stopped by the very instruction in
  * which its block was asked for still copies that one (gambatte).
+ *
+ * An HBlank that began while the bytes moved gets no block. That takes a block
+ * copied outside HBlank, so one that a HALT held back: gambatte's
+ * hdma_transition_*halt_late_unhalt_scx1_1, and _2, where the HBlank begins
+ * right after them and does get one.
  */
 bool hdma_finish_block(Hdma *hdma)
 {
@@ -176,6 +181,8 @@ bool hdma_finish_block(Hdma *hdma)
 
     if (!more) {
         hdma->request = HDMA_REQUEST_NONE;
+        hdma->in_hblank = hdma->hblank_transfer &&
+                          ppu_hblank_for_dma(hdma->ppu);
     }
 
     return more;

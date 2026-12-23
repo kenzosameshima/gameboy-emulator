@@ -131,6 +131,9 @@ uint8_t bus_dma_read(Bus *bus, uint16_t address);
  */
 uint8_t bus_vram_dma_read(Bus *bus, uint16_t address);
 
+/* Whether a block of the VRAM DMA waits for the CPU to let go of the bus. */
+bool bus_vram_dma_block_is_due(const Bus *bus);
+
 /* Whether KEY1 asks for the speed to change at the next STOP. */
 bool bus_speed_switch_armed(const Bus *bus);
 
