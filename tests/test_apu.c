@@ -24,6 +24,9 @@ static Apu apu;
 /* The console, a DMG but in the tests that change it. */
 static HardwareMode hardware = HARDWARE_DMG;
 
+/* At normal speed but in the tests that change it. */
+static SpeedSwitch speed;
+
 /* The frame sequencer is clocked from the system counter. As the Emulator
  * does, each M-cycle steps a real Timer and hands the APU the counter bits
  * that fell. */
@@ -67,7 +70,7 @@ static bool channel_on(unsigned channel)
  * sequencer at step 0, and a counter that starts a tick from zero. */
 static void fresh(void)
 {
-    apu_init(&apu, &hardware);
+    apu_init(&apu, &hardware, &speed);
     counter_at(0);
     write(APU_NR52_ADDRESS, 0x00);
     write(APU_NR52_ADDRESS, 0x80);
@@ -75,7 +78,7 @@ static void fresh(void)
 
 static void test_registers_after_the_boot_rom(void)
 {
-    apu_init(&apu, &hardware);
+    apu_init(&apu, &hardware, &speed);
 
     static const struct {
         uint16_t address;
@@ -105,6 +108,17 @@ static void test_registers_after_the_boot_rom(void)
 
         assert(read(boot[i].address) == boot[i].value);
     }
+
+    /* The second note, whose steps last (2048 - 7C1) * 4 = 252 cycles: where
+     * in its waveform it is comes from gambatte's ch1_init_pos ROMs. */
+    const ApuChannel *note = &apu.channel[0];
+
+    assert(note->length == 64 && note->volume == 0);
+    assert(note->position == 2 && note->timer == 24);
+    counter_at(0);
+    run(24);
+    assert(note->position == 3 && note->timer == 252);
+    assert(apu.frame_step == 1);
 }
 
 /* Unused bits read as 1, per register. */
@@ -926,7 +940,7 @@ static void test_pcm_registers(void)
         write(APU_NR13_ADDRESS, 0xFF);
         write(APU_NR14_ADDRESS, 0x87);
         assert(read(APU_PCM12_ADDRESS) == 0x00);
-        run(4);
+        run(12);
         assert(read(APU_PCM12_ADDRESS) == 0x0A);
         run(24);                     /* step 7 */
         assert(read(APU_PCM12_ADDRESS) == 0x00);
@@ -938,7 +952,7 @@ static void test_pcm_registers(void)
         write(APU_NR21_ADDRESS, 0xC0);
         write(APU_NR22_ADDRESS, 0x50);
         write(APU_NR24_ADDRESS, 0x80);
-        run(8192);
+        run(8192 + 8);
         assert(read(APU_PCM12_ADDRESS) == 0x5A);
 
         /* NR50 and NR51 come after it, and a write does nothing. */
@@ -988,6 +1002,165 @@ static void test_pcm_registers(void)
     fresh();
     assert(read(APU_PCM12_ADDRESS) == 0xFF);
     assert(read(APU_PCM34_ADDRESS) == 0xFF);
+}
+
+/* The registers of a pulse channel's duty, envelope and trigger. */
+typedef struct PulseRegisters {
+    uint16_t duty;
+    uint16_t envelope;
+    uint16_t low;
+    uint16_t trigger;
+} PulseRegisters;
+
+static const PulseRegisters pulses[2] = {
+    { APU_NR11_ADDRESS, APU_NR12_ADDRESS, APU_NR13_ADDRESS, APU_NR14_ADDRESS },
+    { APU_NR21_ADDRESS, APU_NR22_ADDRESS, APU_NR23_ADDRESS, APU_NR24_ADDRESS }
+};
+
+/* How many M-cycles of `cycles` each pass until the duty step moves. */
+static unsigned steps_until_it_moves(unsigned channel, CpuCycles cycles)
+{
+    uint8_t from = apu.channel[channel].position;
+    unsigned steps = 0;
+
+    while (apu.channel[channel].position == from) {
+        apu_step(&apu, cycles, 0);
+        steps++;
+        assert(steps < 10000);
+    }
+
+    return steps;
+}
+
+/*
+ * The first step of a pulse channel is longer than its period, here 64 cycles:
+ * by 8 T-cycles if it was off and by 4 if it was playing, less the APU's phase,
+ * which is 3 at normal speed. An M-cycle sees it once it has passed.
+ */
+static void test_pulse_start_is_late(void)
+{
+    for (unsigned channel = 0; channel < 2; channel++) {
+        const PulseRegisters *pulse = &pulses[channel];
+
+        fresh();
+        write(pulse->envelope, 0xF0);
+        write(pulse->low, 0xF0);
+        write(pulse->trigger, 0x87);
+        assert(steps_until_it_moves(channel, 4) == 18);     /* 69 cycles */
+
+        /* A trigger does not move the duty step. */
+        run(20);
+        write(pulse->trigger, 0x87);
+        assert(apu.channel[channel].position == 1);
+        assert(steps_until_it_moves(channel, 4) == 17);     /* 65 cycles */
+
+        /* One that was stopped starts as late as the first time. */
+        write(pulse->envelope, 0x00);
+        write(pulse->envelope, 0xF0);
+        write(pulse->trigger, 0x87);
+        assert(apu.channel[channel].position == 2);
+        assert(steps_until_it_moves(channel, 4) == 18);
+    }
+}
+
+/* In double speed the phase is 0 when the APU is switched on, and every other
+ * M-cycle is 2 T-cycles into the APU's 4. */
+static void test_pulse_start_in_double_speed(void)
+{
+    hardware = HARDWARE_CGB;
+    speed.doubled = true;
+
+    for (unsigned odd = 0; odd < 2; odd++) {
+        fresh();
+        assert(apu.phase == 0);
+        write(APU_NR12_ADDRESS, 0xF0);
+        write(APU_NR13_ADDRESS, 0xF0);
+
+        for (unsigned i = 0; i < 4 + odd; i++) {
+            apu_step(&apu, 2, 0);
+        }
+
+        write(APU_NR14_ADDRESS, 0x87);
+        assert(steps_until_it_moves(0, 2) == (odd ? 35 : 36));
+    }
+
+    speed.doubled = false;
+    hardware = HARDWARE_DMG;
+}
+
+/* The step a channel starts in from off puts out 0, whatever the waveform has
+ * there; a trigger while it plays silences nothing. */
+static void test_first_pulse_step_is_silent(void)
+{
+    hardware = HARDWARE_CGB;
+
+    for (unsigned channel = 0; channel < 2; channel++) {
+        const PulseRegisters *pulse = &pulses[channel];
+        uint8_t high = channel == 0 ? 0x0F : 0xF0;
+
+        fresh();
+        write(pulse->duty, 0x80);       /* 10000111 from step 0 on */
+        write(pulse->envelope, 0xF0);
+        write(pulse->low, 0xF0);
+        write(pulse->trigger, 0x87);
+        assert(read(APU_PCM12_ADDRESS) == 0x00);
+
+        /* Still in that step, and still silent, after another trigger. */
+        run(32);
+        write(pulse->trigger, 0x87);
+        assert(read(APU_PCM12_ADDRESS) == 0x00);
+
+        /* Its next high step. */
+        while (read(APU_PCM12_ADDRESS) == 0x00) {
+            run(4);
+        }
+
+        assert(read(APU_PCM12_ADDRESS) == high);
+        write(pulse->trigger, 0x87);
+        assert(read(APU_PCM12_ADDRESS) == high);
+
+        /* In the same high step, but from off. */
+        write(pulse->envelope, 0x00);
+        write(pulse->envelope, 0xF0);
+        write(pulse->trigger, 0x87);
+        assert(read(APU_PCM12_ADDRESS) == 0x00);
+        (void)steps_until_it_moves(channel, 4);
+        assert(read(APU_PCM12_ADDRESS) == high);
+    }
+
+    hardware = HARDWARE_DMG;
+}
+
+/* The way back to normal speed costs the APU a T-cycle: the phase falls by one
+ * and what a channel that plays waits for comes one later. The way to double
+ * speed moves neither. */
+static void test_speed_switch_moves_the_phase(void)
+{
+    hardware = HARDWARE_CGB;
+    fresh();
+    write(APU_NR12_ADDRESS, 0xF0);
+    write(APU_NR14_ADDRESS, 0x80);
+
+    int32_t left = apu.channel[0].timer;
+
+    assert(apu.phase == 3);
+
+    for (unsigned back = 1; back <= 4; back++) {
+        uint8_t before = apu.phase;
+
+        speed.doubled = true;
+        apu_switch_speed(&apu, 0);
+        assert(apu.phase == before);
+        assert(apu.channel[0].timer == left + (int32_t)back - 1);
+
+        speed.doubled = false;
+        apu_switch_speed(&apu, 0);
+        assert(apu.phase == (7 - back) % 4);
+        assert(apu.channel[0].timer == left + (int32_t)back);
+        assert(apu.channel[1].timer == 0);      /* it is off */
+    }
+
+    hardware = HARDWARE_DMG;
 }
 
 /* The channels take any step: 2 T-cycles is an M-cycle of a CGB in double
@@ -1043,6 +1216,10 @@ int main(void)
     test_cgb_power_off_clears_the_lengths();
     test_cgb_wave_ram_while_off();
     test_pcm_registers();
+    test_pulse_start_is_late();
+    test_pulse_start_in_double_speed();
+    test_first_pulse_step_is_silent();
+    test_speed_switch_moves_the_phase();
 
     printf("APU tests passed!\n");
 

@@ -33,16 +33,16 @@ enum {
 
     HEADER_SIZE = 29,
     MODEL_OFFSET = 24,
-    ROM_ONLY_PAYLOAD_SIZE = 96452,
+    ROM_ONLY_PAYLOAD_SIZE = 96456,
     SPEED_WAIT_AT = 29,         /* the last of the CPU, two bytes */
-    TICKS_LATE_AT = 97,         /* then tick_waiting */
-    VBK_AT = 209,               /* all of these are in the payload */
-    BCPS_AT = 210,              /* then ocps and opri */
-    PALETTES_AT = 17334,        /* the background's, then the sprites' */
-    FRAMEBUFFER_AT = 17462,     /* two bytes a pixel */
-    MEMORY_AT = 63542,
-    SPEED_AT = 96442,           /* doubled, then armed */
-    HDMA_AT = 96444,            /* source, destination, then 4 bytes */
+    PHASE_AT = 97,              /* then tick_waiting */
+    VBK_AT = 213,               /* all of these are in the payload */
+    BCPS_AT = 214,              /* then ocps and opri */
+    PALETTES_AT = 17338,        /* the background's, then the sprites' */
+    FRAMEBUFFER_AT = 17466,     /* two bytes a pixel */
+    MEMORY_AT = 63546,
+    SPEED_AT = 96446,           /* doubled, then armed */
+    HDMA_AT = 96448,            /* source, destination, then 4 bytes */
     MAX_STATE_SIZE = 0x40000,
 
     ROM_SIZE = 0x10000,
@@ -944,8 +944,8 @@ static void test_format(void)
     assert(state.size == HEADER_SIZE + ROM_ONLY_PAYLOAD_SIZE);
     assert(memcmp(state.data, "GBSTATE\x1A", 8) == 0);
 
-    /* Version 12, then the ROM's size, 0x200. */
-    static const uint8_t numbers[12] = { 12, 0, 0, 0, 0, 2 };
+    /* Version 13, then the ROM's size, 0x200. */
+    static const uint8_t numbers[12] = { 13, 0, 0, 0, 0, 2 };
 
     assert(memcmp(state.data + 8, numbers, sizeof(numbers)) == 0);
     assert(state.data[MODEL_OFFSET] == 0);
@@ -1035,8 +1035,8 @@ static void test_refusals(void)
     assert_refused(emulator, &bad, EMULATOR_ERROR_STATE_INVALID);
     bad = good;
 
-    for (uint8_t version = 0; version <= 13; version++) {
-        if (version != 12) {
+    for (uint8_t version = 0; version <= 14; version++) {
+        if (version != 13) {
             bad.data[8] = version;
             assert_refused(emulator, &bad, EMULATOR_ERROR_STATE_INVALID);
         }
@@ -1199,7 +1199,7 @@ static void test_speed_switch_is_saved(void)
     }
 
     capture(emulator, &state);
-    assert(payload[TICKS_LATE_AT] == 1 && payload[TICKS_LATE_AT + 1] == 1);
+    assert(payload[PHASE_AT] % 2 == 1 && payload[PHASE_AT + 1] == 1);
     assert_round_trip(emulator, rom_path, 1);
     emulator_destroy(emulator);
     rom_cgb_flag = 0x00;

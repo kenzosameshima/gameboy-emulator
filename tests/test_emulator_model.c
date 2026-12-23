@@ -426,7 +426,8 @@ static void test_io_registers(void)
  * Channel 1 still plays the boot ROM's second note, at volume 0. The boot ROM
  * writes 80 to NR11, so a length of 64, then C1 to NR13 and 87 to NR14 (its
  * disassembly), a duty step of 63 * 4 cycles. Where in the waveform the
- * channel is comes from gambatte's ch1_init_pos ROMs, checked on a CPU CGB C.
+ * channel is comes from gambatte's ch1_init_pos ROMs, checked on a CPU CGB C,
+ * and the sequencer's step from its ch*_init_*_counter_timing ROMs.
  */
 static void test_boot_note(void)
 {
@@ -445,6 +446,7 @@ static void test_boot_note(void)
         assert(channel->length == 64);
         assert(channel->position == 6);
         assert(channel->timer == 148);
+        assert(emulator->apu.frame_step == 0);
 
         /* The next duty step comes after that and lasts 252 cycles. */
         apu_step(&emulator->apu, 148, 0);

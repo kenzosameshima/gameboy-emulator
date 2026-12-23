@@ -51,7 +51,7 @@ static inline CpuCycles speed_real_cycles(bool doubled, CpuCycles cycles)
  * fast in double speed and the APU's sequencer does not, so there it is
  * clocked by bit 13 instead of bit 12 (Pan Docs, "Audio details", which counts
  * in DIV's bits: 5 instead of 4). Moving every bit down by one says the same
- * and lets the APU know nothing of the speed.
+ * and lets the sequencer be the same at both speeds.
  */
 static inline CounterEdges speed_apu_edges(bool doubled, CounterEdges fell)
 {

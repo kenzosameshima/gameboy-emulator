@@ -102,23 +102,18 @@ static void load_boot_palettes(Ppu *ppu, HardwareMode mode)
 }
 
 /*
- * The sound registers read as the DMG's do. Channel 1 still plays the second
- * note of the start-up sound, at volume 0. The boot ROM writes 80 to NR11,
- * which is a length of 64, and frequency 7C1 to NR13 and NR14 (disassembly).
- *
- * A trigger does not move the duty step, so a program can hear where in its
- * waveform the note was: gambatte's eight ch1_init_pos ROMs sample that. With
- * the note's 252 T-cycles a step, only this place, to an M-cycle, gives what
- * all eight expect. For compatibility mode, where the boot ROM takes another
- * time, it is assumed.
+ * The sound registers are as the DMG's boot ROM leaves them, and channel 1
+ * still plays the same note (see apu_init()), but elsewhere in its waveform and
+ * with the sequencer at another step. With the note's 252 T-cycles a step, only
+ * this place, to an M-cycle, gives what gambatte's eight ch1_init_pos ROMs
+ * expect of a CPU CGB C, and only step 0 suits its timing ROMs. For
+ * compatibility mode, where the boot ROM takes another time, both are assumed.
  */
 static void load_boot_note(Apu *apu)
 {
     ApuChannel *channel = &apu->channel[0];
 
-    apu->registers[APU_NR13_ADDRESS - APU_REGISTERS_START] = 0xC1;
-    apu->registers[APU_NR14_ADDRESS - APU_REGISTERS_START] = 0x87;
-    channel->length = 64;
+    apu->frame_step = 0;
     channel->position = 6;
     channel->timer = 148;
 }
