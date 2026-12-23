@@ -649,6 +649,7 @@ void ppu_reset(Ppu *ppu)
 {
     memset(ppu->vram, 0, sizeof(ppu->vram));
     memset(ppu->oam, 0, sizeof(ppu->oam));
+    memset(ppu->oam_extra, 0, sizeof(ppu->oam_extra));
     memset(ppu->bg_palettes, 0, sizeof(ppu->bg_palettes));
     memset(ppu->obj_palettes, 0, sizeof(ppu->obj_palettes));
     ppu_blank_screen(ppu);
@@ -680,6 +681,20 @@ void ppu_reset(Ppu *ppu)
     ppu_update_lyc_flag(ppu);
 }
 
+/*
+ * FEA0-FEFF. A CPU CGB C ignores bits 3 and 4 of the address, which leaves
+ * three groups of 8 bytes, at FEA0, FEC0 and FEE0 (SameBoy, Core/memory.c;
+ * gambatte, memory.cpp). Later revisions differ. What it holds at power on is
+ * not known, and starts here at 0. A DMG has no memory there and reads 0 (Pan
+ * Docs, "FEA0-FEFF range"; gambatte oamdma/oamdma_src*_busypushFEA1).
+ */
+static size_t ppu_oam_extra_index(uint16_t address)
+{
+    size_t offset = (size_t)(address - PPU_OAM_EXTRA_START);
+
+    return (offset >> 5) * 8 + (offset & 7);
+}
+
 uint8_t ppu_read(const Ppu *ppu, uint16_t address)
 {
     if (address >= PPU_VRAM_START && address <= PPU_VRAM_END) {
@@ -692,6 +707,12 @@ uint8_t ppu_read(const Ppu *ppu, uint16_t address)
         return ppu_oam_read_blocked(ppu)
             ? 0xFF
             : ppu->oam[address - PPU_OAM_START];
+    }
+
+    if (address >= PPU_OAM_EXTRA_START && address <= PPU_OAM_EXTRA_END) {
+        return ppu_oam_read_blocked(ppu)
+            ? 0xFF
+            : ppu->oam_extra[ppu_oam_extra_index(address)];
     }
 
     switch (address) {
@@ -814,6 +835,15 @@ void ppu_write(Ppu *ppu, uint16_t address, uint8_t value)
     if (address >= PPU_OAM_START && address <= PPU_OAM_END) {
         if (!ppu_oam_write_blocked(ppu)) {
             ppu->oam[address - PPU_OAM_START] = value;
+        }
+
+        return;
+    }
+
+    if (address >= PPU_OAM_EXTRA_START && address <= PPU_OAM_EXTRA_END) {
+        /* On a DMG it stays 0, which is what a read gives. */
+        if (hardware_is_cgb(*ppu->hardware) && !ppu_oam_write_blocked(ppu)) {
+            ppu->oam_extra[ppu_oam_extra_index(address)] = value;
         }
 
         return;
@@ -1230,6 +1260,13 @@ void ppu_sync_state(Ppu *ppu, StateIo *io)
 
     state_bytes(io, ppu->vram, sizeof(ppu->vram));
     state_bytes(io, ppu->oam, sizeof(ppu->oam));
+    state_bytes(io, ppu->oam_extra, sizeof(ppu->oam_extra));
+
+    for (size_t i = 0; i < PPU_OAM_EXTRA_SIZE; i++) {
+        state_require(io, ppu->oam_extra[i] == 0 ||
+                          hardware_is_cgb(*ppu->hardware));
+    }
+
     state_bytes(io, ppu->bg_palettes, sizeof(ppu->bg_palettes));
     state_bytes(io, ppu->obj_palettes, sizeof(ppu->obj_palettes));
 

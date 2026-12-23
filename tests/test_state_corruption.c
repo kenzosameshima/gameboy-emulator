@@ -29,17 +29,17 @@ enum {
     REGISTERS_SIZE = 348,
 
     /* SVBK and FF72-FF75, ahead of the work RAM. */
-    MEMORY_AT = 63432,
+    MEMORY_AT = 63456,
     MEMORY_REGISTERS_SIZE = 5,
 
     /* Double speed, and whether a switch is armed. */
-    SPEED_AT = 96332,
+    SPEED_AT = 96356,
 
     /* Source, destination, length, transfer, request, HBlank seen. */
-    HDMA_AT = 96334,
+    HDMA_AT = 96358,
     HDMA_SIZE = 8,
 
-    CARTRIDGE_OFFSET = 96342,
+    CARTRIDGE_OFFSET = 96366,
     CARTRIDGE_REGISTERS_SIZE = 22,      /* the most: the MBC3 and its clock */
 
     ROM_SIZE = 0x200,
@@ -292,7 +292,8 @@ enum {
     UNSIGNED_BYTE_AT = 211,
     LOG_AT = 219,
     LOG_ENTRIES = 115,
-    FRAMEBUFFER_AT = 17352,
+    OAM_EXTRA_AT = 17224,
+    FRAMEBUFFER_AT = 17376,
     PIXELS = EMULATOR_SCREEN_WIDTH * EMULATOR_SCREEN_HEIGHT,
     LAST_PIXEL_AT = FRAMEBUFFER_AT + 2 * (PIXELS - 1)
 };
@@ -394,6 +395,8 @@ static void test_every_limit(void)
         { "ocps on a DMG", OCPS_AT, 1, 0, 0 },
         { "opri on a DMG", OPRI_AT, 1, 0, 0 },
         { "unsigned_tile_byte on a DMG", UNSIGNED_BYTE_AT, 1, 0, 0 },
+        { "first byte behind OAM on a DMG", OAM_EXTRA_AT, 1, 0, 0 },
+        { "last byte behind OAM on a DMG", OAM_EXTRA_AT + 23, 1, 0, 0 },
         { "svbk on a DMG", MEMORY_AT, 1, 0, 0 },
         { "ff75", MEMORY_AT + 4, 0x01, 0, 0 },
         { "double speed on a DMG", SPEED_AT, 1, 0, 0 },

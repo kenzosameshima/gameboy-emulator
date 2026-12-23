@@ -33,15 +33,15 @@ enum {
 
     HEADER_SIZE = 29,
     MODEL_OFFSET = 24,
-    ROM_ONLY_PAYLOAD_SIZE = 96342,
+    ROM_ONLY_PAYLOAD_SIZE = 96366,
     SPEED_WAIT_AT = 29,         /* the last of the CPU, two bytes */
     VBK_AT = 207,               /* all of these are in the payload */
     BCPS_AT = 208,              /* then ocps and opri */
-    PALETTES_AT = 17224,        /* the background's, then the sprites' */
-    FRAMEBUFFER_AT = 17352,     /* two bytes a pixel */
-    MEMORY_AT = 63432,
-    SPEED_AT = 96332,           /* doubled, then armed */
-    HDMA_AT = 96334,            /* source, destination, then 4 bytes */
+    PALETTES_AT = 17248,        /* the background's, then the sprites' */
+    FRAMEBUFFER_AT = 17376,     /* two bytes a pixel */
+    MEMORY_AT = 63456,
+    SPEED_AT = 96356,           /* doubled, then armed */
+    HDMA_AT = 96358,            /* source, destination, then 4 bytes */
     MAX_STATE_SIZE = 0x40000,
 
     ROM_SIZE = 0x10000,
@@ -943,8 +943,8 @@ static void test_format(void)
     assert(state.size == HEADER_SIZE + ROM_ONLY_PAYLOAD_SIZE);
     assert(memcmp(state.data, "GBSTATE\x1A", 8) == 0);
 
-    /* Version 8, then the ROM's size, 0x200. */
-    static const uint8_t numbers[12] = { 8, 0, 0, 0, 0, 2 };
+    /* Version 9, then the ROM's size, 0x200. */
+    static const uint8_t numbers[12] = { 9, 0, 0, 0, 0, 2 };
 
     assert(memcmp(state.data + 8, numbers, sizeof(numbers)) == 0);
     assert(state.data[MODEL_OFFSET] == 0);
@@ -1047,7 +1047,9 @@ static void test_refusals(void)
     assert_refused(emulator, &bad, EMULATOR_ERROR_STATE_INVALID);
     bad.data[8] = 7;
     assert_refused(emulator, &bad, EMULATOR_ERROR_STATE_INVALID);
-    bad.data[8] = 9;
+    bad.data[8] = 8;
+    assert_refused(emulator, &bad, EMULATOR_ERROR_STATE_INVALID);
+    bad.data[8] = 10;
     assert_refused(emulator, &bad, EMULATOR_ERROR_STATE_INVALID);
     bad = good;
     bad.data[good.size / 2] ^= 1;

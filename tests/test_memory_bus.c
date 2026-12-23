@@ -207,6 +207,9 @@ static uint8_t expected_read(const TestMachine *m, uint16_t a)
     if (a <= 0xFE9F) {
         return ppu_read(&m->ppu, a);
     }
+    if (a <= 0xFEFF) {
+        return 0x00;
+    }
     if (a == 0xFF00) {
         return joypad_read(&m->joypad);
     }

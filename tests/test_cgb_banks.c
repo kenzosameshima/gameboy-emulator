@@ -305,6 +305,82 @@ static void test_dma_reads_the_selected_video_ram_bank(void)
     }
 }
 
+/* Where FEA0-FEFF keeps `address` on a CPU CGB C: bits 3 and 4 are ignored. */
+static uint16_t first_alias(uint16_t address)
+{
+    return (uint16_t)(address & ~0x18);
+}
+
+/* Behind OAM a CGB has 24 bytes in both modes, a DMG nothing, which reads 0. */
+static void test_memory_behind_oam(void)
+{
+    for (size_t i = 0; i < MACHINES; i++) {
+        bool cgb = hardware_is_cgb(machines[i]);
+        TestMachine m;
+
+        machine_init(&m, machines[i]);
+
+        for (uint16_t a = 0xFEA0; a <= 0xFEFF; a++) {
+            assert(read(&m, a) == 0x00);
+        }
+
+        /* Each byte on its own, by the first of its four addresses. */
+        for (uint16_t a = 0xFEA0; a <= 0xFEFF; a++) {
+            if (a == first_alias(a)) {
+                write(&m, a, (uint8_t)a);
+            }
+        }
+        for (uint16_t a = 0xFEA0; a <= 0xFEFF; a++) {
+            assert(read(&m, a) == (cgb ? (uint8_t)first_alias(a) : 0x00));
+        }
+
+        /* A write to the last of the four reaches the same byte. */
+        write(&m, 0xFEFF, 0x5A);
+        assert(read(&m, 0xFEE7) == (cgb ? 0x5A : 0x00));
+        assert(read(&m, 0xFEE6) == (cgb ? 0xE6 : 0x00));
+
+        /* None of it is OAM. */
+        for (size_t at = 0; at < PPU_OAM_SIZE; at++) {
+            assert(m.ppu.oam[at] == 0x00);
+        }
+
+        test_machine_destroy(&m);
+    }
+}
+
+/* It is closed whenever OAM is: to the PPU's scan and drawing, and to an OAM
+ * DMA, for reads and writes, on every console. */
+static void test_memory_behind_oam_is_blocked_with_oam(void)
+{
+    for (size_t i = 0; i < MACHINES; i++) {
+        uint8_t kept = hardware_is_cgb(machines[i]) ? 0x12 : 0x00;
+        TestMachine m;
+
+        machine_init(&m, machines[i]);
+        write(&m, 0xFEA0, 0x12);
+
+        bus_write(&m.bus, DMA_ADDRESS, 0xC0);
+        dma_step(&m.dma, DMA_STARTUP_CYCLES * CYCLES_PER_MCYCLE);
+        assert(dma_is_copying(&m.dma));
+        assert(read(&m, 0xFEA0) == 0xFF);
+        write(&m, 0xFEA0, 0x34);
+        dma_step(&m.dma, DMA_BYTES * CYCLES_PER_MCYCLE);
+        assert(!dma_is_copying(&m.dma));
+        assert(read(&m, 0xFEA0) == kept);
+
+        /* The first line after the LCD goes on has no scan. */
+        write(&m, PPU_LCDC_ADDRESS, 0x80);
+        assert(read(&m, 0xFEA0) == kept);
+        ppu_step(&m.ppu, 100);
+        assert(read(&m, 0xFEA0) == 0xFF);
+        write(&m, 0xFEA0, 0x56);
+        write(&m, PPU_LCDC_ADDRESS, 0x00);
+        assert(read(&m, 0xFEA0) == kept);
+
+        test_machine_destroy(&m);
+    }
+}
+
 /* A reset selects the first banks and clears them all. */
 static void test_reset_clears_every_bank(void)
 {
@@ -317,6 +393,7 @@ static void test_reset_clears_every_bank(void)
     write(&m, 0xD000, 0x34);
     write(&m, 0xFF72, 0x56);
     write(&m, 0xFF75, 0x70);
+    write(&m, 0xFEA0, 0x78);
 
     ppu_reset(&m.ppu);
     memory_init(&m.memory, &m.hardware);
@@ -326,6 +403,7 @@ static void test_reset_clears_every_bank(void)
     assert(read(&m, SVBK) == 0xF8);
     assert(read(&m, 0xFF72) == 0x00);
     assert(read(&m, 0xFF75) == 0x8F);
+    assert(read(&m, 0xFEA0) == 0x00);
     write(&m, VBK, 1);
     write(&m, SVBK, 7);
     assert(read(&m, 0x8000) == 0x00);
@@ -345,6 +423,8 @@ int main(void)
     test_undocumented_registers_are_separate();
     test_dma_reads_the_selected_work_ram_bank();
     test_dma_reads_the_selected_video_ram_bank();
+    test_memory_behind_oam();
+    test_memory_behind_oam_is_blocked_with_oam();
     test_reset_clears_every_bank();
 
     printf("CGB bank and register tests passed!\n");

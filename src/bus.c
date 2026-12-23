@@ -44,7 +44,7 @@ typedef enum BusRegion {
  */
 static BusRegion bus_decode(uint16_t address)
 {
-    /* 0000-FE9F: each region starts where the one before it ends. */
+    /* 0000-FEFF: each region starts where the one before it ends. */
     if (address <= MEM_ROM_END) {
         return BUS_REGION_ROM;
     }
@@ -60,7 +60,7 @@ static BusRegion bus_decode(uint16_t address)
     if (address <= MEM_ECHO_END) {
         return BUS_REGION_ECHO;
     }
-    if (address <= PPU_OAM_END) {
+    if (address <= PPU_OAM_EXTRA_END) {
         return BUS_REGION_OAM;
     }
 
@@ -70,7 +70,7 @@ static BusRegion bus_decode(uint16_t address)
         return BUS_REGION_HRAM;
     }
 
-    /* FEA0-FFFF: registers, with unused gaps between. */
+    /* FF00-FFFF: registers, with unused gaps between. */
     if (address == JOYPAD_ADDRESS) {
         return BUS_REGION_JOYPAD;
     }
