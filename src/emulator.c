@@ -50,7 +50,9 @@ static inline void emulator_advance(
 
     /* OAM DMA stands still while the speed changes (TCAGBD 3.8; SameBoy). They
      * say the same of HALT, which this does not model. */
-    if (!switching) {
+    if (switching) {
+        dma_pause(&emulator->dma);
+    } else {
         dma_step(&emulator->dma, cycles);
     }
 

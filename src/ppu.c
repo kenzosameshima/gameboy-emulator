@@ -11,6 +11,10 @@ enum {
 
     /* The OAM scan reads a row in this many dots, whatever the CPU's speed. */
     OAM_ROW_DOTS = 4,
+    OAM_SPRITE_DOTS = OAM_ROW_DOTS / 2,
+
+    /* A position the scan could not read. No line has a sprite there. */
+    OAM_HELD_BYTE = 0xFF,
 
     FIRST_VBLANK_LINE = 144,
 
@@ -527,8 +531,37 @@ uint8_t ppu_register_at(
     return value;
 }
 
+/*
+ * Reads the sprites the scan has come to by dot `end`, or finds nothing in
+ * their place while the OAM DMA has OAM. Sprite n is read at dot 2n, at both
+ * speeds. gambatte's oamdma/late_sp* ROMs, checked on a DMG and on a CPU CGB C,
+ * show both ends of that for sprites 0, 1, 2 and 39: a transfer that begins
+ * after a sprite is read does not hide it, nor move it by writing over it.
+ */
+static void ppu_scan_oam(Ppu *ppu, unsigned end, bool held)
+{
+    while (ppu->scanned_sprites < PPU_SPRITE_COUNT &&
+           ppu->scanned_sprites * OAM_SPRITE_DOTS < end) {
+        uint8_t *position = ppu->sprite_positions[ppu->scanned_sprites];
+        const uint8_t *entry = &ppu->oam[ppu->scanned_sprites * 4];
+
+        position[0] = held ? OAM_HELD_BYTE : entry[0];
+        position[1] = held ? OAM_HELD_BYTE : entry[1];
+        ppu->scanned_sprites++;
+    }
+}
+
+/* To be called before OAM changes: what the scan has read stays as it was. */
+static void ppu_before_oam_change(Ppu *ppu)
+{
+    if (ppu->mode == PPU_MODE_OAM_SCAN) {
+        ppu_scan_oam(ppu, ppu->line_dot, false);
+    }
+}
+
 static void ppu_start_frame(Ppu *ppu)
 {
+    ppu->scanned_sprites = 0;
     ppu->ly = 0;
     ppu->line_dot = 0;
     ppu->window_line = 0;
@@ -675,6 +708,8 @@ void ppu_reset(Ppu *ppu)
     /* Not used before they are set, but a save state holds them. */
     ppu->drawing_end_dot = 0;
     ppu->hblank_late = false;
+    memset(ppu->sprite_positions, 0, sizeof(ppu->sprite_positions));
+    ppu->oam_held = false;
     memset(ppu->writes, 0, sizeof(ppu->writes));
 
     ppu_start_frame(ppu);
@@ -834,6 +869,7 @@ void ppu_write(Ppu *ppu, uint16_t address, uint8_t value)
 
     if (address >= PPU_OAM_START && address <= PPU_OAM_END) {
         if (!ppu_oam_write_blocked(ppu)) {
+            ppu_before_oam_change(ppu);
             ppu->oam[address - PPU_OAM_START] = value;
         }
 
@@ -959,9 +995,16 @@ void ppu_write(Ppu *ppu, uint16_t address, uint8_t value)
     }
 }
 
+void ppu_hold_oam(Ppu *ppu)
+{
+    ppu_before_oam_change(ppu);
+    ppu->oam_held = true;
+}
+
 void ppu_oam_dma_write(Ppu *ppu, uint8_t index, uint8_t value)
 {
     ppu_render_pending_line(ppu);
+    ppu_before_oam_change(ppu);
 
     if (index < PPU_OAM_SIZE) {
         ppu->oam[index] = value;
@@ -990,6 +1033,8 @@ void ppu_oam_bug(Ppu *ppu, PpuOamBug kind)
     if (row >= ROWS) {
         return;
     }
+
+    ppu_before_oam_change(ppu);
 
     uint8_t *current = ppu->oam + row * ROW;
     uint8_t *previous = current - ROW;
@@ -1032,6 +1077,7 @@ void ppu_oam_bug(Ppu *ppu, PpuOamBug kind)
 static void ppu_finish_line(Ppu *ppu)
 {
     ppu->ly++;
+    ppu->scanned_sprites = 0;
     ppu->lcd_on_line = false;
     ppu->ly_advanced = false;
     ppu->oam_pulse = false;
@@ -1056,6 +1102,8 @@ static void ppu_finish_line(Ppu *ppu)
 /* Drawing starts: renders the line and works out when it will end. */
 static void ppu_start_drawing(Ppu *ppu)
 {
+    /* The first line after LCD on has no scan, but shows its sprites here. */
+    ppu_scan_oam(ppu, OAM_SCAN_END_DOT, false);
     ppu->mode = PPU_MODE_DRAWING;
     ppu->drawing_end_dot =
         (uint16_t)(OAM_SCAN_END_DOT + ppu_drawing_dots(ppu));
@@ -1064,6 +1112,10 @@ static void ppu_start_drawing(Ppu *ppu)
 
 void ppu_step(Ppu *ppu, CpuCycles cycles)
 {
+    bool oam_held = ppu->oam_held;
+
+    ppu->oam_held = false;
+
     if (!ppu_lcd_on(ppu)) {
         return;
     }
@@ -1080,6 +1132,10 @@ void ppu_step(Ppu *ppu, CpuCycles cycles)
             ppu->pre_draw = false;
             ppu_start_drawing(ppu);
         } else if (ppu->mode == PPU_MODE_OAM_SCAN) {
+            if (oam_held) {
+                ppu_scan_oam(ppu, ppu->line_dot, true);
+            }
+
             if (ppu->oam_pulse &&
                 ppu->line_dot >= ppu_cpu_view(ppu)->line_0_pulse_end) {
                 ppu->oam_pulse = false;
@@ -1267,6 +1323,14 @@ void ppu_sync_state(Ppu *ppu, StateIo *io)
                           hardware_is_cgb(*ppu->hardware));
     }
 
+    for (size_t i = 0; i < PPU_SPRITE_COUNT; i++) {
+        state_bytes(io, ppu->sprite_positions[i],
+                    sizeof(ppu->sprite_positions[i]));
+    }
+
+    state_u8(io, &ppu->scanned_sprites);
+    state_require(io, ppu->scanned_sprites <= PPU_SPRITE_COUNT);
+    ppu->oam_held = false;
     state_bytes(io, ppu->bg_palettes, sizeof(ppu->bg_palettes));
     state_bytes(io, ppu->obj_palettes, sizeof(ppu->obj_palettes));
 
