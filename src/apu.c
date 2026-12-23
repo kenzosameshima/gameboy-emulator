@@ -87,6 +87,13 @@ static unsigned max_length(unsigned channel)
     return channel == CHANNEL_WAVE ? 256 : 64;
 }
 
+/* Whether the APU is a CGB's. All that differs is in the chip itself, so it
+ * holds in compatibility mode too. */
+static bool is_cgb(const Apu *apu)
+{
+    return hardware_is_cgb(*apu->hardware);
+}
+
 /* A channel plays only while its DAC is on: the top five bits of NRx2, or
  * NR30's bit 7 for the wave channel. */
 static bool dac_enabled(const Apu *apu, unsigned channel)
@@ -177,7 +184,8 @@ static void start_envelope(Apu *apu, unsigned channel)
  * Retriggering the wave channel just as it fetches a sample damages wave RAM
  * on the DMG: the byte it was about to read, if that is one of the first
  * four, replaces byte 0, and otherwise the aligned group of four bytes it is
- * in replaces the first four.
+ * in replaces the first four. A CGB does not do this (Pan Docs, "Audio
+ * registers"; Blargg's cgb_sound 10).
  */
 static void corrupt_wave_ram(Apu *apu)
 {
@@ -220,7 +228,7 @@ static void trigger(Apu *apu, unsigned channel)
         start_envelope(apu, channel);
         break;
     case CHANNEL_WAVE:
-        if (about_to_read) {
+        if (about_to_read && !is_cgb(apu)) {
             corrupt_wave_ram(apu);
         }
 
@@ -477,11 +485,12 @@ ApuMix apu_mix(const Apu *apu)
 /* ---- Power ---- */
 
 /* Powering off clears the registers and stops the channels. The length
- * counters are the one thing that survives, as on the DMG. */
+ * counters are the one thing that survives, and only on the DMG (Pan Docs,
+ * "Audio registers"; Blargg's cgb_sound 08 and 11). */
 static void power_off(Apu *apu)
 {
     for (unsigned channel = 0; channel < CHANNEL_COUNT; channel++) {
-        uint16_t length = apu->channel[channel].length;
+        uint16_t length = is_cgb(apu) ? 0 : apu->channel[channel].length;
 
         apu->channel[channel] = (ApuChannel){ .length = length };
     }
@@ -496,9 +505,10 @@ static void power_on(Apu *apu)
     apu->frame_step = 0;
 }
 
-void apu_init(Apu *apu)
+void apu_init(Apu *apu, const HardwareMode *hardware)
 {
     memset(apu, 0, sizeof(*apu));
+    apu->hardware = hardware;
     memcpy(apu->registers, boot_registers, sizeof(boot_registers));
     apu->powered = true;
 
@@ -510,19 +520,60 @@ void apu_init(Apu *apu)
 
 /* ---- Registers ---- */
 
+/*
+ * Finds the byte of wave RAM the CPU gets at, or returns false if it gets at
+ * none. While the channel plays, that is the byte being played, whatever the
+ * address: on a CGB at any time, and on the DMG only in the cycle the channel
+ * reads it (Pan Docs, "Audio registers"; Blargg's cgb_sound 09).
+ */
+static bool find_wave_byte(const Apu *apu, uint16_t address, unsigned *index)
+{
+    const ApuChannel *wave = &apu->channel[CHANNEL_WAVE];
+
+    if (!wave->enabled) {
+        *index = address - APU_WAVE_RAM_START;
+        return true;
+    }
+
+    *index = wave->position >> 1;
+
+    return wave->wave_just_read || is_cgb(apu);
+}
+
+/*
+ * PCM12 and PCM34: the digital output of `channel` in the low nibble and of
+ * the one after it in the high one, 0 for a channel that is off (Pan Docs,
+ * "Audio details"). They are there in compatibility mode too (Mooneye's
+ * boot_hwio-C and unused_hwio-C). A DMG has neither.
+ *
+ * Up to the CPU CGB C, SameBoy has a read in the very cycle a channel's output
+ * changes give a wrong value, which is not modelled.
+ */
+static uint8_t read_pcm(const Apu *apu, unsigned channel)
+{
+    if (!is_cgb(apu)) {
+        return 0xFF;
+    }
+
+    return (uint8_t)(digital_output(apu, channel) |
+                     (digital_output(apu, channel + 1) << 4));
+}
+
 uint8_t apu_read(const Apu *apu, uint16_t address)
 {
     if (address >= APU_WAVE_RAM_START && address <= APU_WAVE_RAM_END) {
-        const ApuChannel *wave = &apu->channel[CHANNEL_WAVE];
+        unsigned index;
 
-        /* While the channel plays, the CPU sees the byte it is reading, and
-         * only in the cycle it reads it. */
-        if (wave->enabled) {
-            return wave->wave_just_read ? apu->wave_ram[wave->position >> 1]
-                                        : 0xFF;
-        }
+        return find_wave_byte(apu, address, &index) ? apu->wave_ram[index]
+                                                    : 0xFF;
+    }
 
-        return apu->wave_ram[address - APU_WAVE_RAM_START];
+    if (address == APU_PCM12_ADDRESS) {
+        return read_pcm(apu, CHANNEL_PULSE_1);
+    }
+
+    if (address == APU_PCM34_ADDRESS) {
+        return read_pcm(apu, CHANNEL_WAVE);
     }
 
     if (address < APU_REGISTERS_START || address > APU_REGISTERS_END) {
@@ -546,7 +597,8 @@ uint8_t apu_read(const Apu *apu, uint16_t address)
 }
 
 /* NRx1 (NR31 for the wave channel) loads a length counter. These are the
- * only registers that take writes while the APU is off. */
+ * only registers that take writes while the APU is off, and only on the
+ * DMG. */
 static void load_length(Apu *apu, uint16_t address, uint8_t value)
 {
     switch (address) {
@@ -594,12 +646,10 @@ static void write_control(Apu *apu, unsigned channel, uint8_t value)
 
 static void write_wave_ram(Apu *apu, uint16_t address, uint8_t value)
 {
-    const ApuChannel *wave = &apu->channel[CHANNEL_WAVE];
+    unsigned index;
 
-    if (!wave->enabled) {
-        apu->wave_ram[address - APU_WAVE_RAM_START] = value;
-    } else if (wave->wave_just_read) {
-        apu->wave_ram[wave->position >> 1] = value;
+    if (find_wave_byte(apu, address, &index)) {
+        apu->wave_ram[index] = value;
     }
 }
 
@@ -625,7 +675,10 @@ void apu_write(Apu *apu, uint16_t address, uint8_t value)
     }
 
     if (!apu->powered) {
-        load_length(apu, address, value);
+        if (!is_cgb(apu)) {
+            load_length(apu, address, value);
+        }
+
         return;
     }
 

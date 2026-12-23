@@ -177,7 +177,7 @@ static void emulator_reset(Emulator *emulator)
     emulator_load_boot_tiles(emulator);
     dma_init(&emulator->dma, &emulator->bus, &emulator->ppu);
     joypad_init(&emulator->joypad, &emulator->interrupts);
-    apu_init(&emulator->apu);
+    apu_init(&emulator->apu, &emulator->hardware);
     audio_output_reset(&emulator->audio_output);
     serial_reset(&emulator->serial);
     speed_init(&emulator->speed, &emulator->hardware);

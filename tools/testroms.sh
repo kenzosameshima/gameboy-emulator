@@ -23,10 +23,11 @@
 #               cgb-acid2 for CGB mode, and dmg-acid2 for compatibility mode
 #               with the colours the boot ROM gives a game it does not know.
 #               Every colour must match exactly. Runner: build/screen_test.
-#   blargg-cgb  Blargg's interrupt_time on a Game Boy Color, which measures how
-#               long an interrupt takes at both CPU speeds and so needs the
-#               speed switch, compared with its CGB picture. Runner:
-#               build/screen_test.
+#   blargg-cgb  Blargg's ROMs for a Game Boy Color, compared with their CGB
+#               pictures: interrupt_time, which measures how long an interrupt
+#               takes at both CPU speeds and so needs the speed switch, and
+#               cgb_sound, twelve tests of what a CGB's sound does, some of it
+#               unlike a DMG's. Runner: build/screen_test.
 #   mealybug-dma  mealybug's two ROMs for the CGB's VRAM DMA, checked on real
 #               consoles: when a block is copied and what it costs at both CPU
 #               speeds (hdma_timing-C), and what HALT does to it
@@ -189,7 +190,10 @@ list_roms() {
             ;;
         blargg-cgb)
             local i="$release/blargg/interrupt_time"
+            local s="$release/blargg/cgb_sound"
             echo "$i/interrupt_time.gb|$i/interrupt_time-cgb.png|--frames 120"
+            # The collection gives it 37 seconds, 2210 frames.
+            echo "$s/cgb_sound.gb|$s/cgb_sound-cgb.png|--frames 2400"
             ;;
         mealybug-dma)
             find "$release/mealybug-tearoom-tests/dma" -name '*.gb' | sort |

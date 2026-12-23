@@ -101,7 +101,7 @@ static inline void test_machine_init(TestMachine *machine)
         &machine->speed
     );
     joypad_init(&machine->joypad, &machine->interrupts);
-    apu_init(&machine->apu);
+    apu_init(&machine->apu, &machine->hardware);
     speed_init(&machine->speed, &machine->hardware);
 
     bus_init(

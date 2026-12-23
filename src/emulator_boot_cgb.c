@@ -13,6 +13,8 @@
  *   disassembly  codeberg.org/ISSOtm/gb-bootroms, src/cgb.asm
  *   collection   github.com/c-sp/game-boy-test-roms: the pictures of DMG ROMs
  *                on a CGB, dmg-acid2-cgb.png and mealybug's *_cgb_c.png
+ *   gambatte     the emulator's test ROMs, in the same collection. The ones
+ *                used here were checked on a CPU CGB C, in CGB mode
  *
  * The PPU keeps the DMG's position in the frame: Pan Docs says that LY and
  * STAT depend on the header, and the Mooneye ROMs skip them.
@@ -91,6 +93,28 @@ static void load_boot_palettes(Ppu *ppu, HardwareMode mode)
         ppu->bcps = 0x88;
         ppu->ocps = 0x90;
     }
+}
+
+/*
+ * The sound registers read as the DMG's do. Channel 1 still plays the second
+ * note of the start-up sound, at volume 0. The boot ROM writes 80 to NR11,
+ * which is a length of 64, and frequency 7C1 to NR13 and NR14 (disassembly).
+ *
+ * A trigger does not move the duty step, so a program can hear where in its
+ * waveform the note was: gambatte's eight ch1_init_pos ROMs sample that. With
+ * the note's 252 T-cycles a step, only this place, to an M-cycle, gives what
+ * all eight expect. For compatibility mode, where the boot ROM takes another
+ * time, it is assumed.
+ */
+static void load_boot_note(Apu *apu)
+{
+    ApuChannel *channel = &apu->channel[0];
+
+    apu->registers[APU_NR13_ADDRESS - APU_REGISTERS_START] = 0xC1;
+    apu->registers[APU_NR14_ADDRESS - APU_REGISTERS_START] = 0x87;
+    channel->length = 64;
+    channel->position = 6;
+    channel->timer = 148;
 }
 
 static uint8_t header_byte(const Emulator *emulator, unsigned address)
@@ -176,4 +200,6 @@ void emulator_apply_cgb_boot_state(Emulator *emulator)
     for (unsigned i = 0; i < APU_WAVE_RAM_SIZE; i++) {
         emulator->apu.wave_ram[i] = i % 2 == 0 ? 0x00 : 0xFF;
     }
+
+    load_boot_note(&emulator->apu);
 }

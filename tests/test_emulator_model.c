@@ -392,6 +392,7 @@ static void test_io_registers(void)
         { 0x70, 0xFF, 0xF8 },                           /* SVBK */
         { 0x72, 0x00, 0x00 }, { 0x73, 0x00, 0x00 },     /* undocumented */
         { 0x74, 0xFF, 0x00 }, { 0x75, 0x8F, 0x8F },
+        { 0x76, 0x00, 0x00 }, { 0x77, 0x00, 0x00 },     /* PCM12, PCM34 */
         { 0x30, 0x00, 0x00 }, { 0x31, 0xFF, 0xFF },     /* wave RAM */
         { 0x3E, 0x00, 0x00 }, { 0x3F, 0xFF, 0xFF },
 
@@ -418,6 +419,39 @@ static void test_io_registers(void)
         assert(compatibility == expected[i].compatibility);
         assert(cgb == expected[i].cgb);
     }
+}
+
+/*
+ * Channel 1 still plays the boot ROM's second note, at volume 0. The boot ROM
+ * writes 80 to NR11, so a length of 64, then C1 to NR13 and 87 to NR14 (its
+ * disassembly), a duty step of 63 * 4 cycles. Where in the waveform the
+ * channel is comes from gambatte's ch1_init_pos ROMs, checked on a CPU CGB C.
+ */
+static void test_boot_note(void)
+{
+    static const uint8_t flags[] = { CGB_FLAG_NONE, CGB_FLAG_ONLY };
+    Emulator *emulator = emulator_create();
+
+    assert(emulator != NULL);
+    emulator_set_model(emulator, EMULATOR_MODEL_CGB);
+
+    for (size_t i = 0; i < sizeof(flags); i++) {
+        load(emulator, flags[i]);
+
+        const ApuChannel *channel = &emulator->apu.channel[0];
+
+        assert(channel->enabled && channel->volume == 0);
+        assert(channel->length == 64);
+        assert(channel->position == 6);
+        assert(channel->timer == 148);
+
+        /* The next duty step comes after that and lasts 252 cycles. */
+        apu_step(&emulator->apu, 148, 0);
+        assert(channel->position == 7);
+        assert(channel->timer == 252);
+    }
+
+    emulator_destroy(emulator);
 }
 
 /* The colours of `count` palettes from `first` on are these four. */
@@ -484,6 +518,7 @@ int main(void)
     test_cpu_registers_in_compatibility_mode();
     test_logo_is_seldom_on_the_map();
     test_io_registers();
+    test_boot_note();
     test_palette_memory();
     test_div();
 

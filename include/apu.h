@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include <cycles.h>
+#include <hardware.h>
 #include <state_io.h>
 
 enum {
@@ -34,6 +35,10 @@ enum {
     APU_NR50_ADDRESS = 0xFF24,
     APU_NR51_ADDRESS = 0xFF25,
     APU_NR52_ADDRESS = 0xFF26,
+
+    /* The CGB's view of the channels' digital output. */
+    APU_PCM12_ADDRESS = 0xFF76,
+    APU_PCM34_ADDRESS = 0xFF77,
 
     APU_WAVE_RAM_SIZE = 16,
 
@@ -73,6 +78,8 @@ typedef struct Apu {
     uint8_t frame_step;        /* the step the next frame sequencer tick runs */
 
     ApuChannel channel[4];
+
+    const HardwareMode *hardware;
 } Apu;
 
 /*
@@ -91,17 +98,24 @@ typedef struct Apu {
  *
  * Registers read with their unused bits set, as on hardware. While the APU
  * is off (NR52 bit 7 clear) the registers are cleared and writes to them are
- * ignored, except the length counters, and wave RAM stays accessible.
+ * ignored, except, on a DMG, the length counters, and wave RAM stays
+ * accessible.
+ *
+ * A CGB's APU differs in that, in how the CPU gets at wave RAM while the wave
+ * channel plays, in a retrigger not damaging wave RAM and in having PCM12 and
+ * PCM34. That goes by the console, whatever it runs.
  *
  * Reset state is the DMG after its boot ROM: the APU on, with the registers
  * the boot ROM's start-up sound leaves behind.
  */
 
-void apu_init(Apu *apu);
+/* `hardware` must outlive the APU. */
+void apu_init(Apu *apu, const HardwareMode *hardware);
 
 /*
- * NR10-NR52 (FF10-FF26) and wave RAM (FF30-FF3F). The unused addresses
- * between them read 0xFF; the Bus does not route them here.
+ * NR10-NR52 (FF10-FF26), wave RAM (FF30-FF3F) and, read-only and on a CGB,
+ * PCM12 and PCM34 (FF76-FF77). The unused addresses between them read 0xFF;
+ * the Bus does not route them here.
  */
 uint8_t apu_read(const Apu *apu, uint16_t address);
 void apu_write(Apu *apu, uint16_t address, uint8_t value);
