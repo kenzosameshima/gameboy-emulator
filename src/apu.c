@@ -13,6 +13,12 @@ enum {
      * system counter: 512 Hz. */
     FRAME_SEQUENCER_BIT = 0x1000,
 
+    /* The sequencer has 8 steps. FRAME_STEP_SKIP stands before step 0 when its
+     * first tick does nothing (see power_on()). It is odd because, like the odd
+     * steps, it does not clock lengths. */
+    FRAME_STEPS = 8,
+    FRAME_STEP_SKIP = FRAME_STEPS + 1,
+
     /* A register's offset from NRx0 of its channel. */
     REGISTER_SWEEP = 0,         /* NR10, and NR30's DAC enable */
     REGISTER_LENGTH = 1,
@@ -321,6 +327,11 @@ static void clock_frame_sequencer(Apu *apu)
 {
     uint8_t step = apu->frame_step;
 
+    if (step == FRAME_STEP_SKIP) {
+        apu->frame_step = 0;
+        return;
+    }
+
     if ((step & 1u) == 0) {
         clock_lengths(apu);
     }
@@ -333,7 +344,7 @@ static void clock_frame_sequencer(Apu *apu)
         clock_envelopes(apu);
     }
 
-    apu->frame_step = (step + 1u) & 7u;
+    apu->frame_step = (step + 1u) % FRAME_STEPS;
 }
 
 /* ---- Channel waveforms ---- */
@@ -499,10 +510,16 @@ static void power_off(Apu *apu)
     apu->powered = false;
 }
 
-static void power_on(Apu *apu)
+/*
+ * If the bit that clocks the sequencer is set when the APU is switched on, the
+ * tick when it falls does nothing, and step 0 waits for the next one (SameBoy,
+ * Core/apu.c; gambatte's sound/ch*_nr52 ROMs; SameSuite's div_*_10 ROMs).
+ */
+static void power_on(Apu *apu, uint16_t counter)
 {
     apu->powered = true;
-    apu->frame_step = 0;
+    apu->frame_step =
+        (counter & FRAME_SEQUENCER_BIT) != 0 ? FRAME_STEP_SKIP : 0;
 }
 
 void apu_init(Apu *apu, const HardwareMode *hardware)
@@ -653,7 +670,7 @@ static void write_wave_ram(Apu *apu, uint16_t address, uint8_t value)
     }
 }
 
-void apu_write(Apu *apu, uint16_t address, uint8_t value)
+void apu_write(Apu *apu, uint16_t address, uint8_t value, uint16_t counter)
 {
     if (address >= APU_WAVE_RAM_START && address <= APU_WAVE_RAM_END) {
         write_wave_ram(apu, address, value);
@@ -668,7 +685,7 @@ void apu_write(Apu *apu, uint16_t address, uint8_t value)
         if ((value & 0x80) == 0) {
             power_off(apu);
         } else if (!apu->powered) {
-            power_on(apu);
+            power_on(apu, counter);
         }
 
         return;
@@ -788,7 +805,8 @@ void apu_sync_state(Apu *apu, StateIo *io)
     state_bytes(io, apu->wave_ram, sizeof(apu->wave_ram));
     state_bool(io, &apu->powered);
     state_u8(io, &apu->frame_step);
-    state_require(io, apu->frame_step < 8);
+    state_require(io, apu->frame_step < FRAME_STEPS ||
+                      apu->frame_step == FRAME_STEP_SKIP);
 
     for (unsigned channel = 0; channel < CHANNEL_COUNT; channel++) {
         sync_channel(apu, channel, io);

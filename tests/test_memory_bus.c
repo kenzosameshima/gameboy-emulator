@@ -164,14 +164,14 @@ static void routing_machine_init(TestMachine *m)
         }
     }
 
-    apu_write(&m->apu, 0xFF26, 0x80);
+    apu_write(&m->apu, 0xFF26, 0x80, 0);
     for (uint16_t a = 0xFF10; a <= 0xFF25; a++) {
-        apu_write(&m->apu, a, fill(a, 0x08));
+        apu_write(&m->apu, a, fill(a, 0x08), 0);
     }
     /* Wave RAM reads 0xFF while channel 3 plays: turn its DAC off. */
-    apu_write(&m->apu, 0xFF1A, 0x00);
+    apu_write(&m->apu, 0xFF1A, 0x00, 0);
     for (uint16_t a = 0xFF30; a <= 0xFF3F; a++) {
-        apu_write(&m->apu, a, fill(a, 0x99));
+        apu_write(&m->apu, a, fill(a, 0x99), 0);
     }
 
     joypad_write(&m->joypad, 0x10);
@@ -261,7 +261,7 @@ static void expected_write(TestMachine *m, uint16_t a, uint8_t value)
     } else if (a == 0xFF0F) {
         m->interrupts.interrupt_flag = (uint8_t)(value & 0x1F);
     } else if ((a >= 0xFF10 && a <= 0xFF26) || (a >= 0xFF30 && a <= 0xFF3F)) {
-        apu_write(&m->apu, a, value);
+        apu_write(&m->apu, a, value, 0);
     } else if ((a >= 0xFF40 && a <= 0xFF45) || (a >= 0xFF47 && a <= 0xFF4B)) {
         ppu_write(&m->ppu, a, value);
     } else if (a == 0xFF46) {

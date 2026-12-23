@@ -651,6 +651,7 @@ static void start_short_sound(Emulator *emulator)
 {
     Bus *bus = &emulator->bus;
 
+    emulator->timer.divider = 0;                  /* no tick is skipped */
     bus_write(bus, APU_NR52_ADDRESS, 0x00);       /* sequencer at step 0 */
     bus_write(bus, APU_NR52_ADDRESS, 0x80);
     bus_write(bus, APU_NR22_ADDRESS, 0xF0);

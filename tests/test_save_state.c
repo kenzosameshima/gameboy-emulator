@@ -473,6 +473,30 @@ static void test_stop(void)
     emulator_destroy(emulator);
 }
 
+/* The APU just switched on, with its sequencer about to let a tick pass. */
+static void test_skipped_sequencer_tick(void)
+{
+    static uint8_t rom[SMALL_ROM_SIZE];
+    const uint8_t spin[] = { 0x18, 0xFE };   /* JR -2 */
+
+    memcpy(rom + 0x0100, spin, sizeof(spin));
+    test_write_file(rom_path, rom, sizeof(rom));
+
+    Emulator *emulator = boot(rom_path);
+    Bus *bus = &emulator->bus;
+
+    emulator->timer.divider = 0x1000;
+    bus_write(bus, APU_NR52_ADDRESS, 0x00);
+    bus_write(bus, APU_NR52_ADDRESS, 0x80);
+    bus_write(bus, APU_NR50_ADDRESS, 0x77);
+    bus_write(bus, APU_NR51_ADDRESS, 0xFF);
+    bus_write(bus, APU_NR22_ADDRESS, 0xF1);
+    bus_write(bus, APU_NR24_ADDRESS, 0x87);
+    assert(emulator->apu.frame_step == 9);
+    assert_round_trip(emulator, rom_path, 10);
+    emulator_destroy(emulator);
+}
+
 /* The machine that stopped at an undefined opcode still says why. */
 static void test_fault(void)
 {
@@ -1335,6 +1359,7 @@ int main(void)
     test_roms_go_on_alike();
     test_every_moment();
     test_stop();
+    test_skipped_sequencer_tick();
     test_fault();
     test_mappers();
     test_selected_banks_are_saved();

@@ -55,7 +55,7 @@ static uint8_t read(uint16_t address)
 
 static void write(uint16_t address, uint8_t value)
 {
-    apu_write(&apu, address, value);
+    apu_write(&apu, address, value, timer.divider);
 }
 
 static bool channel_on(unsigned channel)
@@ -661,6 +661,68 @@ static void test_power_on_restarts_the_sequencer(void)
     assert(!channel_on(1));
 }
 
+/*
+ * Switched on while the counter bit it watches is set, the sequencer lets the
+ * first tick pass and runs step 0 at the second (SameBoy, Core/apu.c; gambatte
+ * sound/ch*_nr52_*, on a DMG and on a CPU CGB C). With a length of 1, step 0
+ * is what stops the channel.
+ */
+static void test_first_tick_is_skipped(void)
+{
+    static const struct {
+        uint16_t counter;
+        unsigned ticks;         /* to the end of a length of 1 */
+    } cases[] = {
+        { 0x0000, 1 }, { 0x0FFC, 1 }, { 0x1000, 2 }, { 0x1FFC, 2 },
+        { 0x2000, 1 }, { 0xF000, 2 }
+    };
+    static const HardwareMode modes[] = {
+        HARDWARE_DMG, HARDWARE_CGB_COMPATIBILITY, HARDWARE_CGB
+    };
+
+    for (size_t m = 0; m < sizeof(modes) / sizeof(modes[0]); m++) {
+        hardware = modes[m];
+
+        for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+            fresh();
+            write(APU_NR52_ADDRESS, 0x00);
+            counter_at(cases[i].counter);
+            write(APU_NR52_ADDRESS, 0x80);
+            write(APU_NR22_ADDRESS, 0xF0);
+            write(APU_NR24_ADDRESS, 0x40);   /* so that no quirk clocks it */
+            write(APU_NR21_ADDRESS, 0x3F);   /* length 1 */
+            write(APU_NR24_ADDRESS, 0xC0);
+
+            for (unsigned tick = 1; tick <= cases[i].ticks; tick++) {
+                assert(channel_on(1));
+                apu_step(&apu, 4, 0x1000);
+            }
+
+            assert(!channel_on(1));
+        }
+    }
+
+    hardware = HARDWARE_DMG;
+}
+
+/* Until that tick the next one does not clock lengths, so enabling a length
+ * counter clocks it at once, as after any odd step. */
+static void test_length_quirk_before_the_skipped_tick(void)
+{
+    for (unsigned bit_high = 0; bit_high <= 1; bit_high++) {
+        fresh();
+        write(APU_NR52_ADDRESS, 0x00);
+        counter_at(bit_high ? 0x1000 : 0x0000);
+        write(APU_NR52_ADDRESS, 0x80);
+        write(APU_NR22_ADDRESS, 0xF0);
+        write(APU_NR21_ADDRESS, 0x3F);       /* length 1 */
+        write(APU_NR24_ADDRESS, 0x80);
+        assert(channel_on(1));
+        write(APU_NR24_ADDRESS, 0x40);
+        assert(channel_on(1) == !bit_high);
+    }
+}
+
 /* Starts the wave channel at a 6-cycle sample period (frequency 0x7FD), so
  * with the 6-cycle start-up delay its fetches fall at cycles 12, 18, 24...
  * and those at 12, 24, 36... land on the end of a 4-cycle step. */
@@ -972,6 +1034,8 @@ int main(void)
     test_retrigger_corrupts_wave_ram();
     test_pulse_length_reload_on_trigger();
     test_power_on_restarts_the_sequencer();
+    test_first_tick_is_skipped();
+    test_length_quirk_before_the_skipped_tick();
     test_wave_fetch_timing();
     test_steps_of_2();
     test_cgb_wave_ram_while_playing();

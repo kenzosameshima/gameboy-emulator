@@ -46,7 +46,7 @@ static void run(unsigned cycles)
 
 static void write(uint16_t address, uint8_t value)
 {
-    apu_write(&apu, address, value);
+    apu_write(&apu, address, value, 0);
 }
 
 /* A powered-off and on APU with every register at 0 and the frame

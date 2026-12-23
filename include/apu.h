@@ -75,7 +75,8 @@ typedef struct Apu {
     uint8_t wave_ram[APU_WAVE_RAM_SIZE];
 
     bool powered;
-    uint8_t frame_step;        /* the step the next frame sequencer tick runs */
+    uint8_t frame_step;        /* the step the next frame sequencer tick runs,
+                                  0-7, or 9 when that tick does nothing */
 
     ApuChannel channel[4];
 
@@ -94,7 +95,8 @@ typedef struct Apu {
  * timer_take_falling_edges()), as serial_step() is. In a CGB's double speed the
  * counter runs twice as fast and the APU does not: the caller then gives half
  * the cycles and every edge one bit lower (see speed.h), so that bit 13 takes
- * the place of bit 12.
+ * the place of bit 12. If that bit is set when the APU is switched on, the first
+ * tick does nothing.
  *
  * Registers read with their unused bits set, as on hardware. While the APU
  * is off (NR52 bit 7 clear) the registers are cleared and writes to them are
@@ -118,7 +120,13 @@ void apu_init(Apu *apu, const HardwareMode *hardware);
  * the Bus does not route them here.
  */
 uint8_t apu_read(const Apu *apu, uint16_t address);
-void apu_write(Apu *apu, uint16_t address, uint8_t value);
+
+/*
+ * `counter` is the system counter at the end of the write's M-cycle, moved down
+ * by one bit in double speed as the edges of apu_step() are. Only switching the
+ * APU on looks at it.
+ */
+void apu_write(Apu *apu, uint16_t address, uint8_t value, uint16_t counter);
 
 void apu_step(Apu *apu, CpuCycles cycles, CounterEdges fell);
 

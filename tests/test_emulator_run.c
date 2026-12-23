@@ -440,6 +440,46 @@ static void test_div_write_clocks_the_apu(void)
 }
 
 /*
+ * Whether the APU's first tick is skipped goes by the counter at the end of the
+ * M-cycle that switches it on, bit 12 of it, or 13 in double speed (gambatte
+ * sound/ch2_late_reset_nr52_* and _ds_*). LDH (26),A writes in its third
+ * M-cycle, so that end is 12 after the counter the test sets. A bit that falls
+ * in that same M-cycle still ticks the sequencer.
+ */
+static void test_apu_power_on_reads_the_counter(void)
+{
+    static const struct {
+        bool doubled;
+        uint16_t end;
+        uint8_t frame_step;
+    } cases[] = {
+        { false, 0x0FFC, 0 }, { false, 0x1000, 9 },
+        { false, 0x1FFC, 9 }, { false, 0x2000, 1 },
+        { true, 0x1FFC, 0 }, { true, 0x2000, 9 },
+        { true, 0x3FFC, 9 }, { true, 0x4000, 1 }
+    };
+    static const uint8_t power_on[] = { 0xE0, 0x26 };   /* LDH (26),A */
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        Program program = {0};
+
+        program.rom[0x0143] = cases[i].doubled ? 0x80 : 0x00;
+        place(&program, 0x0100, power_on, sizeof(power_on));
+
+        Emulator *emulator = load(&program);
+
+        emulator->speed.doubled = cases[i].doubled;
+        bus_write(&emulator->bus, APU_NR52_ADDRESS, 0x00);
+        emulator->cpu.registers.a = 0x80;
+        emulator->timer.divider = (uint16_t)(cases[i].end - 12);
+        assert(emulator_step(emulator) == EMULATOR_OK);
+        assert(emulator->timer.divider == cases[i].end);
+        assert(emulator->apu.frame_step == cases[i].frame_step);
+        emulator_destroy(emulator);
+    }
+}
+
+/*
  * A fall from counting reaches serial and the APU in the M-cycle it happens
  * in, not the next one: the tick advances the timer before it takes the
  * edges. A NOP is one M-cycle, so with the counter 4 short of 0200 (or
@@ -556,6 +596,7 @@ int main(void)
     test_serial_interrupt_end_to_end();
     test_div_write_clocks_serial();
     test_div_write_clocks_the_apu();
+    test_apu_power_on_reads_the_counter();
     test_counting_edges_arrive_in_their_m_cycle();
     test_status_strings();
 
