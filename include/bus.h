@@ -135,10 +135,10 @@ uint8_t bus_vram_dma_read(Bus *bus, uint16_t address);
 bool bus_speed_switch_armed(const Bus *bus);
 
 /*
- * The moment the speed changes: DIV is reset, as by a write to it, and from
- * then on the CPU's clock has the other rate. The counter bits that fall with
- * the reset are handed to serial and the APU here, since the APU takes another
- * bit afterwards.
+ * The moment the speed changes: DIV is reset (see timer_switch_speed()), and
+ * from then on the CPU's clock has the other rate. The counter bits that fall
+ * with the reset are handed to serial and the APU here, since the APU takes
+ * another bit afterwards.
  */
 void bus_switch_speed(Bus *bus);
 

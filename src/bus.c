@@ -424,7 +424,7 @@ bool bus_speed_switch_armed(const Bus *bus)
 
 void bus_switch_speed(Bus *bus)
 {
-    timer_write(bus->timer, TIMER_DIV_ADDRESS, 0);
+    timer_switch_speed(bus->timer);
 
     CounterEdges fell = timer_take_falling_edges(bus->timer);
 
@@ -434,8 +434,9 @@ void bus_switch_speed(Bus *bus)
      * is assumed: it is the one the sequencer was watching.
      */
     serial_step(bus->serial, fell);
-    apu_step(bus->apu, 0, speed_apu_edges(bus->speed->doubled, fell));
+    fell = speed_apu_edges(bus->speed->doubled, fell);
     speed_toggle(bus->speed);
+    apu_switch_speed(bus->apu, bus->speed->doubled, fell);
 }
 
 /*

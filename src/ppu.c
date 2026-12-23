@@ -34,7 +34,17 @@ enum {
      * SCX, SCY and WX take hold on the dot it begins, and the renderer reads
      * each at its own dot (see ppu_render.c).
      */
-    PALETTE_WRITE_LEAD = 1
+    PALETTE_WRITE_LEAD = 1,
+
+    /*
+     * The mode 2 pulse for the next line starts this long before a line ends,
+     * at both speeds and also on the short line after the LCD is switched on.
+     * That it is not with LY, 2 dots before it at normal speed, shows only
+     * where the PPU is an odd number of dots off the CPU, after a speed switch
+     * and back: gambatte's speedchange/speedchange2_*m2int_m3stat_scx[23]_2 and
+     * lcd_offset/ ROMs. Its m2int_m3stat_lcdoffds_1 is for the short line.
+     */
+    OAM_PULSE_LEAD = 2
 };
 
 /*
@@ -46,8 +56,8 @@ enum {
  * the others are not.
  */
 typedef struct CpuViewDots {
-    /* LY shows the next line from this dot, before a line ends. The mode 2
-     * pulse for that line starts too, and line 153 reads as mode 0. */
+    /* LY shows the next line from this dot, before a line ends, and line 153
+     * reads as mode 0. */
     uint16_t ly_advance;
 
     /* OAM reads are blocked for the line to come. */
@@ -1188,6 +1198,29 @@ static void ppu_start_drawing(Ppu *ppu)
     ppu_update_stat_line(ppu);
 }
 
+/* What the CPU sees of the next line in the last dots of this one. */
+static void ppu_announce_next_line(Ppu *ppu)
+{
+    if (!ppu->ly_advanced &&
+        ppu->line_dot >= ppu_cpu_view(ppu)->ly_advance) {
+        ppu->ly_advanced = true;
+
+        /* LY has moved on but the comparison has not caught up: the flag reads
+         * 0 until the new line starts. Not on line 153, where LY stays 0. */
+        if (ppu->ly != PPU_LINES_PER_FRAME - 1) {
+            ppu->lyc_flag = false;
+        }
+    }
+
+    if (ppu->line_dot >= ppu_line_dots(ppu) - OAM_PULSE_LEAD) {
+        ppu->oam_pulse = ppu_next_line_has_oam_interrupt(ppu);
+    }
+
+    /* Once for both, so that where they come together the line stays high if
+     * the comparison held it. */
+    ppu_update_stat_line(ppu);
+}
+
 void ppu_step(Ppu *ppu, CpuCycles cycles)
 {
     bool oam_held = ppu->oam_held;
@@ -1266,21 +1299,9 @@ void ppu_step(Ppu *ppu, CpuCycles cycles)
                 }
             }
 
-            /* The constant is only there to spare most steps the lookup. */
-            if (ppu->line_dot >= LY_ADVANCE_EARLIEST_DOT &&
-                !ppu->ly_advanced &&
-                ppu->line_dot >= ppu_cpu_view(ppu)->ly_advance) {
-                ppu->ly_advanced = true;
-
-                /* LY has moved on but the comparison has not caught up: the
-                 * flag reads 0 until the new line starts. Not on line 153,
-                 * where LY stays 0. */
-                if (ppu->ly != PPU_LINES_PER_FRAME - 1) {
-                    ppu->lyc_flag = false;
-                }
-
-                ppu->oam_pulse = ppu_next_line_has_oam_interrupt(ppu);
-                ppu_update_stat_line(ppu);
+            /* Nothing below comes sooner; this spares most steps the rest. */
+            if (ppu->line_dot >= LY_ADVANCE_EARLIEST_DOT) {
+                ppu_announce_next_line(ppu);
             }
 
             if (ppu->line_dot < ppu_line_dots(ppu)) {

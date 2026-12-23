@@ -345,6 +345,42 @@ static void test_tima_after_a_switch(void)
     }
 }
 
+/*
+ * The switch resets DIV, which counts in TIMA if the bit it takes was set. The
+ * slowest rate's, bit 9, has to have been set for an M-cycle; the others have
+ * not (gambatte's *_tima00_* to *_tima03_* ROMs in speedchange/).
+ */
+static void test_reset_counts_in_tima(void)
+{
+    static const struct {
+        uint8_t tac;
+        uint16_t divider;       /* when the speed changes */
+        uint8_t tima;
+    } resets[] = {
+        { 0x04, 0x01FC, 0 }, { 0x04, 0x0200, 0 }, { 0x04, 0x0204, 1 },
+        { 0x04, 0x03FC, 1 }, { 0x00, 0x0204, 0 },
+        { 0x07, 0x017C, 0 }, { 0x07, 0x0180, 1 }, { 0x07, 0x01FC, 1 },
+        { 0x06, 0x0120, 1 }, { 0x05, 0x0108, 1 }
+    };
+
+    for (size_t i = 0; i < 2 * sizeof(resets) / sizeof(resets[0]); i++) {
+        Emulator *emulator = boot(spin, sizeof(spin));
+
+        if (i % 2 != 0) {
+            to_double(emulator);
+        }
+
+        /* Without the STOP, whose own two M-cycles would count too. */
+        emulator->timer.divider = resets[i / 2].divider;
+        emulator->timer.tac = resets[i / 2].tac;
+        emulator->timer.tima = 0;
+        bus_switch_speed(&emulator->bus);
+        assert(emulator->timer.divider == 0);
+        assert(emulator->timer.tima == resets[i / 2].tima);
+        emulator_destroy(emulator);
+    }
+}
+
 /* A button that is held and selected: no switch and DIV goes on. The CPU goes
  * into HALT, or with an interrupt waiting does nothing at all. */
 static void test_switch_with_a_button_held(void)
@@ -709,7 +745,8 @@ static void test_sequencer_bit(void)
 
 /*
  * The switch resets DIV too, and ticks the sequencer if the bit it takes was
- * set (AGE spsw-ch2-lc-delay). The bit is that of the speed being left.
+ * set for an M-cycle (AGE spsw-ch2-lc-delay). The bit is that of the speed
+ * being left.
  */
 static void test_switch_ticks_the_sequencer(void)
 {
@@ -720,7 +757,12 @@ static void test_switch_ticks_the_sequencer(void)
         bool ticks;
     } switches[] = {
         { false, 0x1000, true }, { false, 0x2000, false },
-        { true, 0x1000, false }, { true, 0x2000, true }
+        { true, 0x1000, false }, { true, 0x2000, true },
+
+        /* The STOP's two bytes take 8, so here the bit has just risen or been
+         * set for an M-cycle when the speed changes. */
+        { false, 0x0FF8, false }, { false, 0x0FFC, true },
+        { true, 0x1FF8, false }, { true, 0x1FFC, true }
     };
 
     for (size_t i = 0; i < sizeof(switches) / sizeof(switches[0]); i++) {
@@ -744,6 +786,91 @@ static void test_switch_ticks_the_sequencer(void)
     }
 }
 
+/* A sound that the next tick turns off, with the APU left on. */
+static void restart_short_sound(Emulator *emulator)
+{
+    Bus *bus = &emulator->bus;
+
+    emulator->apu.frame_step = 0;                 /* the next clocks lengths */
+    bus_write(bus, APU_NR22_ADDRESS, 0xF0);
+    bus_write(bus, APU_NR21_ADDRESS, 0x3F);       /* length 1 */
+    bus_write(bus, APU_NR24_ADDRESS, 0xC0);
+}
+
+/* How many M-cycles a tick takes to turn a sound off, from the one in which
+ * the counter's bit falls. */
+static unsigned tick_time(Emulator *emulator)
+{
+    unsigned steps = 0;
+
+    restart_short_sound(emulator);
+    emulator->timer.divider = 0x3FFC;
+    emulator->cpu.registers.pc = NOPS;
+
+    while (sound_is_on(emulator)) {
+        step(emulator);
+        steps++;
+        assert(steps < 10);
+    }
+
+    return steps;
+}
+
+/*
+ * In double speed the sequencer's ticks are an M-cycle late the first time
+ * after the APU was switched on, not the second, and late again the third
+ * (gambatte's speedchange/speedchange*_ch2_nr52_* ROMs).
+ */
+static void test_late_sequencer(void)
+{
+    Emulator *emulator = boot(spin, sizeof(spin));
+    Bus *bus = &emulator->bus;
+
+    bus_write(bus, APU_NR52_ADDRESS, 0x00);
+    bus_write(bus, APU_NR52_ADDRESS, 0x80);
+
+    for (unsigned i = 0; i < 4; i++) {
+        assert(tick_time(emulator) == 1);
+        to_double(emulator);
+        assert(tick_time(emulator) == (i % 2 == 0 ? 2 : 1));
+        assert(tick_time(emulator) == (i % 2 == 0 ? 2 : 1));
+        to_normal(emulator);
+    }
+
+    /* Switched on in double speed it is on time, and late the next time. */
+    to_double(emulator);
+    assert(tick_time(emulator) == 2);
+    bus_write(bus, APU_NR52_ADDRESS, 0x00);
+    bus_write(bus, APU_NR52_ADDRESS, 0x80);
+    assert(tick_time(emulator) == 1);
+    to_normal(emulator);
+    to_double(emulator);
+    assert(tick_time(emulator) == 2);
+
+    /* Switches while it is off do not count. */
+    bus_write(bus, APU_NR52_ADDRESS, 0x00);
+    to_normal(emulator);
+    to_double(emulator);
+    bus_write(bus, APU_NR52_ADDRESS, 0x80);
+    assert(tick_time(emulator) == 1);
+
+    /* A late tick that waits as the speed changes is not lost: the bit falls
+     * in the second M-cycle of the STOP. */
+    to_normal(emulator);
+    to_double(emulator);
+    assert(tick_time(emulator) == 2);
+    restart_short_sound(emulator);
+    bus_write(bus, RESULT, 0x10);
+    bus_write(bus, RESULT + 1, 0x00);
+    bus_write(bus, KEY1, 0x01);
+    emulator->cpu.registers.pc = RESULT;
+    emulator->timer.divider = 0x3FF8;
+    step(emulator);
+    assert(bus_read(bus, KEY1) == 0x7E);
+    assert(!sound_is_on(emulator));
+    emulator_destroy(emulator);
+}
+
 /* ---- The log of a line's register writes ---- */
 
 static Ppu ppu;
@@ -764,6 +891,57 @@ static void run_ppu_to(unsigned ly, unsigned dot)
 {
     while (ppu.ly != ly || ppu.line_dot != dot) {
         ppu_step(&ppu, 2);
+    }
+}
+
+/*
+ * The dots at which LY moves on and the mode 2 interrupt for the next line
+ * comes, a dot at a time. The interrupt keeps its 2 dots from the line's end,
+ * also on the line after the LCD is switched on, which is 2 dots short.
+ */
+static void test_dots_before_a_line(void)
+{
+    static const struct {
+        bool doubled;
+        bool lcd_on_line;
+        unsigned ly_dot;        /* 0 if only with the line's end */
+        unsigned interrupt_dot;
+    } lines[] = {
+        { false, false, 452, 454 }, { false, true, 452, 452 },
+        { true, false, 454, 454 }, { true, true, 0, 452 }
+    };
+
+    for (size_t i = 0; i < sizeof(lines) / sizeof(lines[0]); i++) {
+        begin_ppu(HARDWARE_CGB);
+        speed.doubled = lines[i].doubled;
+        ppu_write(&ppu, PPU_LCDC_ADDRESS, 0x00);
+        ppu_write(&ppu, PPU_LCDC_ADDRESS, 0x91);
+        ppu_write(&ppu, PPU_STAT_ADDRESS, 0x20);
+
+        unsigned ly = lines[i].lcd_on_line ? 0 : 5;
+        unsigned ly_dot = 0;
+        unsigned interrupt_dot = 0;
+
+        while (ppu.ly != ly) {
+            ppu_step(&ppu, 1);
+        }
+
+        interrupts.interrupt_flag = 0;
+
+        while (ppu.ly == ly) {
+            if (ly_dot == 0 && ppu_read(&ppu, PPU_LY_ADDRESS) == ly + 1) {
+                ly_dot = ppu.line_dot;
+            }
+
+            if (interrupt_dot == 0 && interrupts.interrupt_flag != 0) {
+                interrupt_dot = ppu.line_dot;
+            }
+
+            ppu_step(&ppu, 1);
+        }
+
+        assert(ly_dot == lines[i].ly_dot);
+        assert(interrupt_dot == lines[i].interrupt_dot);
     }
 }
 
@@ -827,6 +1005,7 @@ int main(void)
     test_switch_step_by_step();
     test_div_after_a_switch();
     test_tima_after_a_switch();
+    test_reset_counts_in_tima();
     test_switch_with_a_button_held();
     test_switch_with_an_interrupt_waiting();
     test_interrupt_ends_the_pause();
@@ -837,6 +1016,8 @@ int main(void)
     test_sound_and_clock_rate();
     test_sequencer_bit();
     test_switch_ticks_the_sequencer();
+    test_late_sequencer();
+    test_dots_before_a_line();
     test_log_holds_a_line_of_writes();
     test_write_after_many_shows();
 
