@@ -6,6 +6,7 @@
 
 #include <cycles.h>
 #include <hardware.h>
+#include <speed.h>
 #include <state_io.h>
 
 enum {
@@ -62,6 +63,7 @@ typedef struct ApuChannel {
     bool sweep_negated;         /* a negate calculation has been done */
     uint8_t wave_buffer;        /* sample (0-15) the wave channel last read */
     bool wave_just_read;        /* it read a sample in the last M-cycle */
+    bool silent;                /* pulse: in its first step since it was off */
 } ApuChannel;
 
 /* The mixer's output, each side within +/-APU_MIX_FULL_SCALE. */
@@ -78,13 +80,25 @@ typedef struct Apu {
     uint8_t frame_step;        /* the step the next frame sequencer tick runs,
                                   0-7, or 9 when that tick does nothing */
 
-    /* Only on a CGB; see apu_switch_speed(). */
-    bool ticks_late;
+    /*
+     * How many T-cycles of the APU's own 4 have passed when an M-cycle of the
+     * CPU begins, 0-3. A pulse channel starts on that clock, not on the CPU's.
+     * It is 3 at normal speed and 0 at double speed when the APU is switched
+     * on, and from there only a CGB's speed switch, which costs a T-cycle on
+     * the way back, and M-cycles of 2 T-cycles move it.
+     *
+     * In double speed the sequencer's ticks come an M-cycle late while it is
+     * odd. All that is fitted to gambatte's *_ch1_*_pos6_to_pos7_timing_* and
+     * *_ch2_nr52_* ROMs in speedchange/ and sound/, checked on a CPU CGB C,
+     * which all pass with it.
+     */
+    uint8_t phase;
     bool tick_waiting;          /* a late tick, due in the next M-cycle */
 
     ApuChannel channel[4];
 
     const HardwareMode *hardware;
+    const SpeedSwitch *speed;
 } Apu;
 
 /*
@@ -115,8 +129,12 @@ typedef struct Apu {
  * the boot ROM's start-up sound leaves behind.
  */
 
-/* `hardware` must outlive the APU. */
-void apu_init(Apu *apu, const HardwareMode *hardware);
+/* `hardware` and `speed` must outlive the APU. */
+void apu_init(
+    Apu *apu,
+    const HardwareMode *hardware,
+    const SpeedSwitch *speed
+);
 
 /*
  * NR10-NR52 (FF10-FF26), wave RAM (FF30-FF3F) and, read-only and on a CGB,
@@ -135,19 +153,13 @@ void apu_write(Apu *apu, uint16_t address, uint8_t value, uint16_t counter);
 void apu_step(Apu *apu, CpuCycles cycles, CounterEdges fell);
 
 /*
- * The moment the speed changes, to double speed if `doubled`. `fell` is what
- * apu_step() would be given for the counter's reset, at the speed being left.
- * Its tick is never late.
+ * The moment the speed changes; the SpeedSwitch has the new one already. `fell`
+ * is what apu_step() would be given for the counter's reset, at the speed being
+ * left. Its tick is never late (see Apu.phase).
  *
- * The first time after the APU was switched on that double speed begins, the
- * sequencer ticks one M-cycle late for as long as the speed lasts, the second
- * time it does not, the third it does, and so on; switched on in double speed
- * it is on time. That is what gambatte's ROMs *_ch2_nr52_* in speedchange/ and
- * ch2_*_nr52_ds_* in sound/ and AGE's spsw-ch2-lc-delay show together, all
- * checked on a CPU CGB C. The reason is not known: a phase that each round trip
- * moves by half an M-cycle would do it.
+ * Going back to normal speed costs the APU a T-cycle, as it does the PPU.
  */
-void apu_switch_speed(Apu *apu, bool doubled, CounterEdges fell);
+void apu_switch_speed(Apu *apu, CounterEdges fell);
 
 /*
  * What the mixer puts out now: the four channel DACs panned by NR51 and

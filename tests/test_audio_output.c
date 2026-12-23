@@ -24,6 +24,7 @@ enum {
 };
 
 static const HardwareMode hardware = HARDWARE_DMG;
+static const SpeedSwitch speed;
 static Apu apu;
 static AudioOutput output;
 
@@ -54,7 +55,7 @@ static void write(uint16_t address, uint8_t value)
  * with no rate. */
 static void fresh(void)
 {
-    apu_init(&apu, &hardware);
+    apu_init(&apu, &hardware, &speed);
     audio_output_init(&output, &apu);
     interrupts_init(&timer_interrupts);
     timer_init(&timer, &timer_interrupts);
@@ -113,6 +114,10 @@ static void test_pulse_output(void)
     write(APU_NR21_ADDRESS, 0x80);   /* duty 2: 10000111, 50% */
     write(APU_NR22_ADDRESS, 0xF0);   /* volume 15, no envelope */
     write(APU_NR23_ADDRESS, 0xC0);
+    /* The first step ends 264 cycles after the trigger, the first M-cycle in
+     * which its 261 have passed. That is halfway into a frame of 16 cycles, so
+     * go on by half a frame to have the edges fall between two. */
+    run(8);
     write(APU_NR24_ADDRESS, 0x87);   /* frequency 0x7C0: 256 cycles a step */
 
     /* Skip the first cycle, then look at the runs: one duty cycle is 2048
@@ -167,6 +172,10 @@ static void test_pulse_output(void)
 
     assert(near(high, 8191));
     assert(near(low, -8191));
+
+    /* Back to where a frame begins, so that the writes below are not in one. */
+    run(8);
+    assert(audio_output_take(&output, left, 1) == 1);
 
     /* Panning: channel 2 on the left only. */
     write(APU_NR51_ADDRESS, 0x20);

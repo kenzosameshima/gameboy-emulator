@@ -436,7 +436,7 @@ void bus_switch_speed(Bus *bus)
     serial_step(bus->serial, fell);
     fell = speed_apu_edges(bus->speed->doubled, fell);
     speed_toggle(bus->speed);
-    apu_switch_speed(bus->apu, bus->speed->doubled, fell);
+    apu_switch_speed(bus->apu, fell);
 }
 
 /*

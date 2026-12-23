@@ -33,8 +33,18 @@ enum {
     TRIGGER = 0x80,
     MAX_FREQUENCY = 2047,
 
-    /* The longest channel_period(): noise with divisor 112 and shift 15. */
-    MAX_TIMER = 112 << 15
+    /* How many T-cycles after the trigger a pulse channel starts, and how many
+     * fewer if it was playing; see start_pulse(). */
+    PULSE_START_DELAY = 8,
+    PULSE_RESTART_GAIN = 4,
+
+    /* Apu.phase when the APU is switched on. */
+    PHASE_NORMAL_SPEED = 3,
+    PHASE_DOUBLE_SPEED = 0,
+
+    /* The longest channel_period(), noise with divisor 112 and shift 15, and
+     * the T-cycle a speed switch can add. */
+    MAX_TIMER = (112 << 15) + 1
 };
 
 /* NR10 (FF10) to NR52 (FF26): the bits that always read as 1. */
@@ -46,9 +56,10 @@ static const uint8_t read_masks[APU_REGISTERS_END - APU_REGISTERS_START + 1] = {
     0x00, 0x00, 0x70                /* NR50-NR52 */
 };
 
-/* What the boot ROM leaves in NR10-NR51 when it hands over to the cartridge. */
+/* What the boot ROM leaves in NR10-NR51 when it hands over to the cartridge.
+ * Bits that always read as 1 are set, but for channel 1's frequency. */
 static const uint8_t boot_registers[] = {
-    0x80, 0xBF, 0xF3, 0xFF, 0xBF,
+    0x80, 0xBF, 0xF3, 0xC1, 0x87,
     0xFF, 0x3F, 0x00, 0xFF, 0xBF,
     0x7F, 0xFF, 0x9F, 0xFF, 0xBF,
     0xFF, 0xFF, 0x00, 0x00, 0xBF,
@@ -204,12 +215,35 @@ static void corrupt_wave_ram(Apu *apu)
     }
 }
 
+/*
+ * A pulse channel starts on the APU's clock, a little after the trigger, and
+ * one that was off puts out 0 until its first step is over: the duty step does
+ * not move, so it is step 0 only after the APU was switched on. gambatte's
+ * sound/ch1_duty*_pos* and ch2_init_pos_* ROMs show both, on a DMG and on a CPU
+ * CGB C. That a channel which was playing starts 4 T-cycles sooner is
+ * SameBoy's; SameSuite's restart ROMs, for a later CGB, allow 4 or 2.
+ */
+static void start_pulse(Apu *apu, unsigned channel, bool was_playing)
+{
+    ApuChannel *state = &apu->channel[channel];
+
+    state->timer += PULSE_START_DELAY - apu->phase;
+
+    if (was_playing) {
+        state->timer -= PULSE_RESTART_GAIN;
+    } else {
+        state->silent = true;
+    }
+}
+
 static void trigger(Apu *apu, unsigned channel)
 {
     ApuChannel *state = &apu->channel[channel];
 
+    bool was_playing = state->enabled;
+
     /* The channel is about to fetch its next sample. */
-    bool about_to_read = state->enabled && state->timer <= 2;
+    bool about_to_read = was_playing && state->timer <= 2;
 
     state->enabled = dac_enabled(apu, channel);
 
@@ -227,10 +261,12 @@ static void trigger(Apu *apu, unsigned channel)
 
     switch (channel) {
     case CHANNEL_PULSE_1:
+        start_pulse(apu, channel, was_playing);
         start_sweep(apu);
         start_envelope(apu, channel);
         break;
     case CHANNEL_PULSE_2:
+        start_pulse(apu, channel, was_playing);
         start_envelope(apu, channel);
         break;
     case CHANNEL_WAVE:
@@ -426,6 +462,10 @@ static void advance_channels(Apu *apu, uint32_t cycles)
             break;
         default:
             state->position = (uint8_t)((state->position + expirations) & 7u);
+
+            if (expirations != 0) {
+                state->silent = false;
+            }
             break;
         }
     }
@@ -436,7 +476,7 @@ static unsigned digital_output(const Apu *apu, unsigned channel)
 {
     const ApuChannel *state = &apu->channel[channel];
 
-    if (!state->enabled) {
+    if (!state->enabled || state->silent) {
         return 0;
     }
 
@@ -508,7 +548,6 @@ static void power_off(Apu *apu)
 
     memset(apu->registers, 0, sizeof(apu->registers));
     apu->powered = false;
-    apu->ticks_late = false;
     apu->tick_waiting = false;
 }
 
@@ -520,21 +559,38 @@ static void power_off(Apu *apu)
 static void power_on(Apu *apu, uint16_t counter)
 {
     apu->powered = true;
+    apu->phase = apu->speed->doubled ? PHASE_DOUBLE_SPEED : PHASE_NORMAL_SPEED;
     apu->frame_step =
         (counter & FRAME_SEQUENCER_BIT) != 0 ? FRAME_STEP_SKIP : 0;
 }
 
-void apu_init(Apu *apu, const HardwareMode *hardware)
+void apu_init(
+    Apu *apu,
+    const HardwareMode *hardware,
+    const SpeedSwitch *speed
+)
 {
     memset(apu, 0, sizeof(*apu));
     apu->hardware = hardware;
+    apu->speed = speed;
     memcpy(apu->registers, boot_registers, sizeof(boot_registers));
     apu->powered = true;
+    apu->phase = PHASE_NORMAL_SPEED;
 
-    /* The boot ROM's start-up sound is still playing on channel 1, though
-     * its envelope has run down. */
+    /*
+     * The boot ROM's start-up sound is still playing on channel 1, though its
+     * envelope has run down. Its second note has frequency 7C1 and, from 80 in
+     * NR11, length 64. A trigger does not move the duty step, so a program can
+     * hear where in its waveform the note was: of the places an M-cycle apart,
+     * this is the only one that gives what gambatte's eight ch1_init_pos ROMs
+     * expect of a DMG. Step 1 of the sequencer is the only one that suits its
+     * ch2_init_env_counter_timing_* ROMs.
+     */
+    apu->frame_step = 1;
     apu->channel[CHANNEL_PULSE_1].enabled = true;
-    apu->channel[CHANNEL_PULSE_1].length = 1;
+    apu->channel[CHANNEL_PULSE_1].length = 64;
+    apu->channel[CHANNEL_PULSE_1].position = 2;
+    apu->channel[CHANNEL_PULSE_1].timer = 24;
 }
 
 /* ---- Registers ---- */
@@ -751,18 +807,6 @@ void apu_write(Apu *apu, uint16_t address, uint8_t value, uint16_t counter)
 
 /* ---- Time ---- */
 
-/* Holds a tick back to the next M-cycle in double speed, where one is shorter
- * than CYCLES_PER_MCYCLE here. Returns whether there is a tick now. */
-static bool delay_tick(Apu *apu, CpuCycles cycles, bool tick)
-{
-    bool wait = tick && cycles < CYCLES_PER_MCYCLE;
-    bool now = apu->tick_waiting || (tick && !wait);
-
-    apu->tick_waiting = wait;
-
-    return now;
-}
-
 void apu_step(Apu *apu, CpuCycles cycles, CounterEdges fell)
 {
     bool tick = (fell & FRAME_SEQUENCER_BIT) != 0;
@@ -770,8 +814,14 @@ void apu_step(Apu *apu, CpuCycles cycles, CounterEdges fell)
     if (apu->powered) {
         advance_channels(apu, cycles);
 
-        if (apu->ticks_late) {
-            tick = delay_tick(apu, cycles, tick);
+        apu->phase = (uint8_t)((apu->phase + cycles) & 3u);
+
+        /* A late tick waits for the next M-cycle; see Apu.phase. */
+        if (apu->speed->doubled && (apu->phase & 1u) != 0) {
+            bool due = apu->tick_waiting;
+
+            apu->tick_waiting = tick;
+            tick = due;
         }
 
         if (tick) {
@@ -780,7 +830,7 @@ void apu_step(Apu *apu, CpuCycles cycles, CounterEdges fell)
     }
 }
 
-void apu_switch_speed(Apu *apu, bool doubled, CounterEdges fell)
+void apu_switch_speed(Apu *apu, CounterEdges fell)
 {
     if (!apu->powered) {
         return;
@@ -792,8 +842,14 @@ void apu_switch_speed(Apu *apu, bool doubled, CounterEdges fell)
 
     apu->tick_waiting = false;
 
-    if (doubled) {
-        apu->ticks_late = !apu->ticks_late;
+    if (!apu->speed->doubled) {
+        apu->phase = (apu->phase + 3u) & 3u;
+
+        for (unsigned channel = 0; channel < CHANNEL_COUNT; channel++) {
+            if (apu->channel[channel].enabled) {
+                apu->channel[channel].timer++;
+            }
+        }
     }
 }
 
@@ -832,6 +888,8 @@ static void sync_channel(Apu *apu, unsigned channel, StateIo *io)
     state_u8(io, &state->wave_buffer);
     state_require(io, state->wave_buffer <= 15);
     state_bool(io, &state->wave_just_read);
+    state_bool(io, &state->silent);
+    state_require(io, !state->silent || channel <= CHANNEL_PULSE_2);
 }
 
 void apu_sync_state(Apu *apu, StateIo *io)
@@ -843,12 +901,16 @@ void apu_sync_state(Apu *apu, StateIo *io)
     state_require(io, apu->frame_step < FRAME_STEPS ||
                       apu->frame_step == FRAME_STEP_SKIP);
 
-    /* Only CGB mode has double speed, and power_off() clears both. */
-    state_bool(io, &apu->ticks_late);
-    state_require(io, !apu->ticks_late ||
-                      (apu->powered && hardware_in_cgb_mode(*apu->hardware)));
+    /* Only CGB mode has double speed, which alone moves the phase or lets a
+     * tick wait. */
+    bool cgb_mode = hardware_in_cgb_mode(*apu->hardware);
+
+    state_u8(io, &apu->phase);
+    state_require(io, cgb_mode ? apu->phase <= 3
+                               : apu->phase == PHASE_NORMAL_SPEED);
     state_bool(io, &apu->tick_waiting);
-    state_require(io, !apu->tick_waiting || apu->ticks_late);
+    state_require(io, !apu->tick_waiting ||
+                      (cgb_mode && apu->powered && (apu->phase & 1u) != 0));
 
     for (unsigned channel = 0; channel < CHANNEL_COUNT; channel++) {
         sync_channel(apu, channel, io);

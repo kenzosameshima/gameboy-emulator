@@ -56,6 +56,7 @@ static const Field left_out[] = {
     FIELD(memory.hardware),
     FIELD(serial.hardware),
     FIELD(apu.hardware),
+    FIELD(apu.speed),
     FIELD(speed.hardware),
     FIELD(hdma.bus),
     FIELD(hdma.ppu),
@@ -190,6 +191,8 @@ static void load_over(
     emulator->ppu.speed = &emulator->speed;
     emulator->memory.hardware = &emulator->hardware;
     emulator->serial.hardware = &emulator->hardware;
+    emulator->apu.hardware = &emulator->hardware;
+    emulator->apu.speed = &emulator->speed;
     emulator->speed.hardware = &emulator->hardware;
     emulator->hdma.hardware = &emulator->hardware;
 
