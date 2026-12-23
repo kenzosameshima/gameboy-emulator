@@ -373,6 +373,7 @@ static void test_every_limit(void)
         { "startup", DMA_AT + 4, 3, 0, 0 },
         { "powered", APU_AT + 39, 2, 0, 0 },
         { "frame_step", APU_AT + 40, 8, 0, 0 },
+        { "frame_step", APU_AT + 40, 10, 0, 0 },
         { "stat", PPU_AT + 1, 0x80, 0, 0 },
         { "ly", PPU_AT + 4, 154, 0, 0 },
         { "mode", PPU_AT + 11, 4, 0, 0 },

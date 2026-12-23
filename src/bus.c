@@ -341,6 +341,18 @@ void bus_switch_speed(Bus *bus)
     speed_toggle(bus->speed);
 }
 
+/*
+ * The counter as the APU sees it when a write reaches it: at the end of the
+ * write's M-cycle, which the timer has yet to count. All eight of gambatte's
+ * sound/ch2_late_reset_nr52 ROMs, for both speeds, pass only with that.
+ */
+static uint16_t bus_apu_counter(const Bus *bus)
+{
+    return speed_apu_counter(
+        bus->speed->doubled,
+        (uint16_t)(bus->timer->divider + CYCLES_PER_MCYCLE));
+}
+
 void bus_write(Bus *bus, uint16_t address, uint8_t value)
 {
     BusRegion region = bus_decode(address);
@@ -385,7 +397,7 @@ void bus_write(Bus *bus, uint16_t address, uint8_t value)
             break;
 
         case BUS_REGION_APU:
-            apu_write(bus->apu, address, value);
+            apu_write(bus->apu, address, value, bus_apu_counter(bus));
             break;
 
         case BUS_REGION_DMA:

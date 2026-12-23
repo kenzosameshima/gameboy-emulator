@@ -20,7 +20,7 @@ enum {
  * In double speed the CPU, the timer with DIV, serial and the OAM DMA run
  * twice as fast. The PPU, the APU and the cartridge's clock do not, so an
  * M-cycle, which is always 4 T-cycles of the CPU's clock, is only 2 of theirs
- * (Pan Docs, "CGB Registers"). The two inline functions below turn what the
+ * (Pan Docs, "CGB Registers"). The inline functions below turn what the
  * CPU's side counts into what the other side sees.
  */
 typedef struct SpeedSwitch {
@@ -56,6 +56,12 @@ static inline CpuCycles speed_real_cycles(bool doubled, CpuCycles cycles)
 static inline CounterEdges speed_apu_edges(bool doubled, CounterEdges fell)
 {
     return doubled ? (CounterEdges)(fell >> 1) : fell;
+}
+
+/* The counter itself, as the APU takes it, for the same reason. */
+static inline uint16_t speed_apu_counter(bool doubled, uint16_t counter)
+{
+    return doubled ? (uint16_t)(counter >> 1) : counter;
 }
 
 void speed_sync_state(SpeedSwitch *speed, StateIo *io);
