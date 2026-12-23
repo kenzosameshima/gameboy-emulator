@@ -24,7 +24,13 @@ void ppu_render_scanline(Ppu *ppu);
  * sprite over each background tile (11 in all for a sprite at X 0). Over the
  * window the tiles are the window's: X minus the position the window starts at
  * takes the place of X + SCX.
+ *
+ * `interrupt` becomes the dots until the HBlank interrupt condition, which are
+ * as many unless something holds the last pixel back: a sprite at X 167, or on a
+ * CGB WX 166. The condition does not wait for that pixel, though mode 3 does
+ * (gambatte's sprites/10spritesPrLine_10xposA7_* and
+ * m0enable/enable_wxA6_2x_spxA7_*).
  */
-unsigned ppu_drawing_dots(const Ppu *ppu);
+unsigned ppu_drawing_dots(const Ppu *ppu, unsigned *interrupt);
 
 #endif

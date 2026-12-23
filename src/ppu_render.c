@@ -111,16 +111,33 @@ typedef struct LineSprite {
 } LineSprite;
 
 /*
+ * Whether the OAM scan takes sprite `index` for a tall one. It goes by the
+ * sprite size (LCDC bit 2) of the dot at which it reads the sprite, 2 for each
+ * before it. On a CGB a tall size still counts on the dot after it is gone, as
+ * if the scan took both at the change. gambatte's sprites/late_sizechange* ROMs
+ * show this for sprites 0, 1, 2, 9 and 39, at both speeds.
+ */
+static bool scanned_as_tall(const Ppu *ppu, unsigned index)
+{
+    unsigned dot = index * 2;
+    uint8_t lcdc = ppu_register_at(ppu, PPU_LOGGED_LCDC, dot);
+
+    if (hardware_is_cgb(*ppu->hardware)) {
+        lcdc |= ppu_register_at(ppu, PPU_LOGGED_LCDC, dot + 1);
+    }
+
+    return (lcdc & PPU_LCDC_OBJ_TALL) != 0;
+}
+
+/*
  * Picks the first ten sprites in OAM order that cover this line, then
  * orders them by priority: the lower X wins, and OAM order breaks ties.
  */
 static unsigned select_sprites(
     const Ppu *ppu,
-    uint8_t lcdc,
     LineSprite sprites[SPRITES_PER_LINE]
 )
 {
-    unsigned height = (lcdc & PPU_LCDC_OBJ_TALL) != 0 ? 16 : 8;
     unsigned count = 0;
 
     for (unsigned i = 0; i < SPRITE_COUNT && count < SPRITES_PER_LINE; i++) {
@@ -129,7 +146,7 @@ static unsigned select_sprites(
         int top = (int)scanned[0] - SPRITE_Y_OFFSET;
         int row = (int)ppu->ly - top;
 
-        if (row < 0 || row >= (int)height) {
+        if (row < 0 || row >= 16 || (row >= 8 && !scanned_as_tall(ppu, i))) {
             continue;
         }
 
@@ -210,13 +227,8 @@ enum {
     FETCH_LOW_AGE = 2,
     FETCH_HIGH_AGE = 4,
 
-    /*
-     * The number of pixels to throw away and WX are read at fitted dots: the
-     * first from SCX 3 dots after the start of drawing (82 to 85 fit
-     * m3_scx_low_3_bits), and WX is compared one dot earlier than the pixel's
-     * own dot (the m3_wx_*_change pictures).
-     */
-    SCX_DISCARD_READ_DOT = 3,
+    /* WX is compared one dot earlier than the pixel's own dot, fitted to the
+     * m3_wx_*_change pictures. */
     WX_COMPARE_LAG = 1,
 
     /* The position of the last pixel, where WX 166 matches. */
@@ -229,11 +241,6 @@ enum {
      * Fitted to the mealybug m3_lcdc_obj_en_change_variant (exactly 1).
      */
     SHIFT_START_DOT = 84,
-
-    /* The scan has picked the line's sprites by the sprite size of this dot, so
-     * a write at drawing's first dot, which double speed allows, is too late
-     * (gambatte's sprites/late_sizechange_sp39_ds_2). */
-    SPRITE_PICK_DOT = 79,
 
     /* A window left over from the line before (see run_fifo()) is there if the
      * window is on at this dot (gambatte, ppu.cpp). */
@@ -617,16 +624,32 @@ static uint8_t sprite_row_byte(
     ];
 }
 
+/* Whether the OBJ layer is on for a DMG's sprite fetch at `dot`. */
+static bool obj_layer_on(const Ppu *ppu, unsigned dot)
+{
+    return (ppu_register_at(ppu, PPU_LOGGED_LCDC, dot + OBJ_ENABLE_DELAY) &
+            PPU_LCDC_OBJ_ENABLE) != 0;
+}
+
+/* The pixels thrown away for SCX mod 8, at position 0. */
+typedef struct Discard {
+    unsigned count;
+    bool over;
+} Discard;
+
 /*
  * A pixel goes out at `dot`, to the screen unless it is one of those before
- * column 0. The position stays at 0 for the first `held` pixels, which are the
- * SCX mod 8 thrown away.
+ * column 0. The position stays at 0 until as many pixels have gone as SCX mod 8
+ * says, which is read again for each of them, so a write in between counts if
+ * the old number is not reached yet (gambatte's enable_display/ly0_late_scx7_*
+ * and scx_during_m3/). Past 7 the count starts over.
  */
 PER_CONSOLE static inline void shift_out(
+    const Ppu *ppu,
     uint8_t pixel,
     unsigned dot,
     unsigned *position,
-    unsigned *held,
+    Discard *discard,
     uint8_t pixels[PPU_SCREEN_WIDTH],
     unsigned dots[PPU_SCREEN_WIDTH]
 )
@@ -636,11 +659,18 @@ PER_CONSOLE static inline void shift_out(
         pixels[*position - SPRITE_X_OFFSET] = pixel;
     }
 
-    if (*held > 0) {
-        (*held)--;
-    } else {
-        (*position)++;
+    if (!discard->over) {
+        unsigned scx = ppu_register_at(ppu, PPU_LOGGED_SCX, dot);
+
+        if (scx % 8 != discard->count % 8) {
+            discard->count++;
+            return;
+        }
+
+        discard->over = true;
     }
+
+    (*position)++;
 }
 
 /*
@@ -669,10 +699,7 @@ PER_CONSOLE static inline unsigned run_fifo(
     uint8_t fifo[FIFO_PIXELS] = {0};
     unsigned size = FIFO_PIXELS;
     Fetcher fetcher = { .unsigned_byte = *unsigned_byte };
-    const unsigned fine_scroll =
-        ppu_register_at(ppu, PPU_LOGGED_SCX,
-                        DRAW_START_DOT + SCX_DISCARD_READ_DOT) & 7;
-    unsigned held = fine_scroll;
+    Discard discard = {0};
     unsigned position = 0;
     bool at_head = false;       /* the next pixel has got to the FIFO's head */
     bool blank_pixel = false;   /* a blank pixel goes out before it */
@@ -710,8 +737,13 @@ PER_CONSOLE static inline unsigned run_fifo(
     for (unsigned dot = SHIFT_START_DOT;
          position < SPRITE_X_OFFSET + PPU_SCREEN_WIDTH; dot++) {
         if (stall > 0) {
-            stall--;
-            continue;
+            if (timing->fetches_hidden_sprites || obj_layer_on(ppu, dot)) {
+                stall--;
+                continue;
+            }
+
+            stall = 0;
+            fetched[next_sprite - 1] = false;
         }
 
         if (size == 0 && (fetcher.age >= FETCH_DOTS || uncovered)) {
@@ -731,8 +763,8 @@ PER_CONSOLE static inline unsigned run_fifo(
         if (size == 0) {
             /* The next tile is not ready yet. */
             if (is_cgb && covered > 0 && !window_enabled(ppu, dot)) {
-                shift_out(fifo[FIFO_PIXELS - covered], dot, &position, &held,
-                          pixels, dots);
+                shift_out(ppu, fifo[FIFO_PIXELS - covered], dot, &position,
+                          &discard, pixels, dots);
                 covered--;
                 uncovered = covered == 0;
             }
@@ -792,7 +824,7 @@ PER_CONSOLE static inline unsigned run_fifo(
 
                 /* With WX 0, SCX mod 8 above 0 makes it start 1 dot later (the
                  * source of mealybug m3_window_timing_wx_0 says so). */
-                if (position != 1 || fine_scroll == 0) {
+                if (position != 1 || discard.count == 0) {
                     fetch_step(ppu, is_cgb, &fetcher, dot,
                                (int)position - SPRITE_X_OFFSET);
                 }
@@ -818,10 +850,7 @@ PER_CONSOLE static inline unsigned run_fifo(
                 sprite_waiting = true;
             }
 
-            if (timing->fetches_hidden_sprites ||
-                (ppu_register_at(ppu, PPU_LOGGED_LCDC,
-                                 dot + OBJ_ENABLE_DELAY) &
-                 PPU_LCDC_OBJ_ENABLE) != 0) {
+            if (timing->fetches_hidden_sprites || obj_layer_on(ppu, dot)) {
                 break;
             }
 
@@ -855,7 +884,7 @@ PER_CONSOLE static inline unsigned run_fifo(
         }
 
         at_head = false;
-        shift_out(pixel, dot, &position, &held, pixels, dots);
+        shift_out(ppu, pixel, dot, &position, &discard, pixels, dots);
     }
 
     if (!layers_on) {
@@ -1037,7 +1066,7 @@ typedef struct LineRun {
 } LineRun;
 
 /*
- * The line's sprites are picked at the start of drawing; the background and
+ * The line's sprites are those the OAM scan has picked; the background and
  * window tiles are read as the fetcher gets to them, and on a DMG each sprite
  * is fetched, and stops the pixels, only if the OBJ layer is on when its turn
  * comes.
@@ -1048,9 +1077,7 @@ static void run_line(const Ppu *ppu, LineRun *run)
     uint8_t lcdc = ppu_register_at(ppu, PPU_LOGGED_LCDC, DRAW_START_DOT);
 
     *run = (LineRun){ .unsigned_byte = ppu->unsigned_tile_byte };
-    run->sprite_count = select_sprites(
-        ppu, ppu_register_at(ppu, PPU_LOGGED_LCDC, SPRITE_PICK_DOT),
-        run->sprites);
+    run->sprite_count = select_sprites(ppu, run->sprites);
     run->window_starts = is_cgb
         ? run_fifo(ppu, true, lcdc, run->sprites, run->sprite_count,
                    run->fetched, run->fetch_dots, run->pixels, run->dots,
@@ -1123,12 +1150,15 @@ void ppu_render_scanline(Ppu *ppu)
     }
 }
 
-unsigned ppu_drawing_dots(const Ppu *ppu)
+unsigned ppu_drawing_dots(const Ppu *ppu, unsigned *interrupt)
 {
     LineRun run;
 
     run_line(ppu, &run);
 
-    /* Drawing ends in the dot after the last pixel comes out. */
+    /* Drawing ends in the dot after the last pixel comes out. That pixel can
+     * come out in the dot after the one before it. */
+    *interrupt = run.dots[PPU_SCREEN_WIDTH - 2] + 2 - DRAW_START_DOT;
+
     return run.dots[PPU_SCREEN_WIDTH - 1] + 1 - DRAW_START_DOT;
 }
