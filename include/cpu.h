@@ -128,6 +128,15 @@ static inline bool cpu_is_waiting(const CPU *cpu)
 }
 
 /*
+ * For a tick handler: whether the M-cycle is one of a HALT, but not its first.
+ * Until that one is over, step_status is still that of the HALT instruction.
+ */
+static inline bool cpu_is_deep_in_halt(const CPU *cpu)
+{
+    return cpu->halted && cpu->step_status == CPU_STEP_HALTED;
+}
+
+/*
  * For a tick handler: whether the M-cycle is the one in which an instruction's
  * opcode was fetched, the first of a cpu_step() that executes one. The opcode
  * has been read and nothing of it is done.
@@ -135,7 +144,7 @@ static inline bool cpu_is_waiting(const CPU *cpu)
 static inline bool cpu_is_fetching_opcode(const CPU *cpu)
 {
     return cpu->step_cycles == CYCLES_PER_MCYCLE &&
-           cpu->step_status == CPU_STEP_EXECUTED;
+           cpu->step_status == CPU_STEP_EXECUTED && !cpu_is_waiting(cpu);
 }
 
 /*
