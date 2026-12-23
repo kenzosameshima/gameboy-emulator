@@ -422,6 +422,11 @@ bool bus_speed_switch_armed(const Bus *bus)
     return bus->speed->armed;
 }
 
+bool bus_vram_dma_meets_switch(Bus *bus)
+{
+    return hdma_meet_speed_switch(bus->hdma, !bus->speed->doubled);
+}
+
 void bus_switch_speed(Bus *bus)
 {
     timer_switch_speed(bus->timer);

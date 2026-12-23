@@ -134,6 +134,9 @@ uint8_t bus_vram_dma_read(Bus *bus, uint16_t address);
 /* Whether KEY1 asks for the speed to change at the next STOP. */
 bool bus_speed_switch_armed(const Bus *bus);
 
+/* A STOP is about to switch the speed: see hdma_meet_speed_switch(). */
+bool bus_vram_dma_meets_switch(Bus *bus);
+
 /*
  * The moment the speed changes: DIV is reset (see timer_switch_speed()), and
  * from then on the CPU's clock has the other rate. The counter bits that fall

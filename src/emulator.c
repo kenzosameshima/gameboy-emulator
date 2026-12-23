@@ -79,13 +79,17 @@ static void emulator_tick(void *context, CpuCycles cycles)
  * Docs), so 8 or 16 M-cycles, and the transfer one M-cycle of the CPU besides:
  * mealybug's hdma_timing-C measures that with DIV at both speeds, and SameBoy
  * and gambatte count the same. That it comes before the first byte is assumed.
+ * It is not there when the CPU had read the opcode before the pause of a speed
+ * switch (gambatte's hdma_late_m3speedchange_tima_*_ds_3 and 4).
  */
 static void emulator_run_hdma(Emulator *emulator)
 {
     bool doubled = emulator->speed.doubled;
     unsigned bytes = doubled ? 1 : 2;       /* in an M-cycle */
 
-    emulator_advance(emulator, CYCLES_PER_MCYCLE, doubled, false);
+    if (!emulator->cpu.opcode_fetched) {
+        emulator_advance(emulator, CYCLES_PER_MCYCLE, doubled, false);
+    }
 
     do {
         for (unsigned i = 0; i < HDMA_BLOCK_SIZE; i += bytes) {

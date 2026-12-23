@@ -26,20 +26,20 @@ enum {
     /* The registers of every component but the cartridge come first, as far
      * as the 32nd write in the PPU's log; the rest of the log is the same
      * again, then come the PPU's memories. See "Save states" in README.md. */
-    REGISTERS_SIZE = 357,
+    REGISTERS_SIZE = 359,
 
     /* SVBK and FF72-FF75, ahead of the work RAM. */
-    MEMORY_AT = 63546,
+    MEMORY_AT = 63548,
     MEMORY_REGISTERS_SIZE = 5,
 
     /* Double speed, and whether a switch is armed. */
-    SPEED_AT = 96446,
+    SPEED_AT = 96448,
 
     /* Source, destination, length, transfer, request, HBlank seen. */
-    HDMA_AT = 96448,
+    HDMA_AT = 96450,
     HDMA_SIZE = 8,
 
-    CARTRIDGE_OFFSET = 96456,
+    CARTRIDGE_OFFSET = 96458,
     CARTRIDGE_REGISTERS_SIZE = 22,      /* the most: the MBC3 and its clock */
 
     ROM_SIZE = 0x200,
@@ -276,27 +276,28 @@ static void test_extreme_registers(void)
 enum {
     CPU_AT = 8,
     SPEED_WAIT_AT = 29,
-    INTERRUPTS_AT = 31,
-    TIMER_AT = 34,
-    SERIAL_AT = 44,
-    JOYPAD_AT = 48,
-    DMA_AT = 50,
-    APU_AT = 56,
-    CHANNEL_AT = 99,
+    OPCODE_FETCHED_AT = 31,
+    INTERRUPTS_AT = 33,
+    TIMER_AT = 36,
+    SERIAL_AT = 46,
+    JOYPAD_AT = 50,
+    DMA_AT = 52,
+    APU_AT = 58,
+    CHANNEL_AT = 101,
     CHANNEL_SIZE = 20,
-    PPU_AT = 179,
-    VBK_AT = 213,
-    BCPS_AT = 214,
-    OCPS_AT = 215,
-    OPRI_AT = 216,
-    UNSIGNED_BYTE_AT = 217,
-    WINDOW_REACHED_AT = 218,
-    WINDOW_CARRIED_AT = 219,
-    LOG_AT = 228,
+    PPU_AT = 181,
+    VBK_AT = 215,
+    BCPS_AT = 216,
+    OCPS_AT = 217,
+    OPRI_AT = 218,
+    UNSIGNED_BYTE_AT = 219,
+    WINDOW_REACHED_AT = 220,
+    WINDOW_CARRIED_AT = 221,
+    LOG_AT = 230,
     LOG_ENTRIES = 115,
-    OAM_EXTRA_AT = 17233,
-    SCANNED_SPRITES_AT = 17337,
-    FRAMEBUFFER_AT = 17466,
+    OAM_EXTRA_AT = 17235,
+    SCANNED_SPRITES_AT = 17339,
+    FRAMEBUFFER_AT = 17468,
     PIXELS = EMULATOR_SCREEN_WIDTH * EMULATOR_SCREEN_HEIGHT,
     LAST_PIXEL_AT = FRAMEBUFFER_AT + 2 * (PIXELS - 1)
 };
@@ -572,6 +573,7 @@ static void test_register_limits(void)
             { SPEED_AT + 1, consoles[i].speed },
             { APU_AT + 41, 3 },                     /* phase */
             { APU_AT + 42, consoles[i].speed },     /* tick_waiting */
+            { OPCODE_FETCHED_AT, consoles[i].speed },
             { SERIAL_AT + 1, consoles[i].sc }
         };
 

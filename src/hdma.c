@@ -181,6 +181,27 @@ bool hdma_finish_block(Hdma *hdma)
     return more;
 }
 
+/*
+ * gambatte's hdma_late_m3speedchange_* and hdma_transition_speedchange_* ROMs
+ * show all of it: hdma5 the length and bit 7, hdmadst00 and hdmadst10 the block
+ * and that there is no second one, ly and tima the time. That the bytes move
+ * before the pause and not after it is assumed; VRAM is open then.
+ */
+bool hdma_meet_speed_switch(Hdma *hdma, bool to_double)
+{
+    if (hdma->request != HDMA_REQUEST_BLOCK) {
+        return false;
+    }
+
+    if (to_double) {
+        hdma_copy(hdma, HDMA_BLOCK_SIZE);
+        hdma->hblank_transfer = false;
+        hdma->request = HDMA_REQUEST_NONE;
+    }
+
+    return true;
+}
+
 void hdma_sync_state(Hdma *hdma, StateIo *io)
 {
     bool available = hardware_in_cgb_mode(*hdma->hardware);

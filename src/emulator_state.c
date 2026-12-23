@@ -12,7 +12,7 @@
  * order change, raise STATE_VERSION: a file in another version is refused.
  */
 enum {
-    STATE_VERSION = 13,
+    STATE_VERSION = 14,
     STATE_MAGIC_SIZE = 8,
     STATE_HEADER_SIZE = STATE_MAGIC_SIZE + 4 + 8 + 4 + 1 + 4
 };
@@ -63,7 +63,8 @@ void emulator_sync_state(Emulator *emulator, StateIo *io)
     hdma_sync_state(&emulator->hdma, io);
 
     /* Only CGB mode has a switch to wait for. The CPU cannot tell. */
-    state_require(io, emulator->cpu.speed_switch_wait == 0 ||
+    state_require(io, (emulator->cpu.speed_switch_wait == 0 &&
+                       !emulator->cpu.opcode_fetched) ||
                       hardware_in_cgb_mode(emulator->hardware));
 
     /* Last, as the only one whose size differs between games. */

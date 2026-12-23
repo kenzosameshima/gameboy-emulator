@@ -33,16 +33,16 @@ enum {
 
     HEADER_SIZE = 29,
     MODEL_OFFSET = 24,
-    ROM_ONLY_PAYLOAD_SIZE = 96456,
-    SPEED_WAIT_AT = 29,         /* the last of the CPU, two bytes */
-    PHASE_AT = 97,              /* then tick_waiting */
-    VBK_AT = 213,               /* all of these are in the payload */
-    BCPS_AT = 214,              /* then ocps and opri */
-    PALETTES_AT = 17338,        /* the background's, then the sprites' */
-    FRAMEBUFFER_AT = 17466,     /* two bytes a pixel */
-    MEMORY_AT = 63546,
-    SPEED_AT = 96446,           /* doubled, then armed */
-    HDMA_AT = 96448,            /* source, destination, then 4 bytes */
+    ROM_ONLY_PAYLOAD_SIZE = 96458,
+    SPEED_WAIT_AT = 29,         /* two bytes, then opcode_fetched and the opcode */
+    PHASE_AT = 99,              /* then tick_waiting */
+    VBK_AT = 215,               /* all of these are in the payload */
+    BCPS_AT = 216,              /* then ocps and opri */
+    PALETTES_AT = 17340,        /* the background's, then the sprites' */
+    FRAMEBUFFER_AT = 17468,     /* two bytes a pixel */
+    MEMORY_AT = 63548,
+    SPEED_AT = 96448,           /* doubled, then armed */
+    HDMA_AT = 96450,            /* source, destination, then 4 bytes */
     MAX_STATE_SIZE = 0x40000,
 
     ROM_SIZE = 0x10000,
@@ -944,8 +944,8 @@ static void test_format(void)
     assert(state.size == HEADER_SIZE + ROM_ONLY_PAYLOAD_SIZE);
     assert(memcmp(state.data, "GBSTATE\x1A", 8) == 0);
 
-    /* Version 13, then the ROM's size, 0x200. */
-    static const uint8_t numbers[12] = { 13, 0, 0, 0, 0, 2 };
+    /* Version 14, then the ROM's size, 0x200. */
+    static const uint8_t numbers[12] = { 14, 0, 0, 0, 0, 2 };
 
     assert(memcmp(state.data + 8, numbers, sizeof(numbers)) == 0);
     assert(state.data[MODEL_OFFSET] == 0);
@@ -1035,8 +1035,8 @@ static void test_refusals(void)
     assert_refused(emulator, &bad, EMULATOR_ERROR_STATE_INVALID);
     bad = good;
 
-    for (uint8_t version = 0; version <= 14; version++) {
-        if (version != 13) {
+    for (uint8_t version = 0; version <= 15; version++) {
+        if (version != 14) {
             bad.data[8] = version;
             assert_refused(emulator, &bad, EMULATOR_ERROR_STATE_INVALID);
         }
@@ -1182,6 +1182,19 @@ static void test_speed_switch_is_saved(void)
     assert(payload[SPEED_WAIT_AT] == (31769 & 0xFF));
     assert(payload[SPEED_WAIT_AT + 1] == 31769 >> 8);
     assert_round_trip(emulator, rom_path, 5);
+
+    /* As it ends, with an opcode read before it: INC C, where memory has the
+     * loop's INC B. */
+    while (emulator->cpu.speed_switch_wait != 1) {
+        assert(emulator_step(emulator) == EMULATOR_OK);
+    }
+
+    emulator->cpu.opcode_fetched = true;
+    emulator->cpu.fetched_opcode = 0x0C;
+    capture(emulator, &state);
+    assert(payload[SPEED_WAIT_AT + 2] == 1);
+    assert(payload[SPEED_WAIT_AT + 3] == 0x0C);
+    assert_round_trip(emulator, rom_path, 3);
 
     /* In double speed, in the loop. */
     while (emulator->cpu.halted || !emulator->speed.doubled ||

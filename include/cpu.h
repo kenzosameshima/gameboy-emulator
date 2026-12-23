@@ -90,6 +90,11 @@ typedef struct {
      */
     uint16_t speed_switch_wait;
 
+    /* The opcode at PC was read before that pause: the next instruction is this
+     * one, whatever memory holds by then. See cpu_stop(). */
+    bool opcode_fetched;
+    uint8_t fetched_opcode;
+
     /* T-cycles consumed by the current cpu_step(). */
     CpuCycles step_cycles;
 
