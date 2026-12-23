@@ -835,11 +835,15 @@ static void test_wx_match_at_a_tile_boundary(void)
         put_map(&m, MAP_LOW, SOLID_1, 0x00);
         put_map(&m, MAP_LOW + 1, SOLID_3, 0x00);
         write(&m, PPU_WX_ADDRESS, 15);
+
+        /* On for line 0, where WY is met. */
+        write(&m, PPU_LCDC_ADDRESS, LCD | BG_ON | WINDOW_ON);
+        run_to(&m, 1, PPU_MODE_OAM_SCAN);
         draw(&m, LCD | BG_ON);
-        expect_span(&m, 0, 8, 0, (uint16_t)(bg + 1));
-        expect_pixel(&m, 8, 0, cgb ? (uint16_t)(bg + 3) : bg);
-        expect_span(&m, 9, 16, 0, (uint16_t)(bg + 3));
-        expect_pixel(&m, 16, 0, cgb ? bg : (uint16_t)(bg + 3));
+        expect_span(&m, 0, 8, 1, (uint16_t)(bg + 1));
+        expect_pixel(&m, 8, 1, cgb ? (uint16_t)(bg + 3) : bg);
+        expect_span(&m, 9, 16, 1, (uint16_t)(bg + 3));
+        expect_pixel(&m, 16, 1, cgb ? bg : (uint16_t)(bg + 3));
         test_machine_destroy(&m);
 
         /* Running: WX 4 shows 5 pixels of tile 0; 12 then matches pixel 5. */

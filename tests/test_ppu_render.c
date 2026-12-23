@@ -1529,6 +1529,7 @@ static void test_wx_below_seven_matches_before_a_sprite_stall(void)
 static void test_window_enabled_one_dot_after_the_match_starts_late(void)
 {
     window_setup(16);
+    run_to(1, 2);       /* WY is met on line 0 */
     ppu_write(&ppu, PPU_LCDC_ADDRESS,
               (uint8_t)(LCD_ON | BG_ON | TILES_UNSIGNED | WINDOW_MAP_HIGH));
 
@@ -1546,12 +1547,16 @@ static void test_window_enabled_one_dot_after_the_match_starts_late(void)
 /*
  * WX matching with the window off puts a blank pixel in when it falls on the
  * dot the fetcher pushes a background tile: WX 15 matches pixel 8, the first
- * of tile 1. Anywhere else (WX 16, pixel 9) nothing shows.
+ * of tile 1. Anywhere else (WX 16, pixel 9) nothing shows. The window has to
+ * have been on when WY was met, here on line 0.
  */
 static void window_off_with_wx(uint8_t wx)
 {
     window_setup(wx);
-    draw((uint8_t)(BG_ON | TILES_UNSIGNED | WINDOW_MAP_HIGH));
+    run_to(1, 2);
+    ppu_write(&ppu, PPU_LCDC_ADDRESS,
+              (uint8_t)(LCD_ON | BG_ON | TILES_UNSIGNED | WINDOW_MAP_HIGH));
+    finish_frame();
 }
 
 static void test_wx_match_with_the_window_off_at_a_tile_boundary(void)

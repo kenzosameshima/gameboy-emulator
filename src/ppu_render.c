@@ -192,9 +192,16 @@ static unsigned select_sprites(
  * starts at and all the ones after come out 6 dots later. From then on the
  * fetcher reads the window's map and rows, tile after tile, and a sprite over
  * the window waits for the window tile being fetched. The window enable bit
- * is read with the number of each window tile after the first: once it is
- * clear the fetcher goes back to the background, with a fresh tile for the
- * pixel that tile would have started at.
+ * is read with the number of each window tile: once it is clear the fetcher
+ * goes back to the background, with a fresh tile for the pixel that tile would
+ * have started at.
+ *
+ * A CGB also reads it in the 6 dots of the start, while the pixels that were in
+ * the FIFO are still there: at each dot it is clear one of them goes out after
+ * all, so the start costs that much less (gambatte's window/late_disable_*).
+ *
+ * On a DMG WX 166, which is the last column, does not start the window there:
+ * the next line begins with it instead, with no dots lost.
  */
 enum {
     FETCH_DOTS = 6,
@@ -212,6 +219,9 @@ enum {
     SCX_DISCARD_READ_DOT = 3,
     WX_COMPARE_LAG = 1,
 
+    /* The position of the last pixel, where WX 166 matches. */
+    LAST_POSITION = SPRITE_X_OFFSET + PPU_SCREEN_WIDTH - 1,
+
     /*
      * The shifter starts 4 dots after drawing does. While a sprite waits for
      * the fetcher, LCDC is read 1 dot ahead of each dot, as the fetcher's
@@ -219,6 +229,16 @@ enum {
      * Fitted to the mealybug m3_lcdc_obj_en_change_variant (exactly 1).
      */
     SHIFT_START_DOT = 84,
+
+    /* The scan has picked the line's sprites by the sprite size of this dot, so
+     * a write at drawing's first dot, which double speed allows, is too late
+     * (gambatte's sprites/late_sizechange_sp39_ds_2). */
+    SPRITE_PICK_DOT = 79,
+
+    /* A window left over from the line before (see run_fifo()) is there if the
+     * window is on at this dot (gambatte, ppu.cpp). */
+    WINDOW_CARRY_DOT = 83,
+
     SPRITE_FETCH_DOTS = 6,
     OBJ_ENABLE_DELAY = 1
 };
@@ -245,6 +265,10 @@ typedef struct RenderTiming {
     /* Whether a sprite is fetched, and so stops the pixels, with the OBJ layer
      * off. It never shows then. */
     bool fetches_hidden_sprites;
+
+    /* How long before the dot WX is met at WY is read, to compare it with LY
+     * for this line alone. By the CPU's speed. */
+    uint8_t wy_lag[2];
 } RenderTiming;
 
 /*
@@ -254,6 +278,8 @@ typedef struct RenderTiming {
  *   first_pixel_delay  m3_lcdc_bg_en_change and m3_lcdc_obj_en_change
  *   sprite reads       m3_lcdc_obj_size_change*: 3 or 4 for the low byte,
  *                      exactly 6 for the high one
+ *   window             gambatte's window/ ROMs, late_wy_* and arg/late_wy_* for
+ *                      the WY lag, late_disable_* for the enable bit
  *
  * CGB, from mealybug's CGB pictures. A write takes hold a dot later than on a
  * DMG, so these dots are one of the two halves of what they show:
@@ -263,10 +289,11 @@ typedef struct RenderTiming {
  *   sprite reads       m3_lcdc_obj_size_change*: exactly 2 for the low byte, 4
  *                      or 5 for the high one; SameBoy has them 2 dots apart
  *   hidden sprites     SameBoy, and two of gambatte's sprites/ ROMs
+ *   window             the same ROMs as on a DMG, and late_reenable_*
  */
 static const RenderTiming render_timing[2] = {
-    { 1, 1, 4, 6, false },
-    { 0, 0, 2, 4, true }
+    { 1, 1, 4, 6, false, { 2, 2 } },
+    { 0, 0, 2, 4, true, { 5, 2 } }
 };
 
 static const RenderTiming *ppu_render_timing(const Ppu *ppu)
@@ -328,8 +355,7 @@ PER_CONSOLE static inline void fetch_tile_number(
     uint8_t lcdc = ppu_register_at(ppu, PPU_LOGGED_LCDC, dot);
     unsigned scx = ppu_register_at(ppu, PPU_LOGGED_SCX, dot);
 
-    if (fetcher->window && fetcher->tile > 0 &&
-        (lcdc & PPU_LCDC_WINDOW_ENABLE) == 0) {
+    if (fetcher->window && (lcdc & PPU_LCDC_WINDOW_ENABLE) == 0) {
         fetcher->window = false;
         fetcher->tile = ((unsigned)pixel + scx) / 8 - scx / 8;
     }
@@ -499,12 +525,33 @@ static bool window_enabled(const Ppu *ppu, unsigned dot)
 }
 
 /*
+ * Whether the window can start on this line: WY was met on this frame (see
+ * ppu_window_met() in ppu.c), or it is this very line, as the PPU sees it at
+ * this moment, and the window is on.
+ */
+static bool window_on_line(const Ppu *ppu, unsigned dot, bool enabled)
+{
+    unsigned lag = ppu_render_timing(ppu)->wy_lag[ppu->speed->doubled];
+
+    return ppu->window_reached ||
+           (enabled &&
+            ppu_register_at(ppu, PPU_LOGGED_WY, dot - lag) == ppu->ly);
+}
+
+/*
  * The WX comparison for the pixel that gets to the FIFO's head at `dot` with
  * `position` (in OAM X units, the screen column plus 8; 1 to 7 for the pixels
  * shifted out before pixel 0): WX matches when it equals the position minus 1,
- * the screen column plus 7. The window enable is read at that dot and the next:
- * on at both, the window starts at this pixel; on only from the next dot, it
- * starts one pixel later; off at the next dot, it does not start.
+ * the screen column plus 7.
+ *
+ * On a DMG the window starts at this pixel if it is enabled at that dot, and
+ * one pixel later if only at the next. If the bit goes off in the next dot it
+ * starts all the same, which the length of mode 3 shows (gambatte's
+ * window/late_disable_scx5_1), but as the number of its first tile is read then
+ * the background is what comes out (mealybug's
+ * m3_lcdc_win_en_change_multiple_wx).
+ *
+ * On a CGB it starts only if it is enabled at the dot before and at this one.
  */
 static WindowMatch window_match(
     const Ppu *ppu,
@@ -518,11 +565,20 @@ static WindowMatch window_match(
         return WINDOW_NO_MATCH;
     }
 
-    if (!window_enabled(ppu, dot + 1)) {
-        return WINDOW_MATCH_DISABLED;
+    bool enabled = window_enabled(ppu, dot);
+
+    if (!window_on_line(ppu, dot, enabled)) {
+        return WINDOW_NO_MATCH;
     }
 
-    return window_enabled(ppu, dot) ? WINDOW_MATCH_START : WINDOW_MATCH_DEFERRED;
+    if (hardware_is_cgb(*ppu->hardware)) {
+        return enabled && window_enabled(ppu, dot - 1) ? WINDOW_MATCH_START
+                                                       : WINDOW_MATCH_DISABLED;
+    }
+
+    return enabled                      ? WINDOW_MATCH_START
+         : window_enabled(ppu, dot + 1) ? WINDOW_MATCH_DEFERRED
+                                        : WINDOW_MATCH_DISABLED;
 }
 
 /*
@@ -562,11 +618,38 @@ static uint8_t sprite_row_byte(
 }
 
 /*
+ * A pixel goes out at `dot`, to the screen unless it is one of those before
+ * column 0. The position stays at 0 for the first `held` pixels, which are the
+ * SCX mod 8 thrown away.
+ */
+PER_CONSOLE static inline void shift_out(
+    uint8_t pixel,
+    unsigned dot,
+    unsigned *position,
+    unsigned *held,
+    uint8_t pixels[PPU_SCREEN_WIDTH],
+    unsigned dots[PPU_SCREEN_WIDTH]
+)
+{
+    if (*position >= SPRITE_X_OFFSET) {
+        dots[*position - SPRITE_X_OFFSET] = dot;
+        pixels[*position - SPRITE_X_OFFSET] = pixel;
+    }
+
+    if (*held > 0) {
+        (*held)--;
+    } else {
+        (*position)++;
+    }
+}
+
+/*
  * Runs the fetcher and the FIFO over the line. Fills `pixels` with the
  * background or window pixel in each column (see PIXEL_COLOR) and `dots` with
  * the dot each one comes out at, and for each sprite whether it was fetched
  * and the dot its fetch began. `unsigned_byte` goes from line to line (see
- * cgb_tile_byte()). Returns how many times the window started.
+ * cgb_tile_byte()). `carried` becomes whether a DMG begins the next line with
+ * the window. Returns how many times the window started.
  */
 PER_CONSOLE static inline unsigned run_fifo(
     const Ppu *ppu,
@@ -578,7 +661,8 @@ PER_CONSOLE static inline unsigned run_fifo(
     unsigned fetch_dots[SPRITES_PER_LINE],
     uint8_t pixels[PPU_SCREEN_WIDTH],
     unsigned dots[PPU_SCREEN_WIDTH],
-    uint8_t *unsigned_byte
+    uint8_t *unsigned_byte,
+    bool *carried
 )
 {
     /* The 8 pixels shifted out before tile 0 are never shown. */
@@ -600,10 +684,28 @@ PER_CONSOLE static inline unsigned run_fifo(
      * off (Pan Docs, "LCDC"). */
     const bool layers_on = (lcdc & PPU_LCDC_BG_ENABLE) != 0 ||
                            hardware_in_cgb_mode(*ppu->hardware);
-    const bool window_line = layers_on && ppu->ly >= ppu->wy;
     const RenderTiming *timing = &render_timing[is_cgb];
     bool window_deferred = false;
     unsigned window_starts = 0;
+
+    /* While the window starts, how many pixels are left of those it took out
+     * of the FIFO, which stay in `fifo` until the window's first are pushed. */
+    unsigned covered = 0;
+    bool uncovered = false;     /* all of them have gone out after all */
+
+    *carried = false;
+
+    /*
+     * The window begins the line because of the line before. Its first tile is
+     * then its second column's (gambatte, ppu.cpp; no ROM here shows it).
+     */
+    if (ppu->window_carried && layers_on &&
+        window_enabled(ppu, WINDOW_CARRY_DOT)) {
+        fetcher.window = true;
+        fetcher.window_row = ppu->window_line;
+        fetcher.tile = 1;
+        window_starts = 1;
+    }
 
     for (unsigned dot = SHIFT_START_DOT;
          position < SPRITE_X_OFFSET + PPU_SCREEN_WIDTH; dot++) {
@@ -612,9 +714,11 @@ PER_CONSOLE static inline unsigned run_fifo(
             continue;
         }
 
-        if (size == 0 && fetcher.age >= FETCH_DOTS) {
+        if (size == 0 && (fetcher.age >= FETCH_DOTS || uncovered)) {
             push_tile(&fetcher, fifo);
             size = FIFO_PIXELS;
+            covered = 0;
+            uncovered = false;
             fetcher.tile++;
             fetcher.age = 0;
             since_push = 0;
@@ -625,7 +729,15 @@ PER_CONSOLE static inline unsigned run_fifo(
         since_push++;
 
         if (size == 0) {
-            continue;   /* the next tile is not ready yet */
+            /* The next tile is not ready yet. */
+            if (is_cgb && covered > 0 && !window_enabled(ppu, dot)) {
+                shift_out(fifo[FIFO_PIXELS - covered], dot, &position, &held,
+                          pixels, dots);
+                covered--;
+                uncovered = covered == 0;
+            }
+
+            continue;
         }
 
         /*
@@ -636,7 +748,7 @@ PER_CONSOLE static inline unsigned run_fifo(
         if (!at_head) {
             at_head = true;
 
-            WindowMatch match = !window_line      ? WINDOW_NO_MATCH
+            WindowMatch match = !layers_on        ? WINDOW_NO_MATCH
                               : window_deferred   ? WINDOW_MATCH_START
                               : window_match(ppu, position, dot);
 
@@ -644,6 +756,14 @@ PER_CONSOLE static inline unsigned run_fifo(
                 /* Already running: a match can only put a blank pixel in. */
                 match = match == WINDOW_NO_MATCH ? WINDOW_NO_MATCH
                                                  : WINDOW_MATCH_DISABLED;
+            }
+
+            if (!is_cgb && position == LAST_POSITION &&
+                match != WINDOW_NO_MATCH) {
+                /* Too late for this line, but it counts as a start. */
+                *carried = true;
+                window_starts += match == WINDOW_MATCH_START ? 1 : 0;
+                match = WINDOW_NO_MATCH;
             }
 
             window_deferred = match == WINDOW_MATCH_DEFERRED;
@@ -667,12 +787,14 @@ PER_CONSOLE static inline unsigned run_fifo(
                     .unsigned_byte = fetcher.unsigned_byte
                 };
                 window_starts++;
+                covered = size;
                 size = 0;
 
                 /* With WX 0, SCX mod 8 above 0 makes it start 1 dot later (the
                  * source of mealybug m3_window_timing_wx_0 says so). */
                 if (position != 1 || fine_scroll == 0) {
-                    fetch_step(ppu, is_cgb, &fetcher, dot, 0);
+                    fetch_step(ppu, is_cgb, &fetcher, dot,
+                               (int)position - SPRITE_X_OFFSET);
                 }
 
                 continue;
@@ -733,18 +855,7 @@ PER_CONSOLE static inline unsigned run_fifo(
         }
 
         at_head = false;
-
-        if (position >= SPRITE_X_OFFSET) {
-            dots[position - SPRITE_X_OFFSET] = dot;
-            pixels[position - SPRITE_X_OFFSET] = pixel;
-        }
-
-        /* The position stays at 0 for the first SCX mod 8 pixels. */
-        if (held > 0) {
-            held--;
-        } else {
-            position++;
-        }
+        shift_out(pixel, dot, &position, &held, pixels, dots);
     }
 
     if (!layers_on) {
@@ -922,6 +1033,7 @@ typedef struct LineRun {
     unsigned dots[PPU_SCREEN_WIDTH];
     unsigned window_starts;
     uint8_t unsigned_byte;
+    bool window_carried;
 } LineRun;
 
 /*
@@ -936,14 +1048,16 @@ static void run_line(const Ppu *ppu, LineRun *run)
     uint8_t lcdc = ppu_register_at(ppu, PPU_LOGGED_LCDC, DRAW_START_DOT);
 
     *run = (LineRun){ .unsigned_byte = ppu->unsigned_tile_byte };
-    run->sprite_count = select_sprites(ppu, lcdc, run->sprites);
+    run->sprite_count = select_sprites(
+        ppu, ppu_register_at(ppu, PPU_LOGGED_LCDC, SPRITE_PICK_DOT),
+        run->sprites);
     run->window_starts = is_cgb
         ? run_fifo(ppu, true, lcdc, run->sprites, run->sprite_count,
                    run->fetched, run->fetch_dots, run->pixels, run->dots,
-                   &run->unsigned_byte)
+                   &run->unsigned_byte, &run->window_carried)
         : run_fifo(ppu, false, lcdc, run->sprites, run->sprite_count,
                    run->fetched, run->fetch_dots, run->pixels, run->dots,
-                   &run->unsigned_byte);
+                   &run->unsigned_byte, &run->window_carried);
 }
 
 /*
@@ -993,6 +1107,7 @@ void ppu_render_scanline(Ppu *ppu)
 
     run_line(ppu, &run);
     ppu->unsigned_tile_byte = run.unsigned_byte;
+    ppu->window_carried = run.window_carried;
 
     const HardwareMode mode = *ppu->hardware;
 

@@ -1,0 +1,514 @@
+/*
+ * When the window is there, and what a write during the line does to it and to
+ * the length of drawing: WY met once a frame, WX and the window enable bit
+ * moved while the line is drawn, and WX 166.
+ *
+ * The dots are worked out by hand from the verdicts of gambatte's window/ ROMs,
+ * which were checked on a DMG and on a CPU CGB C. Without scrolling and sprites
+ * pixel x comes out at dot 92 + x and drawing ends at dot 252, or 258 on a line
+ * where the window starts. Here it starts at column 40, at dot 132.
+ */
+
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+#include <interrupts.h>
+#include <ppu.h>
+
+enum {
+    MAP_LOW = 0x1800,
+    MAP_HIGH = 0x1C00,
+    MAP_COLUMNS = 32,
+
+    WINDOW_OFF = PPU_LCDC_LCD_ENABLE | PPU_LCDC_BG_ENABLE |
+                 PPU_LCDC_TILE_DATA_UNSIGNED | PPU_LCDC_WINDOW_MAP_HIGH,
+    WINDOW_ON = WINDOW_OFF | PPU_LCDC_WINDOW_ENABLE,
+
+    IDENTITY = 0xE4,
+    SOLID = 1,              /* a tile of color 3 */
+    BACKGROUND = 0,
+    WINDOW = 3,
+
+    COLUMN = 40,
+    WX = COLUMN + 7,
+    PLAIN_END = 252,
+    WINDOW_END = 258,
+
+    NEVER = 200             /* a WY or WX that no line or pixel has */
+};
+
+typedef struct Console {
+    HardwareMode mode;
+    bool doubled;
+} Console;
+
+static const Console dmg = { HARDWARE_DMG, false };
+static const Console cgb = { HARDWARE_CGB, false };
+static const Console cgb_doubled = { HARDWARE_CGB, true };
+
+static Ppu ppu;
+static InterruptRegisters interrupts;
+static HardwareMode hardware;
+static SpeedSwitch speed;
+
+static void write(uint16_t address, uint8_t value)
+{
+    ppu_write(&ppu, address, value);
+}
+
+/* The LCD on, at the start of line 0. The background is color 0 and the window
+ * color 3. */
+static void begin(Console console, uint8_t lcdc, uint8_t wy, uint8_t wx)
+{
+    hardware = console.mode;
+    interrupts_init(&interrupts);
+    speed_init(&speed, &hardware);
+    speed.doubled = console.doubled;
+    ppu_init(&ppu, &interrupts, &hardware, &speed);
+    write(PPU_LCDC_ADDRESS, 0x00);
+    write(PPU_BGP_ADDRESS, IDENTITY);
+
+    for (unsigned color = 0; color < 4; color++) {
+        ppu.bg_palettes[color * 2] = (uint8_t)color;
+    }
+
+    memset(ppu.vram + SOLID * 16, 0xFF, 16);
+    memset(ppu.vram + MAP_HIGH, SOLID, (size_t)MAP_COLUMNS * MAP_COLUMNS);
+    write(PPU_WY_ADDRESS, wy);
+    write(PPU_WX_ADDRESS, wx);
+    write(PPU_LCDC_ADDRESS, lcdc);
+}
+
+static void run_to(unsigned ly, unsigned dot)
+{
+    while (ppu.ly != ly || ppu.line_dot != dot) {
+        ppu_step(&ppu, 1);
+    }
+}
+
+/* Runs to the end of drawing on the line `ly` and returns its dot. */
+static unsigned drawing_end(unsigned ly)
+{
+    run_to(ly, 81);
+
+    while (ppu.mode == PPU_MODE_DRAWING) {
+        ppu_step(&ppu, 1);
+    }
+
+    return ppu.line_dot;
+}
+
+/* The same, from inside that drawing. */
+static unsigned rest_of_drawing(void)
+{
+    assert(ppu.mode == PPU_MODE_DRAWING);
+
+    while (ppu.mode == PPU_MODE_DRAWING) {
+        ppu_step(&ppu, 1);
+    }
+
+    return ppu.line_dot;
+}
+
+static bool has_window(unsigned ly)
+{
+    const uint16_t *line = &ppu.framebuffer[ly * PPU_SCREEN_WIDTH];
+
+    assert(line[COLUMN - 1] == BACKGROUND);
+    assert(line[COLUMN] == BACKGROUND || line[COLUMN] == WINDOW);
+
+    return line[COLUMN] == WINDOW;
+}
+
+/* ---- WY ---- */
+
+/* Once met, WY does not matter until the next frame. Set to a line that has
+ * passed, it is not met at all. */
+static void test_wy_is_met_once_a_frame(void)
+{
+    const Console consoles[] = { dmg, cgb, cgb_doubled };
+
+    for (size_t i = 0; i < sizeof(consoles) / sizeof(consoles[0]); i++) {
+        begin(consoles[i], WINDOW_ON, 5, WX);
+        run_to(10, 0);
+        write(PPU_WY_ADDRESS, NEVER);
+        run_to(20, 0);
+        assert(!has_window(4) && has_window(5));
+        assert(has_window(10) && has_window(19));
+
+        /* The next frame has no such line. */
+        run_to(0, 0);
+        run_to(20, 0);
+        assert(!has_window(5) && !has_window(19));
+
+        write(PPU_WY_ADDRESS, 10);
+        run_to(30, 0);
+        assert(!has_window(20) && !has_window(29));
+        run_to(0, 0);
+        run_to(11, 0);
+        assert(!has_window(9) && has_window(10));
+    }
+}
+
+/* With the window off WY is not met. */
+static void test_wy_needs_the_window_on(void)
+{
+    begin(dmg, WINDOW_OFF, 5, WX);
+    run_to(10, 0);
+    write(PPU_LCDC_ADDRESS, WINDOW_ON);
+    run_to(20, 0);
+    assert(!has_window(10) && !has_window(19));
+
+    /* On at the end of the line before is enough. */
+    begin(dmg, WINDOW_OFF, 5, WX);
+    run_to(4, 454);
+    write(PPU_LCDC_ADDRESS, WINDOW_ON);
+    run_to(4, 455);
+    write(PPU_WY_ADDRESS, NEVER);
+    run_to(7, 0);
+    assert(has_window(5) && has_window(6));
+}
+
+/* WY moved away from line 5 at the end of line 4, one dot too late for the line
+ * to be missed and one dot before. */
+static void test_dot_wy_is_met_at(void)
+{
+    const struct {
+        Console console;
+        unsigned dot;       /* the last one that still moves it in time */
+    } cases[] = { { dmg, 454 }, { cgb, 453 }, { cgb_doubled, 454 } };
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        for (unsigned late = 0; late < 2; late++) {
+            begin(cases[i].console, WINDOW_ON, 5, WX);
+            run_to(4, cases[i].dot + late);
+            write(PPU_WY_ADDRESS, NEVER);
+            run_to(8, 0);
+            assert(has_window(5) == (late != 0));
+            assert(has_window(7) == (late != 0));
+        }
+    }
+}
+
+/* The same on line 0, which looks at the start of the line itself. */
+static void test_dot_wy_0_is_met_at(void)
+{
+    const struct {
+        Console console;
+        unsigned wy_dot;
+        unsigned lcdc_dot;
+    } cases[] = { { dmg, 1, 1 }, { cgb, 1, 1 }, { cgb_doubled, 2, 1 } };
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        for (unsigned late = 0; late < 2; late++) {
+            begin(cases[i].console, WINDOW_ON, 0, WX);
+            run_to(1, 0);
+            run_to(0, cases[i].wy_dot + late);
+            write(PPU_WY_ADDRESS, NEVER);
+            run_to(2, 0);
+            assert(has_window(1) == (late != 0));
+
+            begin(cases[i].console, WINDOW_ON, 0, WX);
+            run_to(1, 0);
+            run_to(0, cases[i].lcdc_dot + late);
+            write(PPU_LCDC_ADDRESS, WINDOW_OFF);
+            run_to(0, 60);
+            write(PPU_LCDC_ADDRESS, WINDOW_ON);
+            write(PPU_WY_ADDRESS, NEVER);
+            run_to(2, 0);
+            assert(has_window(1) == (late != 0));
+        }
+    }
+}
+
+/* While a line is drawn WY is compared with it too, until the window's pixel. */
+static void test_wy_set_to_the_line_being_drawn(void)
+{
+    const struct {
+        Console console;
+        unsigned dot;       /* the last one in time for column 40 */
+    } cases[] = { { dmg, 130 }, { cgb, 126 }, { cgb_doubled, 130 } };
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        for (unsigned late = 0; late < 2; late++) {
+            begin(cases[i].console, WINDOW_ON, NEVER, WX);
+            run_to(5, cases[i].dot + late);
+            write(PPU_WY_ADDRESS, 5);
+            assert(rest_of_drawing() == (late ? PLAIN_END : WINDOW_END));
+            run_to(8, 0);
+            assert(has_window(5) == (late == 0));
+
+            /* It is found at the end of the line in any case. */
+            assert(has_window(6) && has_window(7));
+        }
+    }
+}
+
+/* ---- The length of drawing ---- */
+
+/* A window that WX moves away from in time costs nothing, and one it moves to
+ * costs its 6 dots. */
+static void test_wx_written_while_drawing(void)
+{
+    const struct {
+        Console console;
+        unsigned dot;       /* the last one in time for column 40 */
+    } cases[] = { { dmg, 131 }, { cgb, 130 }, { cgb_doubled, 131 } };
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        for (unsigned late = 0; late < 2; late++) {
+            begin(cases[i].console, WINDOW_ON, 0, WX);
+            run_to(5, cases[i].dot + late);
+            write(PPU_WX_ADDRESS, NEVER);
+            assert(rest_of_drawing() == (late ? WINDOW_END : PLAIN_END));
+            run_to(6, 0);
+            assert(has_window(5) == (late != 0));
+
+            begin(cases[i].console, WINDOW_ON, 0, NEVER);
+            run_to(5, cases[i].dot + late);
+            write(PPU_WX_ADDRESS, WX);
+            assert(rest_of_drawing() == (late ? PLAIN_END : WINDOW_END));
+            run_to(6, 0);
+            assert(has_window(5) == (late == 0));
+        }
+    }
+}
+
+/* SCX mod 8 is read 3 dots into drawing. */
+static void test_scx_written_while_drawing(void)
+{
+    for (unsigned late = 0; late < 2; late++) {
+        begin(dmg, WINDOW_OFF, 0, 0);
+        run_to(5, 83 + late);
+        write(PPU_SCX_ADDRESS, 5);
+        assert(rest_of_drawing() == PLAIN_END + (late ? 0u : 5u));
+        assert(drawing_end(6) == PLAIN_END + 5);
+    }
+}
+
+/*
+ * The window switched off around its start. On a DMG it has started for good at
+ * dot 132. On a CGB each dot of the start with the window off lets a pixel out
+ * that was there before, so only the dots with it on are lost.
+ */
+static void test_window_switched_off_as_it_starts(void)
+{
+    const struct {
+        Console console;
+        unsigned dot;
+        unsigned end;
+    } cases[] = {
+        { dmg, 132, PLAIN_END },
+        { dmg, 133, WINDOW_END },
+        { dmg, 137, WINDOW_END },
+        { cgb, 131, PLAIN_END },
+        { cgb, 132, PLAIN_END + 1 },
+        { cgb, 134, PLAIN_END + 3 },
+        { cgb, 137, WINDOW_END },
+        { cgb_doubled, 132, PLAIN_END },
+        { cgb_doubled, 133, PLAIN_END + 1 },
+        { cgb_doubled, 138, WINDOW_END }
+    };
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        begin(cases[i].console, WINDOW_ON, 0, WX);
+        run_to(5, cases[i].dot);
+        write(PPU_LCDC_ADDRESS, WINDOW_OFF);
+
+        unsigned end = rest_of_drawing();
+
+        if (end != cases[i].end) {
+            fprintf(stderr, "case %zu: got %u, want %u\n", i, end,
+                    cases[i].end);
+        }
+
+        assert(end == cases[i].end);
+        run_to(6, 0);
+
+        /* Without a window there are only background tiles again. */
+        assert(ppu.framebuffer[5 * PPU_SCREEN_WIDTH + 100] == BACKGROUND);
+    }
+}
+
+/* On a DMG a window switched off in the dot after its start costs the 6 dots
+ * but shows none of its tiles, and the background goes on where it was: here
+ * with a solid tile at column 56. */
+static void test_dmg_window_off_before_its_first_tile(void)
+{
+    const uint16_t *line = &ppu.framebuffer[5 * PPU_SCREEN_WIDTH];
+
+    for (unsigned late = 0; late < 2; late++) {
+        begin(dmg, WINDOW_ON, 5, WX);
+        ppu.vram[MAP_LOW + 7] = SOLID;
+        run_to(5, 133 + late);
+        write(PPU_LCDC_ADDRESS, WINDOW_OFF);
+        assert(rest_of_drawing() == WINDOW_END);
+        run_to(6, 0);
+        assert(line[39] == BACKGROUND && line[48] == BACKGROUND);
+        assert(line[40] == (late ? WINDOW : BACKGROUND));
+        assert(line[47] == (late ? WINDOW : BACKGROUND));
+        assert(line[55] == BACKGROUND && line[56] == WINDOW);
+        assert(line[63] == WINDOW && line[64] == BACKGROUND);
+    }
+}
+
+/* The few pixels left of a tile can all go out before the window's first tile
+ * has come. SCX 7 leaves one at column 40. */
+static void test_cgb_window_off_with_one_pixel_left(void)
+{
+    begin(cgb, WINDOW_ON, 0, WX);
+    write(PPU_SCX_ADDRESS, 7);
+    run_to(5, 132 + 7);
+    write(PPU_LCDC_ADDRESS, WINDOW_OFF);
+    assert(rest_of_drawing() == PLAIN_END + 7 + 1);
+}
+
+/* On a CGB the window has to be on a dot before it starts, too. */
+static void test_window_switched_on_as_it_starts(void)
+{
+    const struct {
+        Console console;
+        unsigned dot;       /* the last one in time */
+    } cases[] = { { dmg, 133 }, { cgb, 130 }, { cgb_doubled, 131 } };
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        for (unsigned late = 0; late < 2; late++) {
+            begin(cases[i].console, WINDOW_ON, 0, WX);
+            run_to(5, 60);
+            write(PPU_LCDC_ADDRESS, WINDOW_OFF);
+            run_to(5, cases[i].dot + late);
+            write(PPU_LCDC_ADDRESS, WINDOW_ON);
+            assert(rest_of_drawing() == (late ? PLAIN_END : WINDOW_END));
+        }
+    }
+}
+
+/* In double speed a write can come at the dot drawing starts, when the sprites
+ * have been picked. */
+static void test_sprite_size_written_as_drawing_starts(void)
+{
+    for (unsigned late = 0; late < 2; late++) {
+        begin(cgb_doubled, WINDOW_OFF, 0, 0);
+        run_to(5, 440);
+
+        /* Line 6 is row 8, which only a tall sprite has. It ends 6 dots later
+         * for the sprite, which is at the end of a tile. */
+        ppu.oam[0] = 14;
+        ppu.oam[1] = 8 + 7;
+        run_to(6, 79 + late);
+        write(PPU_LCDC_ADDRESS, WINDOW_OFF | PPU_LCDC_OBJ_TALL |
+                                PPU_LCDC_OBJ_ENABLE);
+        assert(drawing_end(6) == PLAIN_END + (late ? 0u : 6u));
+    }
+}
+
+/* ---- WX 166 ---- */
+
+/*
+ * On a CGB the window starts at the last column. On a DMG it does not, but the
+ * next line begins with it and loses no time, and so on to the end of the
+ * frame. Its first row, 0, went to the line it did not show on.
+ */
+static void test_wx_166(void)
+{
+    enum { LAST = PPU_SCREEN_WIDTH - 1 };
+
+    begin(cgb, WINDOW_ON, 5, 166);
+
+    for (unsigned ly = 5; ly < 8; ly++) {
+        assert(drawing_end(ly) == WINDOW_END);
+        run_to(ly + 1, 0);
+        assert(ppu.framebuffer[ly * PPU_SCREEN_WIDTH + LAST - 1] == BACKGROUND);
+        assert(ppu.framebuffer[ly * PPU_SCREEN_WIDTH + LAST] == WINDOW);
+    }
+
+    begin(dmg, WINDOW_ON, 5, 166);
+
+    /* Row 1 of the window's tile is color 1. */
+    ppu.vram[SOLID * 16 + 3] = 0;
+    run_to(5, 0);
+
+    for (unsigned ly = 5; ly < 8; ly++) {
+        const uint16_t *line = &ppu.framebuffer[ly * PPU_SCREEN_WIDTH];
+        unsigned want = ly == 5 ? BACKGROUND : ly == 6 ? 1 : WINDOW;
+
+        assert(drawing_end(ly) == PLAIN_END);
+        run_to(ly + 1, 0);
+        assert(line[0] == want && line[80] == want && line[LAST] == want);
+    }
+
+    /* Switched off, it does not come back by itself. */
+    write(PPU_LCDC_ADDRESS, WINDOW_OFF);
+    write(PPU_WX_ADDRESS, NEVER);
+    run_to(9, 0);
+    write(PPU_LCDC_ADDRESS, WINDOW_ON);
+    run_to(11, 0);
+    assert(ppu.framebuffer[8 * PPU_SCREEN_WIDTH] == BACKGROUND);
+    assert(ppu.framebuffer[10 * PPU_SCREEN_WIDTH] == BACKGROUND);
+}
+
+/* What a line that begins with the window looks like: its first tile is the
+ * window's second, and the window has to be on at dot 83. */
+static void test_line_begun_by_wx_166(void)
+{
+    for (unsigned late = 0; late < 2; late++) {
+        const uint16_t *line = &ppu.framebuffer[6 * PPU_SCREEN_WIDTH];
+
+        begin(dmg, WINDOW_ON, 5, 166);
+        ppu.vram[MAP_HIGH] = 0;
+        ppu.vram[MAP_HIGH + 2] = 0;
+        run_to(6, 83 + late);
+        write(PPU_LCDC_ADDRESS, WINDOW_OFF);
+        run_to(6, 85);
+        write(PPU_LCDC_ADDRESS, WINDOW_ON);
+        run_to(7, 0);
+        assert(line[0] == (late ? WINDOW : BACKGROUND));
+        assert(line[7] == (late ? WINDOW : BACKGROUND));
+        assert(line[8] == BACKGROUND);
+        assert(line[16] == (late ? WINDOW : BACKGROUND));
+    }
+}
+
+/* ---- The log ---- */
+
+/* However many writes a line has had, the next one counts. */
+static void test_a_dmg_line_with_many_writes(void)
+{
+    begin(dmg, WINDOW_ON, 0, NEVER);
+    run_to(5, 4);
+
+    for (unsigned i = 0; i < 25; i++) {
+        write(PPU_BGP_ADDRESS, IDENTITY);
+    }
+
+    write(PPU_WX_ADDRESS, WX);
+    assert(drawing_end(5) == WINDOW_END);
+    run_to(6, 0);
+    assert(has_window(5));
+}
+
+int main(void)
+{
+    test_wy_is_met_once_a_frame();
+    test_wy_needs_the_window_on();
+    test_dot_wy_is_met_at();
+    test_dot_wy_0_is_met_at();
+    test_wy_set_to_the_line_being_drawn();
+    test_wx_written_while_drawing();
+    test_scx_written_while_drawing();
+    test_window_switched_off_as_it_starts();
+    test_dmg_window_off_before_its_first_tile();
+    test_cgb_window_off_with_one_pixel_left();
+    test_window_switched_on_as_it_starts();
+    test_sprite_size_written_as_drawing_starts();
+    test_wx_166();
+    test_line_begun_by_wx_166();
+    test_a_dmg_line_with_many_writes();
+
+    printf("PPU window tests passed!\n");
+
+    return 0;
+}

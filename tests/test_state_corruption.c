@@ -26,20 +26,20 @@ enum {
     /* The registers of every component but the cartridge come first, as far
      * as the 32nd write in the PPU's log; the rest of the log is the same
      * again, then come the PPU's memories. See "Save states" in README.md. */
-    REGISTERS_SIZE = 348,
+    REGISTERS_SIZE = 351,
 
     /* SVBK and FF72-FF75, ahead of the work RAM. */
-    MEMORY_AT = 63537,
+    MEMORY_AT = 63540,
     MEMORY_REGISTERS_SIZE = 5,
 
     /* Double speed, and whether a switch is armed. */
-    SPEED_AT = 96437,
+    SPEED_AT = 96440,
 
     /* Source, destination, length, transfer, request, HBlank seen. */
-    HDMA_AT = 96439,
+    HDMA_AT = 96442,
     HDMA_SIZE = 8,
 
-    CARTRIDGE_OFFSET = 96447,
+    CARTRIDGE_OFFSET = 96450,
     CARTRIDGE_REGISTERS_SIZE = 22,      /* the most: the MBC3 and its clock */
 
     ROM_SIZE = 0x200,
@@ -290,11 +290,13 @@ enum {
     OCPS_AT = 209,
     OPRI_AT = 210,
     UNSIGNED_BYTE_AT = 211,
-    LOG_AT = 219,
+    WINDOW_REACHED_AT = 212,
+    WINDOW_CARRIED_AT = 213,
+    LOG_AT = 222,
     LOG_ENTRIES = 115,
-    OAM_EXTRA_AT = 17224,
-    SCANNED_SPRITES_AT = 17328,
-    FRAMEBUFFER_AT = 17457,
+    OAM_EXTRA_AT = 17227,
+    SCANNED_SPRITES_AT = 17331,
+    FRAMEBUFFER_AT = 17460,
     PIXELS = EMULATOR_SCREEN_WIDTH * EMULATOR_SCREEN_HEIGHT,
     LAST_PIXEL_AT = FRAMEBUFFER_AT + 2 * (PIXELS - 1)
 };
@@ -411,10 +413,12 @@ static void test_every_limit(void)
         { "hdma transfer on a DMG", HDMA_AT + 5, 1, 0, 0 },
         { "hdma request on a DMG", HDMA_AT + 6, 2, 0, 0 },
         { "hdma in HBlank on a DMG", HDMA_AT + 7, 1, 0, 0 },
-        { "write_count", LOG_AT, 33, 0, 0 },
+        { "window_reached", WINDOW_REACHED_AT, 2, 0, 0 },
+        { "window_carried", WINDOW_CARRIED_AT, 2, 0, 0 },
+        { "write_count", LOG_AT, LOG_ENTRIES + 1, 0, 0 },
         { "logged dot", LOG_AT + 1, 0xC8, LOG_AT + 2, 1 },
-        { "logged register", LOG_AT + 3, 7, 0, 0 },
-        { "last logged register", LOG_AT + 4 * LOG_ENTRIES - 1, 7, 0,
+        { "logged register", LOG_AT + 3, 8, 0, 0 },
+        { "last logged register", LOG_AT + 4 * LOG_ENTRIES - 1, 8, 0,
           0 },
         { "first pixel", FRAMEBUFFER_AT, 4, 0, 0 },
         { "last pixel", LAST_PIXEL_AT, 4, 0, 0 },
@@ -540,10 +544,11 @@ static void test_register_limits(void)
         uint8_t opri;
         uint8_t speed;              /* the speed, and the armed switch */
         uint8_t sc;
+        uint8_t window_carried;     /* only a DMG has one */
     } consoles[] = {
-        { EMULATOR_MODEL_DMG, 0x80, 0, 0, 0x00, 0, 0, 0x81 },
-        { EMULATOR_MODEL_CGB, 0x00, 0, 0, 0xBF, 0, 0, 0x81 },
-        { EMULATOR_MODEL_CGB, 0x80, 1, 7, 0xBF, 1, 1, 0x83 }
+        { EMULATOR_MODEL_DMG, 0x80, 0, 0, 0x00, 0, 0, 0x81, 1 },
+        { EMULATOR_MODEL_CGB, 0x00, 0, 0, 0xBF, 0, 0, 0x81, 0 },
+        { EMULATOR_MODEL_CGB, 0x80, 1, 7, 0xBF, 1, 1, 0x83, 0 }
     };
 
     for (size_t i = 0; i < sizeof(consoles) / sizeof(consoles[0]); i++) {
@@ -556,6 +561,7 @@ static void test_register_limits(void)
             { BCPS_AT, consoles[i].palette_index },
             { OCPS_AT, consoles[i].palette_index },
             { OPRI_AT, consoles[i].opri },
+            { WINDOW_CARRIED_AT, consoles[i].window_carried },
             { MEMORY_AT, consoles[i].svbk },
             { MEMORY_AT + 4, 0x70 },
             { SPEED_AT, consoles[i].speed },

@@ -1078,7 +1078,9 @@ static void test_hblank_interrupt_cycle_after_lcd_on(void)
  * are those of the tile, background or window, under the sprite's first pixel
  * (Pan Docs, "OBJ penalty algorithm"), so from the pixel the window starts at
  * they are counted from there. `window_x` is that pixel in OAM X units, or 0
- * when the window does not start on the line.
+ * when the window does not start on the line, which it does not for WX 166 on
+ * a DMG (the next line begins with it, but its tiles are where the background's
+ * would be).
  */
 static unsigned mode3_length_rule(uint8_t scx, bool obj, unsigned window_x,
                                   const uint8_t *xs, size_t count)
@@ -1182,7 +1184,7 @@ static void test_mode3_length_rule(void)
                     uint8_t lcdc = (uint8_t)(0x91 | (obj ? 0x02 : 0) |
                                              (window_on ? 0x20 : 0));
                     unsigned expected = 80 + mode3_length_rule(
-                        scx, obj != 0, window_on && wx <= 166 ? wx + 1u : 0,
+                        scx, obj != 0, window_on && wx < 166 ? wx + 1u : 0,
                         xs, count);
 
                     /* WX 0 with a fine scroll starts the window 1 dot
