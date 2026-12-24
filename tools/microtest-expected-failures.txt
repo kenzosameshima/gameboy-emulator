@@ -46,5 +46,9 @@ gbmicrotest/wave_write_to_0xC003.gb
 # so a DMG reads 0 or 1; this emulator reads 1.
 gbmicrotest/halt_op_dupe_delay.gb
 
-# Failing: the emulator disagrees with the hardware.
+# Cannot pass on hardware either: it expects IF = $E0 on line 1 of the second
+# frame, but clears IF for the last time on line 0 of the first, so the request of
+# the VBlank in between is still there and IF is $E1. Its siblings _a, _b and _c
+# clear IF again after that VBlank. What it is about, no STAT request from the
+# write, is right here.
 gbmicrotest/stat_write_glitch_l154_d.gb
