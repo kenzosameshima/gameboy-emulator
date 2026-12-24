@@ -912,8 +912,9 @@ static EmulatorStatus run_frames(Emulator *emulator, unsigned long count)
 
         status = emulator_run_frame(emulator);
 
-        /* A stalled CPU still clocks the frame; anything else ends it. */
-        if (status != EMULATOR_OK && status != EMULATOR_STALLED) {
+        /* A stalled or locked CPU still clocks the frame; anything else ends
+         * it. */
+        if (status != EMULATOR_OK && !emulator_is_stalled(emulator)) {
             break;
         }
     }
@@ -1000,6 +1001,7 @@ static int run(
     int running = 1;
     bool paused = false;
     bool paused_by_focus = false;   /* resumes when the window is back */
+    bool told_locked = false;       /* about the lock the CPU is in */
     unsigned long frame = 0;
     uint64_t frame_ticks =
         SDL_GetPerformanceFrequency() * FRAME_NANOSECONDS / 1000000000ull;
@@ -1019,6 +1021,7 @@ static int run(
                 running = 0;
             } else if (event.type == SDL_DROPFILE) {
                 change_game(emulator, game, event.drop.file, options, window);
+                told_locked = false;
                 SDL_free(event.drop.file);
                 show_paused(window, audio->device, paused);
             } else if (event.type == SDL_WINDOWEVENT) {
@@ -1093,21 +1096,27 @@ static int run(
 
         EmulatorStatus status = run_frames(emulator, frames_now);
 
-        /* A CPU waiting in HALT forever just leaves the picture as it is. */
-        if (status != EMULATOR_OK && status != EMULATOR_STALLED) {
-            EmulatorFault fault;
-
-            if (emulator_get_fault(emulator, &fault)) {
-                report(window, "Emulation stopped: %s 0x%02X at PC=0x%04X",
-                       emulator_status_string(status),
-                       (unsigned)fault.opcode, (unsigned)fault.pc);
-            } else {
-                report(window, "Emulation stopped: %s",
-                       emulator_status_string(status));
-            }
-
+        /* A CPU that never runs again just leaves the picture as it is. */
+        if (status != EMULATOR_OK && !emulator_is_stalled(emulator)) {
+            report(window, "Emulation stopped: %s",
+                   emulator_status_string(status));
             exit_code = 1;
             break;
+        }
+
+        /* The player is told once why the game hangs, as it would on a
+         * console. */
+        if (frames_now != 0) {
+            EmulatorFault fault;
+            bool locked = emulator_get_fault(emulator, &fault);
+
+            if (locked && !told_locked) {
+                report(window, "The game has hung: %s 0x%02X at PC=0x%04X",
+                       emulator_status_string(status),
+                       (unsigned)fault.opcode, (unsigned)fault.pc);
+            }
+
+            told_locked = locked;
         }
 
         if (game->saving &&

@@ -498,7 +498,7 @@ static void test_skipped_sequencer_tick(void)
     emulator_destroy(emulator);
 }
 
-/* The machine that stopped at an undefined opcode still says why. */
+/* A CPU locked by an undefined opcode stays so, and still says why. */
 static void test_fault(void)
 {
     static const uint8_t code[] = { 0x00, 0xD3 };
@@ -517,6 +517,8 @@ static void test_fault(void)
     assert(emulator_load_state(emulator, state_path) == EMULATOR_OK);
     assert(emulator_get_fault(emulator, &fault));
     assert(fault.pc == 0x0151 && fault.opcode == 0xD3);
+    assert(emulator_run_frame(emulator) == EMULATOR_ERROR_ILLEGAL_OPCODE);
+    assert(emulator_get_fault(emulator, &fault));
     emulator_destroy(emulator);
 }
 

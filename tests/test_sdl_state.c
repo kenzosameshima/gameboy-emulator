@@ -307,6 +307,27 @@ static void test_load_without_a_state_says_so(void)
     remove_files();
 }
 
+/* An undefined opcode does not close the window: the player is told once, not
+ * again after a pause, and the machine goes on. */
+static void test_locked_cpu_is_told_once(void)
+{
+    static uint8_t rom[0x8000];
+    const Step steps[] = {
+        { 3, down(SDLK_p) },
+        { 5, down(SDLK_p) },
+        { 8, quit() },
+    };
+
+    memset(rom, 0, sizeof(rom));
+    rom[0x100] = 0xD3;
+    test_write_file(ROM, rom, sizeof(rom));
+    PLAY(ROM, 1, steps);
+    assert(messages == 1);
+    assert(strstr(last_message, "undefined opcode 0xD3 at PC=0x0100") != NULL);
+    assert(cycles_before[7] - cycles_before[6] == 70224);
+    remove_files();
+}
+
 static void test_keys_do_nothing_without_a_game(void)
 {
     const Step steps[] = {
@@ -538,6 +559,7 @@ int main(void)
     test_load_goes_back_to_the_save();
     test_repeats_and_releases_are_ignored();
     test_load_without_a_state_says_so();
+    test_locked_cpu_is_told_once();
     test_keys_do_nothing_without_a_game();
     test_keys_work_while_paused();
     test_path_too_long_is_reported();

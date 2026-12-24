@@ -242,16 +242,30 @@ static void test_control_states_and_flags(TestMachine *m)
     assert(cpu->step_status == CPU_STEP_HALTED);
     assert(cpu->registers.pc == PROGRAM_ADDRESS + 1);
 
-    /* An undefined opcode consumes no time and leaves PC on it. */
+    /* An undefined opcode locks the CPU and leaves PC on it. */
     load_opcode(m, 0xD3);
     test_machine_reset_cpu(m);
 
-    assert(cpu_step(cpu) == 0);
-    assert(!cpu->halted);
-    assert(cpu->step_status == CPU_STEP_UNIMPLEMENTED_OPCODE);
-    assert(cpu->registers.pc == PROGRAM_ADDRESS);
-    assert(cpu->fault_pc == PROGRAM_ADDRESS);
-    assert(cpu->fault_opcode == 0xD3);
+    assert(!cpu_is_stalled(cpu));
+
+    for (unsigned i = 0; i < 3; i++) {
+        assert(cpu_step(cpu) == 4);
+        assert(!cpu->halted);
+        assert(cpu->step_status == CPU_STEP_LOCKED);
+        assert(cpu_is_stalled(cpu));
+        assert(cpu->registers.pc == PROGRAM_ADDRESS);
+        assert(cpu->fault_pc == PROGRAM_ADDRESS);
+        assert(cpu->fault_opcode == 0xD3);
+
+        /* Neither an interrupt nor another byte at PC gets it out. */
+        cpu->ime = true;
+        cpu->interrupts->interrupt_enable = INTERRUPT_VALID_MASK;
+        cpu->interrupts->interrupt_flag = INTERRUPT_VALID_MASK;
+        load_opcode(m, 0x00);
+    }
+
+    cpu->interrupts->interrupt_enable = 0;
+    cpu->interrupts->interrupt_flag = 0;
 
     /* The low nibble of F always reads as zero. */
     load_opcode(m, 0x04); /* INC B */

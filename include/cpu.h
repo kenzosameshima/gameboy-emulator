@@ -24,10 +24,12 @@ typedef enum {
     /* STOP is active and no joypad interrupt has been requested. */
     CPU_STEP_STOPPED,
     /*
-     * The opcode is one of the 11 undefined ones. The step consumed no
-     * time and PC still points at the opcode; see fault_pc/fault_opcode.
+     * The CPU has met one of the 11 undefined opcodes and does nothing any
+     * more, whatever is requested: every step is an M-cycle that only passes,
+     * and only cpu_init() ends it. PC stays at the opcode; see fault_pc and
+     * fault_opcode.
      */
-    CPU_STEP_UNIMPLEMENTED_OPCODE
+    CPU_STEP_LOCKED
 } CpuStepStatus;
 
 enum {
@@ -155,8 +157,8 @@ static inline bool cpu_is_fetching_opcode(const CPU *cpu)
 }
 
 /*
- * True while the CPU is waiting in HALT or STOP and nothing in this machine
- * can end the wait, so running further would spin forever.
+ * True while the CPU is locked, or waiting in HALT or STOP, and nothing in this
+ * machine can end that, so running further would spin forever.
  *
  * HALT ends when an enabled interrupt is requested, so it is stalled only
  * with every source masked in IE, and not while a speed switch is what it

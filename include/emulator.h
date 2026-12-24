@@ -42,7 +42,11 @@ typedef enum {
      * emulator_get_unsupported_cartridge_type(). */
     EMULATOR_ERROR_UNSUPPORTED_CARTRIDGE,
     EMULATOR_ERROR_OUT_OF_MEMORY,
-    /* The CPU reached one of the undefined opcodes; see emulator_get_fault(). */
+    /*
+     * The CPU reached one of the undefined opcodes, which lock it until another
+     * ROM or a save state is loaded; see emulator_get_fault(). The rest of the
+     * machine goes on, so this can be treated like EMULATOR_STALLED.
+     */
     EMULATOR_ERROR_ILLEGAL_OPCODE,
     /*
      * The CPU is halted with no interrupt that could ever wake it up (HALT
@@ -173,8 +177,9 @@ EmulatorStatus emulator_run_cycles(Emulator *emulator, uint64_t cycles);
 /* Runs to the next VBlank entry, or at least 70224 T-cycles when the LCD
  * is off, which is as long in double speed. May overshoot by less than one
  * step, which is always far shorter than a frame. Stop requests and errors end
- * the run. A stalled CPU still clocks the picture and sound to the frame
- * boundary, then returns EMULATOR_STALLED. */
+ * the run. With a stalled or locked CPU the picture and sound are still clocked
+ * to the frame boundary; the result is then EMULATOR_STALLED or
+ * EMULATOR_ERROR_ILLEGAL_OPCODE. */
 EmulatorStatus emulator_run_frame(Emulator *emulator);
 
 
@@ -212,8 +217,9 @@ bool emulator_is_running(
 
 
 /**
- * Checks whether the CPU is halted with no interrupt that could ever wake it
- * up (HALT with IE = 0). STOP is never stalled: a button press ends it.
+ * Checks whether the CPU will never run again: halted with no interrupt that
+ * could ever wake it up (HALT with IE = 0), or locked by an undefined opcode.
+ * STOP is never stalled: a button press ends it.
  */
 bool emulator_is_stalled(const Emulator *emulator);
 
@@ -224,9 +230,9 @@ uint64_t emulator_cycles(const Emulator *emulator);
 
 
 /**
- * Describes the undefined opcode that ended emulation.
+ * Describes the undefined opcode that locked the CPU.
  *
- * @return true and fills `fault` if the last step hit an undefined opcode.
+ * @return true and fills `fault` if the CPU is locked.
  */
 bool emulator_get_fault(const Emulator *emulator, EmulatorFault *fault);
 
