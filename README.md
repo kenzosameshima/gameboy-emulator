@@ -130,7 +130,7 @@ The sources are Pan Docs and Mooneye's `boot_hwio-C` and `unused_hwio-C`, and Sa
 
 Not modelled: the picture that the pause can spoil, because the PPU keeps the access to VRAM and OAM it had at the `STOP`; and, with an interrupt pending, the CPU CGB C's handler running one M-cycle earlier than on the CPU CGB E, which is what happens here (AGE `spsw-interrupts`).
 
-The boot ROM picks the palettes of a DMG game by its title. That choice is not made here: every DMG game gets the palettes of a title the boot ROM does not know, green and blue for the background and red for the sprites.
+The boot ROM picks the palettes of a DMG game by its title, and so does this (`src/boot_palettes.c`). For a game of Nintendo's it adds up the 16 bytes of the title and looks the sum up in a table; where several titles share a sum, the fourth letter tells them apart. Any other game, and any title not in the table, gets green and blue for the background and red for the sprites. A real console also lets the player pick other palettes by holding buttons while the logo shows; that is not modelled.
 
 Its boot state is in `src/emulator_boot_cgb.c`, with the source of each value:
 
@@ -143,8 +143,8 @@ Its boot state is in `src/emulator_boot_cgb.c`, with the source of each value:
 | `DMA` (`FF46`) | `00` | `00` |
 | Wave RAM | `00 FF 00 FF ...` | `00 FF 00 FF ...` |
 | Channel 1 | on at volume 0, frequency `7C1`, length 64, 148 T-cycles before duty step 7 | the same (its place in the waveform assumed) |
-| Background palettes | all white | palette 0 `7FFF` `1BEF` `6180` `0000`, the others white |
-| Sprite palettes | first byte `00`, the others random; here `00` | palettes 0 and 1 `7FFF` `421F` `1CF2` `0000`, the others random; here `00` |
+| Background palettes | all white | palette 0 by the title (`7FFF` `1BEF` `6180` `0000` for an unknown one), the others white |
+| Sprite palettes | first byte `00`, the others random; here `00` | palettes 0 and 1 by the title (`7FFF` `421F` `1CF2` `0000` for an unknown one), the others random; here `00` |
 | `BCPS`, `OCPS` | `C0`, `C1` | `C8`, `D0` |
 | `OPRI` | `FE` | `FF` |
 | Logo in the tile map | no | only when `B` is `43` or `58`; `HL` is then `991A` |
@@ -436,6 +436,7 @@ src/main.c              CLI entry point
 frontend/sdl_main.c      SDL2 front end: window, keyboard, frame pacing
 src/emulator.c          Emulator composition, lifecycle, run loop, tick handler
 src/emulator_boot_cgb.c What the CGB's boot ROM leaves, with the source of each value
+src/boot_palettes.c     The boot ROM's palettes for DMG games, by title
 src/emulator_state.c    Save states: the file, its checks and the order of the components
 src/emulator_internal.h Private Emulator definition
 include/hardware.h      Which console the machine is, and in which mode
@@ -608,6 +609,7 @@ The test suite includes:
 - `test_cpu_edge_cases`: the cases the Mooneye ROMs found, as unit tests: an `EI` while an enable is pending, HALT waking with no extra cycle, the HALT bug, a late request waking a halted CPU a cycle later, the M-cycles in which a dispatch pushes PC, also into an OAM DMA, a dispatch whose push lands on `IE`, the same interrupt requested again in each M-cycle of a dispatch, and the `IF`/`IE` register bits.
 - `test_timer_reload`: the M-cycles after a TIMA overflow, where TIMA reads 0, is reloaded, and then ignores writes while a TMA write also reaches it.
 - `test_emulator_boot_state`: what a ROM sees at its entry point, checked with real programs: the divider the boot ROM leaves (DIV reads 0xAB), the I/O registers, and the logo in VRAM.
+- `test_boot_palettes`: the palettes of a DMG game on a CGB by its title: sums of one title and of several, fourth letters that match none, licensee codes, a CGB game, and that the tables stay within each other. Titles are made up or short names; expected colours are from the disassembly.
 - `test_emulator_model`: which console `emulator_set_model()` gives each kind of ROM and when, and what a program finds after the CGB's boot ROM in both modes: the CPU registers (with the title sum of Nintendo's games), `P1`, `DIV`, `DMA`, wave RAM, the logo, palette memory, the note channel 1 still plays, and the bank, palette, sound and undocumented registers.
 - `test_cgb_banks`: on all three machines, the VRAM and work RAM banks through the CPU's accesses, echo RAM and OAM DMA, what the bank and undocumented registers read before and after writes, the memory behind OAM and when it is closed, and that a reset clears every bank.
 - `test_cgb_colors`: on all three machines, what the palette registers and `OPRI` read, palette memory through its index, closed while the PPU draws and locked outside CGB mode, every tile attribute on the background and the window, the shades and colours a DMG game gets, `LCDC` bit 0, the eight cases of background and sprite priority, the sprites' palettes, banks and order, and writes during and right after a line. Expected pixels are worked out by hand.
