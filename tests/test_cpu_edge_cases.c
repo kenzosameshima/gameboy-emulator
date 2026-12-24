@@ -10,6 +10,7 @@
  *   - interrupt dispatch picks its vector after the high byte of PC is
  *     pushed, so a push that lands on IE can cancel or redirect it, but
  *     goes by the requests made until the low byte has been pushed too
+ *   - a dispatch pushes PC in its last two M-cycles
  *   - IF reads with its upper three bits set, and IE keeps all 8 bits
  */
 
@@ -426,6 +427,57 @@ static void test_request_during_a_dispatch(TestMachine *m)
     load(m, program, sizeof(program));
 }
 
+/* Marks LCD STAT as requested in the M-cycle of a write to IF. */
+static void request_in_first_dot(void *context, CpuCycles cycles)
+{
+    Request *request = context;
+
+    request_in_cycle(request, cycles);
+
+    if (request->cycle == request->in_cycle && request->late) {
+        request->interrupts->first_dot |= request->source;
+    }
+}
+
+/*
+ * A write to IF clears what is requested in the first dot of its M-cycle, unless
+ * it sets the bit itself, and nothing that comes later or in another M-cycle.
+ */
+static void test_if_write_and_the_first_dot(TestMachine *m)
+{
+    static const uint8_t program[] = {
+        0xE0, 0x0F,         /* LDH (0F),A : the write is its third M-cycle */
+        0x00
+    };
+
+    for (unsigned variant = 0; variant < 4 * 2 * 2; variant++) {
+        unsigned cycle = 1 + variant / 4;
+        bool first_dot = (variant & 1) != 0;
+        uint8_t value = (variant & 2) != 0
+            ? INTERRUPT_LCD_STAT | INTERRUPT_TIMER : INTERRUPT_TIMER;
+        Request request = {
+            &m->interrupts, cycle, 0, INTERRUPT_LCD_STAT, first_dot
+        };
+
+        load(m, program, sizeof(program));
+        m->cpu.registers.a = value;
+        m->interrupts.interrupt_enable = 0;
+        m->interrupts.interrupt_flag = 0;
+        cpu_set_tick_handler(&m->cpu, request_in_first_dot, &request);
+        cpu_step(&m->cpu);
+        cpu_step(&m->cpu);
+
+        bool kept = cycle > 3 || (cycle == 3 && !first_dot) ||
+                    (value & INTERRUPT_LCD_STAT) != 0;
+
+        assert(m->interrupts.interrupt_flag ==
+               (INTERRUPT_TIMER | (kept ? INTERRUPT_LCD_STAT : 0)));
+    }
+
+    m->interrupts.interrupt_flag = 0;
+    load(m, program, sizeof(program));
+}
+
 /*
  * A source of higher priority takes over the dispatch if it is requested in any
  * of the first four M-cycles, in either half. After that it waits its turn.
@@ -491,6 +543,57 @@ static void test_choice_during_a_dispatch(TestMachine *m)
     load(m, program, sizeof(program));
 }
 
+/* What the stack holds as each M-cycle of a dispatch ends. */
+typedef struct StackWatch {
+    TestMachine *machine;
+    unsigned cycle;
+} StackWatch;
+
+static void watch_stack(void *context, CpuCycles cycles)
+{
+    StackWatch *watch = context;
+    const uint8_t *top = watch->machine->memory.wram + 0x1F0;
+
+    (void)cycles;
+    watch->cycle++;
+    assert(top[-1] == (watch->cycle >= 4 ? 0x01 : 0xEE));
+    assert(top[-2] == (watch->cycle >= 5 ? 0x23 : 0xEE));
+}
+
+static void step_dma(void *context, CpuCycles cycles)
+{
+    dma_step(context, cycles);
+}
+
+/*
+ * The high byte is pushed in the fourth M-cycle and the low byte in the fifth.
+ * With SP in ROM and an OAM DMA from there, OAM gets them, as in gambatte's
+ * oamdma_src0000_busyint0002: a dispatch that ends with the transfer leaves them
+ * in its last two bytes.
+ */
+static void test_dispatch_pushes_last(TestMachine *m)
+{
+    StackWatch watch = { m, 0 };
+
+    m->memory.wram[0x1EF] = 0xEE;
+    m->memory.wram[0x1EE] = 0xEE;
+    start_dispatch(m, 0x0123, 0xC1F0, INTERRUPT_TIMER, INTERRUPT_TIMER);
+    cpu_set_tick_handler(&m->cpu, watch_stack, &watch);
+    assert(cpu_step(&m->cpu) == 20);
+    assert(watch.cycle == 5);
+
+    start_dispatch(m, 0x0123, 0x0002, INTERRUPT_TIMER, INTERRUPT_TIMER);
+    bus_write(&m->bus, DMA_ADDRESS, 0x00);
+    dma_step(&m->dma, (DMA_STARTUP_CYCLES + DMA_BYTES - 5) * 4);
+    cpu_set_tick_handler(&m->cpu, step_dma, &m->dma);
+    assert(cpu_step(&m->cpu) == 20);
+    assert(!dma_is_copying(&m->dma));
+    assert(m->ppu.oam[DMA_BYTES - 3] == m->cartridge.rom[DMA_BYTES - 3]);
+    assert(m->ppu.oam[DMA_BYTES - 2] == 0x01);
+    assert(m->ppu.oam[DMA_BYTES - 1] == 0x23);
+    assert(m->cpu.registers.pc == 0x0050);
+}
+
 int main(void)
 {
     TestMachine machine;
@@ -504,7 +607,9 @@ int main(void)
     test_late_request_wakes_halt_a_cycle_later(&machine);
     test_request_during_a_dispatch(&machine);
     test_choice_during_a_dispatch(&machine);
+    test_if_write_and_the_first_dot(&machine);
     test_dispatch_with_ie_push(&machine);
+    test_dispatch_pushes_last(&machine);
     test_if_and_ie_bits(&machine);
 
     test_machine_destroy(&machine);

@@ -68,7 +68,10 @@ static const Field left_out[] = {
     /* Of the M-cycle under way: a state is saved between instructions. */
     FIELD(dma.fetched),
     FIELD(dma.byte),
+    FIELD(dma.diverted),
+    FIELD(dma.diverted_index),
     FIELD(interrupts.second_half),
+    FIELD(interrupts.first_dot),
 
     /* Follows from the console. */
     FIELD(interrupts.all_late),
