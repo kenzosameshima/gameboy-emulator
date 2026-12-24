@@ -710,10 +710,6 @@ PER_CONSOLE static inline unsigned run_fifo(
     bool sprite_waiting = false;
     unsigned next_sprite = 0;
     unsigned stall = 0;
-    /* In CGB mode LCDC bit 0 does not switch the background and the window
-     * off (Pan Docs, "LCDC"). */
-    const bool layers_on = (lcdc & PPU_LCDC_BG_ENABLE) != 0 ||
-                           hardware_in_cgb_mode(*ppu->hardware);
     const RenderTiming *timing = &render_timing[is_cgb];
     bool window_deferred = false;
     unsigned window_starts = 0;
@@ -729,8 +725,7 @@ PER_CONSOLE static inline unsigned run_fifo(
      * The window begins the line because of the line before. Its first tile is
      * then its second column's (gambatte, ppu.cpp; no ROM here shows it).
      */
-    if (ppu->window_carried && layers_on &&
-        window_enabled(ppu, WINDOW_CARRY_DOT)) {
+    if (ppu->window_carried && window_enabled(ppu, WINDOW_CARRY_DOT)) {
         fetcher.window = true;
         fetcher.window_row = ppu->window_line;
         fetcher.tile = 1;
@@ -783,9 +778,9 @@ PER_CONSOLE static inline unsigned run_fifo(
         if (!at_head) {
             at_head = true;
 
-            WindowMatch match = !layers_on        ? WINDOW_NO_MATCH
-                              : window_deferred   ? WINDOW_MATCH_START
-                              : window_match(ppu, position, dot);
+            WindowMatch match = window_deferred
+                ? WINDOW_MATCH_START
+                : window_match(ppu, position, dot);
 
             if (fetcher.window) {
                 /* Already running: a match can only put a blank pixel in. */
@@ -890,8 +885,13 @@ PER_CONSOLE static inline unsigned run_fifo(
         shift_out(ppu, pixel, dot, &position, &discard, pixels, dots);
     }
 
-    if (!layers_on) {
-        /* With the background off, it and the window are blank. */
+    if ((lcdc & PPU_LCDC_BG_ENABLE) == 0 &&
+        !hardware_in_cgb_mode(*ppu->hardware)) {
+        /*
+         * With the background off, it and the window are blank, though the
+         * window still starts and takes its dots (AGE's stat-mode-window). In
+         * CGB mode LCDC bit 0 does not switch them off (Pan Docs, "LCDC").
+         */
         for (unsigned x = 0; x < PPU_SCREEN_WIDTH; x++) {
             pixels[x] = 0;
         }
