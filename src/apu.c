@@ -302,11 +302,28 @@ static void clock_lengths(Apu *apu)
     }
 }
 
+/* A timer that gets to 0 leaves the rest to finish_sweep(). */
 static void clock_sweep(Apu *apu)
 {
     ApuChannel *channel = &apu->channel[CHANNEL_PULSE_1];
 
-    if (channel->sweep_timer == 0 || --channel->sweep_timer != 0) {
+    if (channel->sweep_enabled && channel->sweep_timer != 0) {
+        channel->sweep_timer--;
+    }
+}
+
+/*
+ * The sweep calculates an M-cycle after the tick, so NR52 shows the channel on
+ * right after the tick that ends it, and NR10 can still stop the calculation:
+ * gambatte's sound/ch1_init_reset_sweep_counter_timing_* ROMs, on a DMG and on
+ * a CPU CGB C. They all have a shift of 0. SameBoy waits an M-cycle more for
+ * each shift, which is not modelled.
+ */
+static void finish_sweep(Apu *apu)
+{
+    ApuChannel *channel = &apu->channel[CHANNEL_PULSE_1];
+
+    if (!channel->sweep_enabled || channel->sweep_timer != 0) {
         return;
     }
 
@@ -315,7 +332,7 @@ static void clock_sweep(Apu *apu)
 
     channel->sweep_timer = period != 0 ? period : 8;
 
-    if (!channel->sweep_enabled || period == 0) {
+    if (period == 0) {
         return;
     }
 
@@ -821,6 +838,7 @@ void apu_step(Apu *apu, CpuCycles cycles, CounterEdges fell)
 
     if (apu->powered) {
         advance_channels(apu, cycles);
+        finish_sweep(apu);
 
         apu->phase = (uint8_t)((apu->phase + cycles) & 3u);
 

@@ -58,7 +58,8 @@ typedef struct ApuChannel {
     uint8_t envelope_timer;     /* frame sequencer steps until it changes */
     uint16_t lfsr;              /* noise generator */
     uint16_t shadow_frequency;  /* channel 1 sweep */
-    uint8_t sweep_timer;
+    uint8_t sweep_timer;        /* sweep steps until it calculates; 0 with the
+                                   sweep enabled: in the next M-cycle */
     bool sweep_enabled;
     bool sweep_negated;         /* a negate calculation has been done */
     uint8_t wave_buffer;        /* sample (0-15) the wave channel last read */

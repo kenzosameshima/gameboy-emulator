@@ -389,6 +389,7 @@ static void test_sweep_runs_on_steps_2_and_6(void)
     run(2 * FRAME_TICK);             /* steps 0 and 1 */
     assert(channel_on(0));
     run(FRAME_TICK);                 /* step 2 */
+    run(4);
     assert(!channel_on(0));
 
     /* 0x300 -> 0x480 at step 2 -> 0x6C0 at step 6, and 0x6C0 + 0x360
@@ -403,7 +404,65 @@ static void test_sweep_runs_on_steps_2_and_6(void)
     run(3 * FRAME_TICK);             /* steps 3, 4 and 5 */
     assert(channel_on(0));
     run(FRAME_TICK);                 /* step 6 */
+    run(4);
     assert(!channel_on(0));
+}
+
+/* Channel 1 at frequency 0x700, which overflows when the sweep adds it to
+ * itself, on the second sweep step after the trigger. */
+static void start_sweep_that_overflows(void)
+{
+    write(APU_NR12_ADDRESS, 0xF0);
+    write(APU_NR10_ADDRESS, 0x20);   /* period 2, adding, shift 0 */
+    write(APU_NR13_ADDRESS, 0x00);
+    write(APU_NR14_ADDRESS, 0x87);
+}
+
+/*
+ * The sweep takes an M-cycle to calculate: NR52 still shows the channel right
+ * after the tick (gambatte's ch1_init_reset_sweep_counter_timing_nr52_1 to 4),
+ * and NR10 at 0 by then stops the calculation (_timing_1 to 12, which leave out
+ * that very M-cycle, where a console gives another pitch).
+ */
+static void test_sweep_overflow_is_late(void)
+{
+    static const HardwareMode consoles[] = { HARDWARE_DMG, HARDWARE_CGB };
+
+    for (size_t console = 0; console < 2; console++) {
+        hardware = consoles[console];
+
+        fresh();
+        start_sweep_that_overflows();
+        run(7 * FRAME_TICK);         /* steps 0 to 6, the last just now */
+        assert(channel_on(0));
+        run(4);
+        assert(!channel_on(0));
+
+        fresh();
+        start_sweep_that_overflows();
+        run(7 * FRAME_TICK - 4);
+        write(APU_NR10_ADDRESS, 0x00);
+        run(16 * FRAME_TICK);
+        assert(channel_on(0));
+
+        fresh();
+        start_sweep_that_overflows();
+        run(7 * FRAME_TICK + 4);
+        write(APU_NR10_ADDRESS, 0x00);
+        assert(!channel_on(0));
+
+        /* A trigger in between starts over. */
+        fresh();
+        start_sweep_that_overflows();
+        run(7 * FRAME_TICK);
+        start_sweep_that_overflows();
+        run(7 * FRAME_TICK);         /* steps 7 to 5: one sweep step */
+        assert(channel_on(0));
+        run(FRAME_TICK + 4);         /* step 6 */
+        assert(!channel_on(0));
+    }
+
+    hardware = HARDWARE_DMG;
 }
 
 /*
@@ -1249,6 +1308,7 @@ int main(void)
     test_sweep_overflow_on_trigger();
     test_noise_lfsr();
     test_sweep_runs_on_steps_2_and_6();
+    test_sweep_overflow_is_late();
     test_length_reload_on_trigger();
     test_length_counters_survive_power_off();
     test_divider_reset_clocks_the_sequencer();
