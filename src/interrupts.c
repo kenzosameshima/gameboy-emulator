@@ -6,7 +6,7 @@ void interrupts_init(InterruptRegisters *interrupts)
 {
     interrupts->interrupt_flag = 0;
     interrupts->interrupt_enable = 0;
-    interrupts->late = 0;
+    interrupts_begin_cycle(interrupts);
     interrupts->all_late = false;
 }
 
@@ -23,6 +23,19 @@ void interrupts_request_late(InterruptRegisters *interrupts, uint8_t mask)
 {
     interrupts_request(interrupts, mask);
     interrupts->late |= (uint8_t)(mask & INTERRUPT_VALID_MASK);
+    interrupts->second_half |= (uint8_t)(mask & INTERRUPT_VALID_MASK);
+}
+
+void interrupts_request_from_counter(
+    InterruptRegisters *interrupts,
+    uint8_t mask
+)
+{
+    if (interrupts->all_late) {
+        interrupts_request(interrupts, mask);
+    } else {
+        interrupts_request_late(interrupts, mask);
+    }
 }
 
 void interrupts_acknowledge(InterruptRegisters *interrupts, uint8_t mask)

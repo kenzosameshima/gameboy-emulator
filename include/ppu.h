@@ -201,8 +201,6 @@ typedef struct Ppu {
                                    still reaches the last pixel */
     bool oam_pulse;             /* the mode 2 interrupt condition, high only
                                    in the last M-cycle of the line before */
-    bool hblank_late;           /* the HBlank interrupt condition began in its
-                                   cycle's last 2 dots */
     uint8_t ly153_stage;        /* line 153's LYC comparison: 0 compares 153,
                                    1 is the gap, 2 compares 0 */
     uint8_t unsigned_tile_byte; /* the last byte a CGB's fetchers read with LCDC

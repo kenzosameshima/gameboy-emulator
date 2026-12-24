@@ -3,13 +3,9 @@
 #include <serial.h>
 
 enum {
-    /*
-     * The internal clock shifts on each fall of this system counter bit. For
-     * the fast one Pan Docs gives only the rate; that it comes from the same
-     * counter follows SameBoy, whose clock is a bit of it too.
-     */
-    SERIAL_CLOCK_BIT = 0x0100,
-    SERIAL_FAST_CLOCK_BIT = 0x0008
+    /* The internal clock turns over on each fall of this system counter bit. */
+    SERIAL_CLOCK_BIT = 0x0080,
+    SERIAL_FAST_CLOCK_BIT = 0x0004
 };
 
 /*
@@ -32,7 +28,7 @@ void serial_reset(Serial *serial)
     serial->sb = 0;
     serial->sc = 0;
     serial->transferring = false;
-    serial->bits_remaining = 0;
+    serial->edges_remaining = 0;
 }
 
 void serial_init(
@@ -86,7 +82,7 @@ void serial_write(Serial *serial, uint16_t address, uint8_t value)
 
             serial->transferring =
                 (serial->sc & SERIAL_SC_INTERNAL_CLOCK) != 0;
-            serial->bits_remaining = SERIAL_BITS;
+            serial->edges_remaining = SERIAL_CLOCK_EDGES;
 
             if (serial->transferring && serial->output != NULL) {
                 serial->output(serial->output_context, serial->sb);
@@ -112,16 +108,22 @@ void serial_step(Serial *serial, CounterEdges fell)
         return;
     }
 
-    serial->bits_remaining--;
+    serial->edges_remaining--;
 
-    if (serial->bits_remaining != 0) {
+    /* A bit moves as the clock goes back to where it began. */
+    if (serial->edges_remaining % 2 != 0) {
+        return;
+    }
+
+    serial->sb = (uint8_t)(serial->sb << 1 | 0x01);
+
+    if (serial->edges_remaining != 0) {
         return;
     }
 
     serial->transferring = false;
-    serial->sb = 0xFF;
     serial->sc = (uint8_t)(serial->sc & ~SERIAL_SC_START);
-    interrupts_request(serial->interrupts, INTERRUPT_SERIAL);
+    interrupts_request_from_counter(serial->interrupts, INTERRUPT_SERIAL);
 }
 
 void serial_sync_state(Serial *serial, StateIo *io)
@@ -130,7 +132,7 @@ void serial_sync_state(Serial *serial, StateIo *io)
     state_u8(io, &serial->sc);
     state_require(io, (serial->sc & ~serial_control_bits(serial)) == 0);
     state_bool(io, &serial->transferring);
-    state_u8(io, &serial->bits_remaining);
-    state_require(io, serial->bits_remaining <= SERIAL_BITS);
-    state_require(io, !serial->transferring || serial->bits_remaining != 0);
+    state_u8(io, &serial->edges_remaining);
+    state_require(io, serial->edges_remaining <= SERIAL_CLOCK_EDGES);
+    state_require(io, !serial->transferring || serial->edges_remaining != 0);
 }
