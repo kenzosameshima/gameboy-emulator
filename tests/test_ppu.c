@@ -1187,14 +1187,19 @@ static void test_mode3_length_rule(void)
                     uint8_t wx = window_on ? window_xs[w] : 0;
                     uint8_t lcdc = (uint8_t)(0x91 | (obj ? 0x02 : 0) |
                                              (window_on ? 0x20 : 0));
+                    unsigned window_x = window_on && wx < 166 ? wx + 1u : 0;
                     unsigned expected = 80 + mode3_length_rule(
-                        scx, obj != 0, window_on && wx < 166 ? wx + 1u : 0,
-                        xs, count);
+                        scx, obj != 0, window_x, xs, count);
+
+                    /* The first line after LCD on has no sprites. */
+                    unsigned first = 80 + mode3_length_rule(
+                        scx, false, window_x, xs, count);
 
                     /* WX 0 with a fine scroll starts the window 1 dot
                      * later (mealybug m3_window_timing_wx_0). */
                     if (window_on && wx == 0 && (scx & 7) != 0) {
                         expected++;
+                        first++;
                     }
 
                     setup_quiet();
@@ -1210,7 +1215,7 @@ static void test_mode3_length_rule(void)
 
                     ppu_write(&ppu, PPU_LCDC_ADDRESS, lcdc);
 
-                    assert(drawing_end_on_line(0) == expected);
+                    assert(drawing_end_on_line(0) == first);
                     assert(drawing_end_on_line(1) == expected);
                 }
             }

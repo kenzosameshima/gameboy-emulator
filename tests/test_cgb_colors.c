@@ -150,10 +150,13 @@ static void run_to(TestMachine *m, unsigned ly, PpuMode mode)
     }
 }
 
-/* Switches the LCD on and runs until the whole picture is drawn. */
+/* Switches the LCD on and runs until the second picture is drawn: line 0 of the
+ * first has no sprites. */
 static void draw(TestMachine *m, uint8_t lcdc)
 {
     write(m, PPU_LCDC_ADDRESS, lcdc);
+    run_to(m, PPU_SCREEN_HEIGHT, PPU_MODE_VBLANK);
+    run_to(m, 0, PPU_MODE_DRAWING);
     run_to(m, PPU_SCREEN_HEIGHT, PPU_MODE_VBLANK);
 }
 
@@ -839,7 +842,8 @@ static void test_wx_match_at_a_tile_boundary(void)
         /* On for line 0, where WY is met. */
         write(&m, PPU_LCDC_ADDRESS, LCD | BG_ON | WINDOW_ON);
         run_to(&m, 1, PPU_MODE_OAM_SCAN);
-        draw(&m, LCD | BG_ON);
+        write(&m, PPU_LCDC_ADDRESS, LCD | BG_ON);
+        run_to(&m, PPU_SCREEN_HEIGHT, PPU_MODE_VBLANK);
         expect_span(&m, 0, 8, 1, (uint16_t)(bg + 1));
         expect_pixel(&m, 8, 1, cgb ? (uint16_t)(bg + 3) : bg);
         expect_span(&m, 9, 16, 1, (uint16_t)(bg + 3));

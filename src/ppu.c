@@ -1519,8 +1519,9 @@ static void ppu_finish_line(Ppu *ppu)
 /* Drawing starts: renders the line and works out when it will end. */
 static void ppu_start_drawing(Ppu *ppu)
 {
-    /* The first line after LCD on has no scan, but shows its sprites here. */
-    ppu_scan_oam(ppu, OAM_SCAN_END_DOT, false);
+    /* The first line after the LCD is switched on has no scan and so no sprites
+     * (gambatte's enable_display_ly0_sprites_m0stat_*, and SameBoy). */
+    ppu_scan_oam(ppu, OAM_SCAN_END_DOT, ppu->lcd_on_line);
 
     if (ppu->ly == 0) {
         ppu_find_window_on_line_0(ppu);
