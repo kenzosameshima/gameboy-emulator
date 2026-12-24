@@ -200,11 +200,12 @@ static void test_bus_routes_mapper_and_ram(void)
     assert(bus_read(bus, 0xA123) == 0xFF);
 
     bus_write(bus, 0x0000, 0x0A);
+    bus_write(bus, 0xC123, 0x11);
     bus_write(bus, 0xA123, 0x44);
     assert(bus_read(bus, 0xA123) == 0x44);
 
     /* Cartridge RAM does not alias work RAM. */
-    assert(bus_read(bus, 0xC123) == 0x00);
+    assert(bus_read(bus, 0xC123) == 0x11);
 
     test_machine_destroy(&machine);
     remove(rom_path);
