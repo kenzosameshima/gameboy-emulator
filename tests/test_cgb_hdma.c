@@ -438,6 +438,65 @@ static void test_oam_dma_takes_the_bytes(void)
     }
 }
 
+/*
+ * A byte from an address that ends in A0 or more is put behind OAM, where bits 3
+ * and 4 of the address do not count (the same dumps, of the ROMs with _gdmalen13;
+ * for double speed this is assumed). The blocks here go from xx90 to xxFF, so
+ * over the end of OAM. With 144 NOPs before them, xxA0 is the last byte that the
+ * OAM DMA takes at double speed.
+ */
+static void test_oam_dma_takes_bytes_behind_oam(void)
+{
+    for (unsigned variant = 0; variant < 4; variant++) {
+        bool doubled = (variant & 1) != 0;
+        unsigned nops = (variant & 2) != 0 ? 144 : 1;
+        Emulator *emulator = boot();
+        const uint8_t *page = emulator->memory.wram + (SOURCE - 0xC000);
+        uint8_t oam[DMA_BYTES];
+        uint8_t behind[PPU_OAM_EXTRA_SIZE];
+        unsigned per_cycle = doubled ? 1 : 2;
+
+        if (doubled) {
+            to_double_speed(emulator);
+        }
+
+        lcd_off(emulator);
+        memset(emulator->ppu.oam, OAM_BEFORE, sizeof(emulator->ppu.oam));
+        memset(emulator->ppu.oam_extra, OAM_BEFORE,
+               sizeof(emulator->ppu.oam_extra));
+        memcpy(oam, emulator->ppu.oam, sizeof(oam));
+        memcpy(behind, emulator->ppu.oam_extra, sizeof(behind));
+        set_addresses(emulator, SOURCE + 0x90, 0x8000);
+        bus_write(&emulator->bus, DMA_ADDRESS, OAM_PAGE);
+
+        for (unsigned i = 0; i < nops; i++) {
+            nop(emulator);
+        }
+
+        start(emulator, 0x06);
+
+        for (unsigned low = 0x90 + per_cycle - 1; low <= 0xFF;
+             low += per_cycle) {
+            unsigned cycle = nops + 1 + (low - 0x90) / per_cycle;
+
+            /* Those the OAM DMA copies in, counted from the write to FF46. */
+            if (cycle < 2 || cycle >= DMA_BYTES + 2) {
+                continue;
+            }
+
+            if (low < DMA_BYTES) {
+                oam[low] = page[low];
+            } else {
+                behind[(low - DMA_BYTES) / 32 * 8 + low % 8] = page[low];
+            }
+        }
+
+        assert(memcmp(emulator->ppu.oam + 0x90, oam + 0x90, 0x10) == 0);
+        assert(memcmp(emulator->ppu.oam_extra, behind, sizeof(behind)) == 0);
+        emulator_destroy(emulator);
+    }
+}
+
 /* ---- Where the bytes come from and go to ---- */
 
 static void test_sources(void)
@@ -1374,6 +1433,7 @@ int main(void)
     test_general_transfer_time();
     test_the_machine_runs_on();
     test_oam_dma_takes_the_bytes();
+    test_oam_dma_takes_bytes_behind_oam();
     test_sources();
     test_sources_that_give_nothing();
     test_destination_wraps();

@@ -1403,6 +1403,12 @@ void ppu_oam_dma_write(Ppu *ppu, uint8_t index, uint8_t value)
     }
 }
 
+void ppu_oam_extra_dma_write(Ppu *ppu, uint8_t low, uint8_t value)
+{
+    ppu->oam_extra[ppu_oam_extra_index((uint16_t)(PPU_OAM_START + low))] =
+        value;
+}
+
 /*
  * The OAM bug works on 16-bit words, but every rule is bitwise, so it is
  * applied to the low and the high byte of each word alike.

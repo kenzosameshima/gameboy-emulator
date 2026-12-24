@@ -111,9 +111,14 @@ static void dma_tick(Dma *dma)
 
     /* A transfer that is already running carries on until it is replaced. */
     if (dma->copying && !starting) {
-        ppu_oam_dma_write(dma->ppu,
-                          dma->diverted ? dma->diverted_index : dma->copied,
-                          dma_fetch(dma));
+        uint8_t index = dma->diverted ? dma->diverted_index : dma->copied;
+
+        if (index < PPU_OAM_SIZE) {
+            ppu_oam_dma_write(dma->ppu, index, dma_fetch(dma));
+        } else {
+            ppu_oam_extra_dma_write(dma->ppu, index, dma_fetch(dma));
+        }
+
         dma->copied++;
 
         if (dma->copied == DMA_BYTES) {
