@@ -408,13 +408,15 @@ uint8_t bus_dma_read(Bus *bus, uint16_t address)
 uint8_t bus_vram_dma_read(Bus *bus, uint16_t address)
 {
     BusRegion region = bus_decode(address);
+    bool answers = region == BUS_REGION_ROM || region == BUS_REGION_CART_RAM ||
+                   region == BUS_REGION_WRAM;
+    uint8_t value = answers ? bus_read_region(bus, region, address) : 0xFF;
 
-    if (region != BUS_REGION_ROM && region != BUS_REGION_CART_RAM &&
-        region != BUS_REGION_WRAM) {
-        return 0xFF;
+    if (dma_is_copying(bus->dma)) {
+        dma_divert(bus->dma, address, value);
     }
 
-    return bus_read_region(bus, region, address);
+    return value;
 }
 
 bool bus_speed_switch_armed(const Bus *bus)

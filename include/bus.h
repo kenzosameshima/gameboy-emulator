@@ -127,7 +127,7 @@ uint8_t bus_dma_read(Bus *bus, uint16_t address);
  * work RAM (Pan Docs). Video RAM and E000 up do not answer it: SameBoy and
  * gambatte give it what was last on the bus, which is not modelled, so it reads
  * 0xFF, as everything that does not answer does here. An OAM DMA in progress
- * does not block it, which is assumed.
+ * does not block it, but gets the byte: see dma_divert().
  */
 uint8_t bus_vram_dma_read(Bus *bus, uint16_t address);
 
