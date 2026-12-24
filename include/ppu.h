@@ -322,6 +322,10 @@ void ppu_hold_oam(Ppu *ppu);
 /* Writes an OAM byte regardless of the mode, as OAM DMA does. */
 void ppu_oam_dma_write(Ppu *ppu, uint8_t index, uint8_t value);
 
+/* The same for the memory behind OAM, which a CGB's VRAM DMA can reach: `low` is
+ * the low byte of the address, from A0 up. */
+void ppu_oam_extra_dma_write(Ppu *ppu, uint8_t low, uint8_t value);
+
 /*
  * The DMG OAM bug. OAM is 20 rows of 8 bytes (four 16-bit words), and the
  * OAM scan reads one row per M-cycle. When the CPU puts an address in

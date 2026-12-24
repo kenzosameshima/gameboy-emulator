@@ -93,7 +93,7 @@ void dma_replace_byte(Dma *dma, uint8_t value);
  *
  * Dumps of OAM from a CPU CGB C show it, those that come with gambatte's
  * oamdma/oamdmasrc*_gdmasrc*_oamdumper ROMs. A place past the end of OAM is in
- * the memory at FEA0, which does not get the byte here.
+ * the memory at FEA0, as those with _gdmalen13 show.
  */
 void dma_divert(Dma *dma, uint16_t address, uint8_t value);
 
