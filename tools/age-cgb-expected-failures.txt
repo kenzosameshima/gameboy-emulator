@@ -6,4 +6,3 @@
 
 age-test-roms/lcd-align-ly/lcd-align-ly-cgbBC.gb
 age-test-roms/speed-switch/caution/spsw-interrupts-cgbBC.gb
-age-test-roms/stat-mode-window/stat-mode-window-ncmBCE.gb
