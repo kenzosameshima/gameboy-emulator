@@ -166,11 +166,16 @@ static void test_sources(void)
     }
     test_machine_destroy(&m);
 
-    /* VRAM, even though the CPU could not read it right now. */
+    /* VRAM, even though the CPU cannot read it right now. */
     machine_init(&m);
     for (unsigned i = 0; i < 160; i++) {
         m.ppu.vram[0x100 + i] = (uint8_t)(0xA0 + i);
     }
+    bus_write(&m.bus, PPU_LCDC_ADDRESS, 0x91);
+    while (m.ppu.ly != 1 || m.ppu.mode != PPU_MODE_DRAWING) {
+        ppu_step(&m.ppu, 4);
+    }
+    assert(bus_read(&m.bus, 0x8100) == 0xFF);
     bus_write(&m.bus, DMA_ADDRESS, 0x81);
     m_cycles(&m, 162);
     for (unsigned i = 0; i < 160; i++) {

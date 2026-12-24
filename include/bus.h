@@ -119,6 +119,12 @@ uint8_t bus_read_increment(Bus *bus, uint16_t address);
 /*
  * A read for the OAM DMA: not blocked by the transfer itself. Addresses from
  * E000 up read the work RAM mirror on a DMG, and nothing (0xFF) on a CGB.
+ *
+ * VRAM answers while the PPU draws too. On a console the two addresses then
+ * meet, so that the byte comes from another one, which is not modelled: in the
+ * dumps of OAM that come with gambatte's oamdma_src80_oambusy_dumper_1 its low
+ * byte has only bits of the DMA's own on a CPU CGB C, and at least those on a
+ * DMG. None of the bytes is FF.
  */
 uint8_t bus_dma_read(Bus *bus, uint16_t address);
 
