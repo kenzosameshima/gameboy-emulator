@@ -298,6 +298,10 @@ done < <(list_roms)
 
 total=$((passed + failed))
 
+if [ "$total" -eq 0 ]; then
+    echo "No ROMs found for $suite_name in $release" >&2
+    exit 2
+fi
 
 echo "$suite_name $VERSION: $passed of $total pass"
 
