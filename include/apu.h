@@ -63,7 +63,8 @@ typedef struct ApuChannel {
     bool sweep_negated;         /* a negate calculation has been done */
     uint8_t wave_buffer;        /* sample (0-15) the wave channel last read */
     bool wave_just_read;        /* it read a sample in the last M-cycle */
-    bool silent;                /* pulse: in its first step since it was off */
+    bool duty_high;             /* pulse: what the waveform was when the duty
+                                   step last moved; low from off until then */
 } ApuChannel;
 
 /* The mixer's output, each side within +/-APU_MIX_FULL_SCALE. */

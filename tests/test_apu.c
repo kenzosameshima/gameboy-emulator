@@ -1131,6 +1131,59 @@ static void test_first_pulse_step_is_silent(void)
     hardware = HARDWARE_DMG;
 }
 
+/* What the mixer puts out for a pulse channel, alone and at full volume, while
+ * its waveform is high. */
+enum { PULSE_HIGH = 15 * 8 };
+
+/*
+ * The waveform is read as the duty step moves, so a new duty waits for the next
+ * step, even if the envelope is written and the channel triggered meanwhile
+ * (gambatte's ch1_duty0_to_duty3_pos3 ROMs, for both consoles).
+ */
+static void test_duty_waits_for_the_next_step(void)
+{
+    static const HardwareMode consoles[] = { HARDWARE_DMG, HARDWARE_CGB };
+
+    for (size_t console = 0; console < 2; console++) {
+        hardware = consoles[console];
+
+        for (unsigned channel = 0; channel < 2; channel++) {
+            const PulseRegisters *pulse = &pulses[channel];
+
+            fresh();
+            write(APU_NR50_ADDRESS, 0x77);
+            write(APU_NR51_ADDRESS, (uint8_t)(0x11 << channel));
+            write(pulse->duty, 0x00);       /* 00000001 from step 0 on */
+            write(pulse->envelope, 0xF0);
+            write(pulse->low, 0xF0);
+            write(pulse->trigger, 0x87);
+
+            for (unsigned step = 0; step < 3; step++) {
+                (void)steps_until_it_moves(channel, 4);
+            }
+
+            /* Step 3 is low, and high in the new waveform. */
+            write(pulse->duty, 0xC0);       /* 01111110 */
+            assert(apu_mix(&apu).left == -PULSE_HIGH);
+            write(pulse->envelope, 0xF8);
+            assert(apu_mix(&apu).left == -PULSE_HIGH);
+            write(pulse->trigger, 0x87);
+            assert(apu_mix(&apu).left == -PULSE_HIGH);
+            (void)steps_until_it_moves(channel, 4);
+            assert(apu_mix(&apu).left == PULSE_HIGH);
+
+            /* And the other way round. */
+            write(pulse->duty, 0x00);
+            write(pulse->trigger, 0x87);
+            assert(apu_mix(&apu).left == PULSE_HIGH);
+            (void)steps_until_it_moves(channel, 4);
+            assert(apu_mix(&apu).left == -PULSE_HIGH);
+        }
+    }
+
+    hardware = HARDWARE_DMG;
+}
+
 /* The way back to normal speed costs the APU a T-cycle: the phase falls by one
  * and what a channel that plays waits for comes one later. The way to double
  * speed moves neither. */
@@ -1219,6 +1272,7 @@ int main(void)
     test_pulse_start_is_late();
     test_pulse_start_in_double_speed();
     test_first_pulse_step_is_silent();
+    test_duty_waits_for_the_next_step();
     test_speed_switch_moves_the_phase();
 
     printf("APU tests passed!\n");

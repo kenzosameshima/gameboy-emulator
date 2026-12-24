@@ -946,8 +946,8 @@ static void test_format(void)
     assert(state.size == HEADER_SIZE + ROM_ONLY_PAYLOAD_SIZE);
     assert(memcmp(state.data, "GBSTATE\x1A", 8) == 0);
 
-    /* Version 17, then the ROM's size, 0x200. */
-    static const uint8_t numbers[12] = { 17, 0, 0, 0, 0, 2 };
+    /* Version 18, then the ROM's size, 0x200. */
+    static const uint8_t numbers[12] = { 18, 0, 0, 0, 0, 2 };
 
     assert(memcmp(state.data + 8, numbers, sizeof(numbers)) == 0);
     assert(state.data[MODEL_OFFSET] == 0);
@@ -1037,8 +1037,8 @@ static void test_refusals(void)
     assert_refused(emulator, &bad, EMULATOR_ERROR_STATE_INVALID);
     bad = good;
 
-    for (uint8_t version = 0; version <= 18; version++) {
-        if (version != 17) {
+    for (uint8_t version = 0; version <= 19; version++) {
+        if (version != 18) {
             bad.data[8] = version;
             assert_refused(emulator, &bad, EMULATOR_ERROR_STATE_INVALID);
         }

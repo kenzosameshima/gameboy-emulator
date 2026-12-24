@@ -115,6 +115,7 @@ static void load_boot_note(Apu *apu)
 
     apu->frame_step = 0;
     channel->position = 6;
+    channel->duty_high = true;
     channel->timer = 148;
 }
 

@@ -217,7 +217,7 @@ static void corrupt_wave_ram(Apu *apu)
 
 /*
  * A pulse channel starts on the APU's clock, a little after the trigger, and
- * one that was off puts out 0 until its first step is over: the duty step does
+ * one that was off puts out 0 until its first step is over. The duty step does
  * not move, so it is step 0 only after the APU was switched on. gambatte's
  * sound/ch1_duty*_pos* and ch2_init_pos_* ROMs show both, on a DMG and on a CPU
  * CGB C. That a channel which was playing starts 4 T-cycles sooner is
@@ -232,7 +232,7 @@ static void start_pulse(Apu *apu, unsigned channel, bool was_playing)
     if (was_playing) {
         state->timer -= PULSE_RESTART_GAIN;
     } else {
-        state->silent = true;
+        state->duty_high = false;
     }
 }
 
@@ -419,6 +419,21 @@ static void clock_noise(Apu *apu, unsigned times)
     }
 }
 
+/*
+ * The waveform is read only as the duty step moves. A duty written meanwhile
+ * waits for the next step, even through a write to the envelope and a trigger:
+ * gambatte's sound/ch1_duty0_to_duty3_pos3 ROMs, on a DMG and on a CPU CGB C
+ * (SameBoy has it so on a DMG only).
+ */
+static void step_duty(Apu *apu, unsigned channel, unsigned times)
+{
+    ApuChannel *state = &apu->channel[channel];
+    uint8_t duty = channel_register(apu, channel, REGISTER_LENGTH) >> 6;
+
+    state->position = (uint8_t)((state->position + times) & 7u);
+    state->duty_high = ((duty_patterns[duty] << state->position) & 0x80) != 0;
+}
+
 static void advance_channels(Apu *apu, uint32_t cycles)
 {
     ApuChannel *wave = &apu->channel[CHANNEL_WAVE];
@@ -461,10 +476,8 @@ static void advance_channels(Apu *apu, uint32_t cycles)
             }
             break;
         default:
-            state->position = (uint8_t)((state->position + expirations) & 7u);
-
             if (expirations != 0) {
-                state->silent = false;
+                step_duty(apu, channel, expirations);
             }
             break;
         }
@@ -476,7 +489,7 @@ static unsigned digital_output(const Apu *apu, unsigned channel)
 {
     const ApuChannel *state = &apu->channel[channel];
 
-    if (!state->enabled || state->silent) {
+    if (!state->enabled) {
         return 0;
     }
 
@@ -490,13 +503,8 @@ static unsigned digital_output(const Apu *apu, unsigned channel)
     }
     case CHANNEL_NOISE:
         return (state->lfsr & 1u) == 0 ? state->volume : 0u;
-    default: {
-        uint8_t duty = channel_register(apu, channel, REGISTER_LENGTH) >> 6;
-
-        return ((duty_patterns[duty] << state->position) & 0x80) != 0
-                   ? state->volume
-                   : 0u;
-    }
+    default:
+        return state->duty_high ? state->volume : 0u;
     }
 }
 
@@ -888,8 +896,8 @@ static void sync_channel(Apu *apu, unsigned channel, StateIo *io)
     state_u8(io, &state->wave_buffer);
     state_require(io, state->wave_buffer <= 15);
     state_bool(io, &state->wave_just_read);
-    state_bool(io, &state->silent);
-    state_require(io, !state->silent || channel <= CHANNEL_PULSE_2);
+    state_bool(io, &state->duty_high);
+    state_require(io, !state->duty_high || channel <= CHANNEL_PULSE_2);
 }
 
 void apu_sync_state(Apu *apu, StateIo *io)
