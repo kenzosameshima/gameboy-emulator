@@ -409,8 +409,10 @@ static void cpu_advance_ime_delay(CPU *cpu)
 }
 
 /*
- * Interrupt dispatch takes 5 M-cycles: two internal delays, the two
- * stack writes, and the load of the vector into PC.
+ * Interrupt dispatch takes 5 M-cycles: three without a stack access, then the two
+ * stack writes. gambatte's oamdma/oamdma_src0000_busyint0002, checked on a DMG
+ * and on a CPU CGB C, shows where the writes are: they land in the last two bytes
+ * of an OAM DMA that ends with the dispatch. SameBoy has them there too.
  */
 static void cpu_service_interrupt(CPU *cpu)
 {
@@ -422,6 +424,7 @@ static void cpu_service_interrupt(CPU *cpu)
 
     cpu_idle(cpu);
     cpu_idle_increment(cpu, cpu->registers.sp);
+    cpu_idle(cpu);
 
     cpu->registers.sp--;
     cpu_write8(cpu, cpu->registers.sp, (uint8_t)(cpu->registers.pc >> 8));
@@ -432,33 +435,19 @@ static void cpu_service_interrupt(CPU *cpu)
      * interrupt, which cancels the dispatch (PC becomes 0 and IF is left alone),
      * or have removed the highest priority one, so another is dispatched.
      *
-     * IF counts as it is an M-cycle later, so one of higher priority requested
-     * while the low byte is pushed still goes first (gambatte's
+     * IF counts as the low byte is about to be pushed, so one of higher priority
+     * requested while the high byte is pushed still goes first (gambatte's
      * irq_precedence/late_m0irq_vs_tima_*, on both consoles). A push that lands
      * on IF is too late to change the choice (if_and_ie_0_vector_4 there).
      */
-    uint8_t enabled = cpu->interrupts->interrupt_enable;
-    uint8_t requested = cpu->interrupts->interrupt_flag;
+    uint8_t interrupt_mask = interrupts_highest_priority(
+        interrupts_pending(cpu->interrupts)
+    );
 
     cpu->registers.sp--;
     cpu_write8(cpu, cpu->registers.sp, (uint8_t)(cpu->registers.pc & 0xFF));
-
-    if (cpu->registers.sp != INTERRUPT_FLAG_ADDRESS) {
-        requested = cpu->interrupts->interrupt_flag;
-    }
-
-    uint8_t interrupt_mask = interrupts_highest_priority(
-        (uint8_t)(enabled & requested)
-    );
-
-    if (interrupt_mask == 0) {
-        cpu->registers.pc = 0x0000;
-    } else {
-        interrupts_acknowledge(cpu->interrupts, interrupt_mask);
-        cpu->registers.pc = interrupts_vector(interrupt_mask);
-    }
-
-    cpu_idle(cpu);
+    cpu->registers.pc =
+        interrupt_mask == 0 ? 0x0000 : interrupts_vector(interrupt_mask);
 
     /*
      * IF is still being cleared in the first half of this M-cycle, and what is
