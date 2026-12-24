@@ -8,7 +8,8 @@
  *     pending, and the byte after it is read twice (or, after EI, the
  *     interrupt returns to the HALT)
  *   - interrupt dispatch picks its vector after the high byte of PC is
- *     pushed, so a push that lands on IE can cancel or redirect it
+ *     pushed, so a push that lands on IE can cancel or redirect it, but
+ *     goes by the requests made until the low byte has been pushed too
  *   - IF reads with its upper three bits set, and IE keeps all 8 bits
  */
 
@@ -425,6 +426,71 @@ static void test_request_during_a_dispatch(TestMachine *m)
     load(m, program, sizeof(program));
 }
 
+/*
+ * A source of higher priority takes over the dispatch if it is requested in any
+ * of the first four M-cycles, in either half. After that it waits its turn.
+ */
+static void test_choice_during_a_dispatch(TestMachine *m)
+{
+    static const uint8_t program[] = { 0x00 };
+
+    for (unsigned variant = 0; variant < 5 * 2 * 2 * 2; variant++) {
+        bool higher = (variant & 1) != 0;
+        bool late = (variant & 2) != 0;
+        bool enabled = (variant & 4) != 0;
+        unsigned cycle = 1 + variant / 8;
+        uint8_t source = higher ? INTERRUPT_LCD_STAT : INTERRUPT_SERIAL;
+        Request request = { &m->interrupts, cycle, 0, source, late };
+
+        load(m, program, sizeof(program));
+        m->cpu.ime = true;
+        m->interrupts.interrupt_enable =
+            (uint8_t)(INTERRUPT_TIMER | (enabled ? source : 0));
+        m->interrupts.interrupt_flag = INTERRUPT_TIMER;
+        cpu_set_tick_handler(&m->cpu, request_in_cycle, &request);
+
+        assert(cpu_step(&m->cpu) == 20);
+
+        bool taken = higher && enabled && cycle <= 4;
+
+        assert(m->cpu.registers.pc == (taken ? 0x0048 : 0x0050));
+        assert(m->interrupts.interrupt_flag ==
+               (taken ? INTERRUPT_TIMER : source));
+    }
+
+    /*
+     * The high byte (0x02) on IE leaves only LCD STAT enabled, which is not
+     * requested. The dispatch is cancelled unless that comes in time.
+     */
+    for (unsigned cycle = 4; cycle <= 5; cycle++) {
+        Request request = { &m->interrupts, cycle, 0, INTERRUPT_LCD_STAT, true };
+
+        start_dispatch(m, 0x0202, 0x0000, INTERRUPT_TIMER, INTERRUPT_TIMER);
+        cpu_set_tick_handler(&m->cpu, request_in_cycle, &request);
+        assert(cpu_step(&m->cpu) == 20);
+        assert(m->cpu.registers.pc == (cycle == 4 ? 0x0048 : 0x0000));
+        assert(m->interrupts.interrupt_flag ==
+               (cycle == 4 ? INTERRUPT_TIMER
+                           : INTERRUPT_TIMER | INTERRUPT_LCD_STAT));
+    }
+
+    /*
+     * The low byte on IF comes too late for the choice: 0x80 clears the
+     * request being dispatched, and 0x81 makes one of higher priority.
+     */
+    for (uint8_t low = 0x80; low <= 0x81; low++) {
+        start_dispatch(m, (uint16_t)(0x0100 | low), 0xFF11,
+                       INTERRUPT_TIMER | INTERRUPT_VBLANK, INTERRUPT_TIMER);
+        assert(cpu_step(&m->cpu) == 20);
+        assert(m->cpu.registers.sp == INTERRUPT_FLAG_ADDRESS);
+        assert(m->cpu.registers.pc == 0x0050);
+        assert(m->interrupts.interrupt_flag == (low & INTERRUPT_VALID_MASK));
+    }
+
+    m->interrupts.interrupt_flag = 0;
+    load(m, program, sizeof(program));
+}
+
 int main(void)
 {
     TestMachine machine;
@@ -437,6 +503,7 @@ int main(void)
     test_ei_halt_returns_to_halt(&machine);
     test_late_request_wakes_halt_a_cycle_later(&machine);
     test_request_during_a_dispatch(&machine);
+    test_choice_during_a_dispatch(&machine);
     test_dispatch_with_ie_push(&machine);
     test_if_and_ie_bits(&machine);
 

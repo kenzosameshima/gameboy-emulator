@@ -427,17 +427,29 @@ static void cpu_service_interrupt(CPU *cpu)
     cpu_write8(cpu, cpu->registers.sp, (uint8_t)(cpu->registers.pc >> 8));
 
     /*
-     * The interrupt is chosen only now, after the high byte has been pushed.
-     * If that push landed on IE it can have removed the interrupt, which
-     * cancels the dispatch (PC becomes 0 and IF is left alone), or have
-     * removed the highest priority one, so another is dispatched.
+     * The interrupt is chosen only now. IE counts as it is after the high byte
+     * has been pushed. If that push landed on IE it can have removed the
+     * interrupt, which cancels the dispatch (PC becomes 0 and IF is left alone),
+     * or have removed the highest priority one, so another is dispatched.
+     *
+     * IF counts as it is an M-cycle later, so one of higher priority requested
+     * while the low byte is pushed still goes first (gambatte's
+     * irq_precedence/late_m0irq_vs_tima_*, on both consoles). A push that lands
+     * on IF is too late to change the choice (if_and_ie_0_vector_4 there).
      */
-    uint8_t interrupt_mask = interrupts_highest_priority(
-        interrupts_pending(cpu->interrupts)
-    );
+    uint8_t enabled = cpu->interrupts->interrupt_enable;
+    uint8_t requested = cpu->interrupts->interrupt_flag;
 
     cpu->registers.sp--;
     cpu_write8(cpu, cpu->registers.sp, (uint8_t)(cpu->registers.pc & 0xFF));
+
+    if (cpu->registers.sp != INTERRUPT_FLAG_ADDRESS) {
+        requested = cpu->interrupts->interrupt_flag;
+    }
+
+    uint8_t interrupt_mask = interrupts_highest_priority(
+        (uint8_t)(enabled & requested)
+    );
 
     if (interrupt_mask == 0) {
         cpu->registers.pc = 0x0000;
