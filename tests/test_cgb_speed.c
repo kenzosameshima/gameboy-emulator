@@ -896,19 +896,20 @@ static void run_ppu_to(unsigned ly, unsigned dot)
 
 /*
  * The dots at which LY moves on and the mode 2 interrupt for the next line
- * comes, a dot at a time. The interrupt keeps its 2 dots from the line's end,
- * also on the line after the LCD is switched on, which is 2 dots short.
+ * comes, a dot at a time. Both keep their distance from the line's end, also on
+ * the line after the LCD is switched on, which is 2 dots short (gambatte's
+ * enable_display/frame0_ly_count_ds_2 for LY).
  */
 static void test_dots_before_a_line(void)
 {
     static const struct {
         bool doubled;
         bool lcd_on_line;
-        unsigned ly_dot;        /* 0 if only with the line's end */
+        unsigned ly_dot;
         unsigned interrupt_dot;
     } lines[] = {
-        { false, false, 452, 454 }, { false, true, 452, 452 },
-        { true, false, 454, 454 }, { true, true, 0, 452 }
+        { false, false, 453, 454 }, { false, true, 451, 452 },
+        { true, false, 454, 454 }, { true, true, 452, 452 }
     };
 
     for (size_t i = 0; i < sizeof(lines) / sizeof(lines[0]); i++) {

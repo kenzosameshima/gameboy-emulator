@@ -476,6 +476,135 @@ static void test_palette_memory_is_closed_off_drawing(void)
     }
 }
 
+/* What the CPU finds at a dot. */
+typedef enum {
+    LY_READS,           /* the value */
+    STAT_READS,         /* the LYC flag, with LYC = LY, and the mode */
+    OAM_READS,          /* 1 if open, as the next three */
+    OAM_WRITES,
+    VRAM_READS,
+    VRAM_WRITES,
+    DMA_HBLANK          /* whether the VRAM DMA takes it for HBlank */
+} View;
+
+static unsigned look(View view)
+{
+    enum { MARK = 0x5A };
+
+    switch (view) {
+        case LY_READS:
+            return ppu_read(&ppu, PPU_LY_ADDRESS);
+
+        case STAT_READS:
+            return ppu_read(&ppu, PPU_STAT_ADDRESS) & 0x07;
+
+        case OAM_READS:
+            return ppu_read(&ppu, PPU_OAM_START) != 0xFF;
+
+        case OAM_WRITES:
+            write(PPU_OAM_START, MARK);
+            return ppu.oam[0] == MARK;
+
+        case VRAM_READS:
+            return ppu_read(&ppu, PPU_VRAM_START) != 0xFF;
+
+        case VRAM_WRITES:
+            write(PPU_VRAM_START, MARK);
+            return ppu.vram[0] == MARK;
+
+        case DMA_HBLANK:
+        default:
+            return ppu_hblank_for_dma(&ppu);
+    }
+}
+
+/*
+ * What the CPU sees around the changes of a line, by the dot of the access:
+ * each row has the last dot of the old and the first of the new. At normal speed
+ * a program gets to dots other than 2 past a multiple of 4 only after a switch
+ * to double speed and back, as gambatte's ROMs with lcdoffset or offset1 to
+ * offset3 in the name do, from which, all checked on a CPU CGB C, the dots come.
+ * The others are in lycint_ly/, lycint_lycflag/, ly0/, enable_display/,
+ * oam_access/, vram_m3/ and dma/hdma_late_enable_*.
+ */
+static void test_what_the_cpu_sees_by_dot(void)
+{
+    enum {
+        FLAG = PPU_STAT_LYC_FLAG,
+        HBLANK = PPU_MODE_HBLANK,
+        VBLANK = PPU_MODE_VBLANK,
+        SCAN = PPU_MODE_OAM_SCAN,
+        DRAWING = PPU_MODE_DRAWING
+    };
+
+    static const struct {
+        bool doubled;
+        View view;
+        uint8_t ly;
+        uint16_t dot;
+        unsigned before;    /* at the dot before */
+        unsigned want;
+    } cases[] = {
+        /* 5 AND 6 is 4. */
+        { false, LY_READS, 5, 452, 5, 4 }, { false, LY_READS, 5, 453, 4, 6 },
+        { true, LY_READS, 5, 453, 5, 4 }, { true, LY_READS, 5, 454, 4, 6 },
+        { false, LY_READS, 152, 453, 152, 153 },
+        { false, LY_READS, 153, 2, 153, 0 }, { true, LY_READS, 153, 3, 153, 0 },
+
+        /* The line after the LCD is switched on ends at dot 454. */
+        { false, LY_READS, 0, 451, 0, 1 }, { true, LY_READS, 0, 452, 0, 1 },
+
+        { false, STAT_READS, 5, 454, FLAG | HBLANK, HBLANK },
+        { false, STAT_READS, 5, 455, HBLANK, SCAN },
+        { true, STAT_READS, 5, 455, FLAG | HBLANK, SCAN },
+        { false, STAT_READS, 5, 79, FLAG | SCAN, FLAG | DRAWING },
+        { true, STAT_READS, 5, 79, FLAG | SCAN, FLAG | DRAWING },
+        { false, STAT_READS, 5, DRAWING_END - 1, FLAG | DRAWING,
+          FLAG | HBLANK },
+        { true, STAT_READS, 5, DRAWING_END, FLAG | DRAWING, FLAG | HBLANK },
+        { false, STAT_READS, 143, 454, FLAG | HBLANK, HBLANK },
+        { true, STAT_READS, 143, 455, FLAG | HBLANK, HBLANK },
+        { false, STAT_READS, 153, 6, FLAG | VBLANK, VBLANK },
+        { true, STAT_READS, 153, 7, FLAG | VBLANK, VBLANK },
+        { false, STAT_READS, 153, 454, VBLANK, HBLANK },
+        { false, STAT_READS, 153, 455, HBLANK, SCAN },
+        { true, STAT_READS, 153, 455, VBLANK, SCAN },
+
+        { false, OAM_READS, 5, 454, 1, 0 }, { true, OAM_READS, 5, 455, 1, 0 },
+        { false, OAM_READS, 153, 454, 1, 0 },
+        { false, OAM_WRITES, 5, 454, 1, 0 }, { true, OAM_WRITES, 5, 454, 1, 0 },
+        { false, OAM_WRITES, 5, 79, 0, 0 }, { true, OAM_WRITES, 5, 79, 0, 0 },
+        { false, OAM_WRITES, 0, 78, 1, 0 }, { true, OAM_WRITES, 0, 78, 1, 0 },
+        { false, OAM_READS, 143, 455, 1, 1 }, { false, OAM_WRITES, 143, 455, 1, 1 },
+
+        { false, VRAM_READS, 5, 81, 1, 0 }, { true, VRAM_READS, 5, 80, 1, 0 },
+        { false, VRAM_WRITES, 5, 81, 1, 0 }, { true, VRAM_WRITES, 5, 80, 1, 0 },
+        { false, VRAM_READS, 0, 81, 1, 0 }, { false, VRAM_WRITES, 0, 81, 1, 0 },
+
+        { false, DMA_HBLANK, 5, 455, 1, 0 }, { true, DMA_HBLANK, 5, 455, 1, 0 }
+    };
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        for (unsigned back = 0; back < 2; back++) {
+            unsigned want = back != 0 ? cases[i].before : cases[i].want;
+
+            begin(HARDWARE_CGB, cases[i].doubled);
+            write(PPU_LYC_ADDRESS, cases[i].ly);
+            write(PPU_LCDC_ADDRESS, LCD | BG_ON);
+            run_to(cases[i].ly, cases[i].dot - back);
+
+            unsigned got = look(cases[i].view);
+
+            if (got != want) {
+                fprintf(stderr, "case %zu, %u back: got %u, want %u\n", i, back,
+                        got, want);
+            }
+
+            assert(got == want);
+        }
+    }
+}
+
 /*
  * A DMG's STAT write reads as every enable set for a moment, and so asks for an
  * interrupt in HBlank whatever is written. A CGB's does not (SameBoy; gambatte
@@ -790,6 +919,7 @@ int main(void)
     test_tile_select_cleared_during_a_fetch();
     test_tile_select_set_during_a_fetch();
     test_palette_memory_is_closed_off_drawing();
+    test_what_the_cpu_sees_by_dot();
     test_stat_write_has_no_glitch();
     test_stat_and_lyc_writes_land_later();
     test_new_lyc_waits_for_a_comparison();

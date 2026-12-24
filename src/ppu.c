@@ -77,25 +77,52 @@ enum {
 
 /*
  * The dots at which the CPU sees things happen that the drawing does not
- * depend on. At normal speed an M-cycle ends 2 dots after a multiple of 4 (see
+ * depend on. An event is seen by the first access at its dot or later, and
+ * those marked "before the end" count back from the end of the line, which the
+ * line after the LCD is switched on reaches 2 dots sooner.
+ *
+ * On a DMG an M-cycle ends 2 dots after a multiple of 4 (see
  * LCD_ON_LINE_SHORTFALL), so a dot here only says which M-cycle an event is
- * in: 452 is met at 454, and 76 at 78. In double speed, where an M-cycle ends
- * on every even dot, two of the events are 2 dots off from what that gives and
- * the others are not.
+ * in: 4 before the end is met 2 before it, and dot 76 at 78. So it is on a CGB
+ * that has not changed its speed. Each switch back to normal speed moves its
+ * PPU by a dot against the CPU, though (see emulator_dots_lost()), and in
+ * double speed an M-cycle is 2 dots, so there every dot can be told apart.
  */
 typedef struct CpuViewDots {
-    /* LY shows the next line from this dot, before a line ends, and line 153
-     * reads as mode 0. */
+    /* LY shows the next line, before the end. On the dot before that it reads
+     * as both numbers ANDed; 0 where no access can fall on it. */
     uint16_t ly_advance;
+    uint16_t ly_mixed;
 
-    /* OAM reads are blocked for the line to come. */
+    /* LY reads 153 on line 153 before this dot, then 0. */
+    uint16_t ly_153_end;
+
+    /* The LYC flag is over, before the end; on line 153, the dot. */
+    uint16_t lyc_flag_end;
+    uint16_t lyc_153_flag_end;
+
+    /* STAT reads mode 0 on line 153, before the end. */
+    uint16_t vblank_end;
+
+    /* STAT reads mode 2 for the line to come, before the end; 0 is never. */
+    uint16_t scan_lead;
+
+    /* STAT reads mode 3 from here. */
+    uint16_t drawing_start;
+
+    /* OAM is closed for the line to come, before the end; 0 is never. */
     uint16_t oam_read_blocked;
+    uint16_t oam_write_blocked;
 
-    /* VRAM reads are blocked before the scan ends. */
-    uint16_t vram_read_blocked;
-
-    /* OAM writes are open for the rest of the scan. */
+    /* OAM writes are open from here to the end of the scan. */
     uint16_t oam_write_open;
+
+    /* OAM writes are closed on the line without a scan. */
+    uint16_t oam_write_blocked_lcd_on;
+
+    /* VRAM is closed. */
+    uint16_t vram_read_blocked;
+    uint16_t vram_write_blocked;
 
     /* STAT reads mode 0 this long before the HBlank interrupt condition. */
     uint16_t hblank_lead;
@@ -108,34 +135,102 @@ typedef struct CpuViewDots {
 } CpuViewDots;
 
 /*
- * Normal speed: the lead of 1 is there because on the line where SCX 0-2 | 3-6
- * | 7 share the interrupt's M-cycle, 0-3 | 4-7 share the mode's (gbmicrotest
+ * The hblank_lead of 1 is there because on the line where SCX 0-2 | 3-6 | 7
+ * share the interrupt's M-cycle, 0-3 | 4-7 share the mode's (gbmicrotest
  * ppu_sprite0_*).
  *
- * Double speed, each checked on a real CGB by the ROMs named:
- *   ly_advance         AGE spsw-mode0 and stat-mode-window-ds, gambatte
- *                      lycint_ly/lycint_ly_ds_*
- *   oam_read_blocked   gambatte oam_access/preread_ds_*, where the PPU is in
- *                      step with the CPU, and .._lcdoffset1_*, where it is a
- *                      dot off
- *   vram_read_blocked  gambatte vram_m3/preread_ds_*, also with lcdoffset1:
- *                      not before drawing starts
- *   oam_write_open     assumed to be the scan's last M-cycle, as at normal
- *                      speed
- *   hblank_lead        AGE stat-mode-sprites-ds, gambatte sprites/.._ds_*
+ * A CGB's dots, by the gambatte ROMs that show them on a CPU CGB C. Those with
+ * lcdoffset or offset1 to offset3 in the name have the PPU that many dots off
+ * the CPU:
  *
- * The palettes' two are for a CGB at either speed. Each is the only dot that
- * passes all of gambatte's ROMs for it: cgbpal_m3/ with m3start in the name and
- * enable_display/ly0_late_cgbp* for the first, cgbpal_m3end* for the second.
- * SameBoy closes them a few dots off drawing's ends as well.
+ *   ly_advance         lcd_offset/..ly_count_*, enable_display/..ly_count_ds_*,
+ *   and ly_mixed       lycint_ly/. At normal speed no ROM reads LY 3 dots
+ *                      before the end, where it is taken to have advanced
+ *   ly_153_end         lcd_offset/..ly_count_*, ly0/lycint152_ly153_*
+ *   lyc_flag_end       lcd_offset/..m1stat_*, lycint_lycflag/, ly0/..lyc0flag_*
+ *   lyc_153_flag_end   ly0/lycint152_lyc153flag_*, which leave 3 to 6 for normal
+ *                      speed and 7 or 8 for double. Taken to be as far from the
+ *                      dot the comparison changes at as lyc_flag_end is
+ *   vblank_end,        lcd_offset/..m2stat_count_*, ly0/lycint152_ly0stat_*. In
+ *   scan_lead          double speed line 153 never reads as mode 0
+ *   drawing_start      lcd_offset/..m3stat_count_*
+ *   oam_read_blocked   oam_access/preread_*
+ *   oam_write_*        oam_access/prewrite_* and midwrite_*,
+ *                      enable_display/ly0_late_oamw_*. That there is no gap
+ *                      after the scan is known for normal speed only
+ *   vram_*             vram_m3/preread_* and prewrite_*,
+ *                      enable_display/ly0_late_vram*
+ *   hblank_lead        AGE stat-mode-sprites-ds, sprites/..ds_*
+ *   palettes_*         cgbpal_m3/ with m3start in the name and
+ *                      enable_display/ly0_late_cgbp* for the first, cgbpal_m3end*
+ *                      for the second. SameBoy closes them a few dots off
+ *                      drawing's ends as well
  */
-enum {
-    LY_ADVANCE_EARLIEST_DOT = 452
+static const CpuViewDots dmg_view_dots = {
+    .ly_advance = 4,
+    .ly_mixed = 0,
+    .ly_153_end = 0,
+    .lyc_flag_end = 4,
+    .lyc_153_flag_end = 4,
+    .vblank_end = 4,
+    .scan_lead = 0,
+    .drawing_start = OAM_SCAN_END_DOT,
+    .oam_read_blocked = 4,
+    .oam_write_blocked = 0,
+    .oam_write_open = 76,
+    .oam_write_blocked_lcd_on = OAM_SCAN_END_DOT,
+    .vram_read_blocked = 76,
+    .vram_write_blocked = OAM_SCAN_END_DOT,
+    .hblank_lead = 1,
+    .palettes_blocked = 0,
+    .palettes_blocked_after = 0
 };
 
-static const CpuViewDots cpu_view_dots[2] = {
-    { LY_ADVANCE_EARLIEST_DOT, 452, 76, 76, 1, 82, 3 },
-    { 454, 455, OAM_SCAN_END_DOT, 78, 0, 81, 2 }
+/* By whether the CPU runs at double speed. */
+static const CpuViewDots cgb_view_dots[2] = {
+    {
+        .ly_advance = 3,
+        .ly_mixed = 4,
+        .ly_153_end = 2,
+        .lyc_flag_end = 2,
+        .lyc_153_flag_end = 6,
+        .vblank_end = 2,
+        .scan_lead = 1,
+        .drawing_start = 79,
+        .oam_read_blocked = 2,
+        .oam_write_blocked = 2,
+        .oam_write_open = OAM_SCAN_END_DOT,
+        .oam_write_blocked_lcd_on = 78,
+        .vram_read_blocked = 81,
+        .vram_write_blocked = 81,
+        .hblank_lead = 1,
+        .palettes_blocked = 82,
+        .palettes_blocked_after = 3
+    },
+    {
+        .ly_advance = 2,
+        .ly_mixed = 3,
+        .ly_153_end = 3,
+        .lyc_flag_end = 1,
+        .lyc_153_flag_end = 7,
+        .vblank_end = 0,
+        .scan_lead = 1,
+        .drawing_start = 79,
+        .oam_read_blocked = 1,
+        .oam_write_blocked = 2,
+        .oam_write_open = OAM_SCAN_END_DOT,
+        .oam_write_blocked_lcd_on = 78,
+        .vram_read_blocked = OAM_SCAN_END_DOT,
+        .vram_write_blocked = OAM_SCAN_END_DOT,
+        .hblank_lead = 0,
+        .palettes_blocked = 81,
+        .palettes_blocked_after = 2
+    }
+};
+
+enum {
+    /* Nothing the end of a line brings comes sooner than this before it. */
+    LINE_END_DOTS = 4
 };
 
 /*
@@ -163,10 +258,11 @@ enum {
     RGB555_WHITE = 0x7FFF
 };
 
-/* The row of the table for the speed the CPU runs at. */
+/* The dots of the console, at the speed the CPU runs at. */
 static const CpuViewDots *ppu_cpu_view(const Ppu *ppu)
 {
-    return &cpu_view_dots[ppu->speed->doubled];
+    return hardware_is_cgb(*ppu->hardware)
+        ? &cgb_view_dots[ppu->speed->doubled] : &dmg_view_dots;
 }
 
 /* How many dots the current line lasts. */
@@ -174,6 +270,12 @@ static unsigned ppu_line_dots(const Ppu *ppu)
 {
     return ppu->lcd_on_line ? PPU_DOTS_PER_LINE - LCD_ON_LINE_SHORTFALL
                             : PPU_DOTS_PER_LINE;
+}
+
+/* Whether the line ends in `dots` or fewer. */
+static bool ppu_line_ends_within(const Ppu *ppu, unsigned dots)
+{
+    return ppu->line_dot + dots >= ppu_line_dots(ppu);
 }
 
 /* Where a VRAM address is in the bank VBK selects. */
@@ -204,56 +306,71 @@ static bool ppu_next_line_has_oam_interrupt(const Ppu *ppu)
     return ppu->ly + 1 <= FIRST_VBLANK_LINE;
 }
 
-/*
- * LY as the CPU sees it: it moves on 4 dots before the line ends. On the last
- * line it reads 0 from its first dot, so 153 is seen only in those 4 dots at
- * the end of line 152.
- */
+/* LY as the CPU sees it, which moves on before the line ends. Line 153 shows its
+ * own number for its first dots at most, and 0 to its end. */
 static uint8_t ppu_visible_ly(const Ppu *ppu)
 {
+    const CpuViewDots *view = ppu_cpu_view(ppu);
+    unsigned next = ppu->ly + 1u;
+
     if (ppu->ly == PPU_LINES_PER_FRAME - 1) {
-        return 0;
+        return ppu->line_dot < view->ly_153_end ? ppu->ly : 0;
     }
 
-    if (!ppu->ly_advanced) {
-        return ppu->ly;
+    if (ppu_line_ends_within(ppu, view->ly_advance)) {
+        return (uint8_t)next;
     }
 
-    return (uint8_t)((ppu->ly + 1) % PPU_LINES_PER_FRAME);
+    return ppu_line_ends_within(ppu, view->ly_mixed)
+        ? (uint8_t)(ppu->ly & next) : ppu->ly;
 }
 
 /*
- * The LY the LYC comparison uses. It is LY, except on line 153: the first 4
- * dots still compare 153, then there is a gap, and from dot 8 it compares 0.
+ * The LY the LYC flag compares. It is LY, but the line's own number until the
+ * flag ends, and on line 153 first 153, then nothing (see ly153_stage) and from
+ * dot 8 on 0.
  */
 static uint8_t ppu_compared_ly(const Ppu *ppu)
 {
-    if (ppu->ly == PPU_LINES_PER_FRAME - 1 && ppu->ly153_stage == 0) {
-        return ppu->ly;
+    if (ppu->ly == PPU_LINES_PER_FRAME - 1) {
+        return ppu->ly153_stage == 0 ? ppu->ly : 0;
     }
 
-    return ppu_visible_ly(ppu);
+    return ppu->lyc_flag_over ? (uint8_t)(ppu->ly + 1) : ppu->ly;
 }
 
 /*
- * The mode bits STAT reads. They are the mode, except in the last M-cycle of
- * line 153, which reads as HBlank before line 0 starts in the scan, and, at
- * normal speed, in the last dot of drawing, which reads as HBlank too.
+ * The mode bits STAT reads. They are the mode, but for a few dots around some
+ * of its changes: see CpuViewDots.
  */
 static unsigned ppu_stat_mode(const Ppu *ppu)
 {
+    const CpuViewDots *view = ppu_cpu_view(ppu);
+
     if (!ppu_lcd_on(ppu)) {
         return PPU_MODE_HBLANK;
     }
 
-    if (ppu->ly == PPU_LINES_PER_FRAME - 1 &&
-        ppu->line_dot >= ppu_cpu_view(ppu)->ly_advance) {
-        return PPU_MODE_HBLANK;
+    switch (ppu->mode) {
+        case PPU_MODE_OAM_SCAN:
+            return ppu->line_dot >= view->drawing_start ? PPU_MODE_DRAWING
+                                                        : PPU_MODE_OAM_SCAN;
+
+        case PPU_MODE_DRAWING:
+            return ppu->line_dot + view->hblank_lead >= ppu->drawing_end_dot
+                ? PPU_MODE_HBLANK : PPU_MODE_DRAWING;
+
+        default:
+            break;
     }
 
-    if (ppu->mode == PPU_MODE_DRAWING &&
-        ppu->line_dot + ppu_cpu_view(ppu)->hblank_lead >=
-            ppu->drawing_end_dot) {
+    if (ppu_next_line_is_visible(ppu) &&
+        ppu_line_ends_within(ppu, view->scan_lead)) {
+        return PPU_MODE_OAM_SCAN;
+    }
+
+    if (ppu->ly == PPU_LINES_PER_FRAME - 1 &&
+        ppu_line_ends_within(ppu, view->vblank_end)) {
         return PPU_MODE_HBLANK;
     }
 
@@ -261,12 +378,12 @@ static unsigned ppu_stat_mode(const Ppu *ppu)
 }
 
 /*
- * When the CPU can reach VRAM and OAM, dot by dot, as the Mooneye lcdon
- * timing tables show it. Reads and writes differ slightly. The dots are those
- * of normal speed; see CpuViewDots.
+ * When the CPU can reach VRAM and OAM. Reads and writes differ slightly. The
+ * dots are a DMG's, as the Mooneye lcdon timing tables show them; a CGB's are
+ * in CpuViewDots.
  *
- *   OAM reads    blocked from dot 452 of the line before, through the scan
- *                and drawing
+ *   OAM reads    blocked from 4 dots before the line, through the scan and
+ *                drawing
  *   OAM writes   blocked during the scan except its last cycle, and
  *                during drawing
  *   VRAM reads   blocked from the scan's last cycle through drawing
@@ -275,20 +392,26 @@ static unsigned ppu_stat_mode(const Ppu *ppu)
  * Everything is open while the LCD is off, and on the first line after it
  * is switched on, which has no scan, until drawing starts.
  */
+static bool ppu_vram_blocked(const Ppu *ppu, unsigned from)
+{
+    return ppu_lcd_on(ppu) && ppu->line_dot >= from &&
+           (ppu->mode == PPU_MODE_DRAWING || ppu->mode == PPU_MODE_OAM_SCAN);
+}
+
 static bool ppu_vram_read_blocked(const Ppu *ppu)
 {
-    if (!ppu_lcd_on(ppu)) {
-        return false;
-    }
-
-    return ppu->mode == PPU_MODE_DRAWING ||
-           (ppu->mode == PPU_MODE_OAM_SCAN &&
-            ppu->line_dot >= ppu_cpu_view(ppu)->vram_read_blocked);
+    return ppu_vram_blocked(ppu, ppu_cpu_view(ppu)->vram_read_blocked);
 }
 
 static bool ppu_vram_write_blocked(const Ppu *ppu)
 {
-    return ppu_lcd_on(ppu) && ppu->mode == PPU_MODE_DRAWING;
+    return ppu_vram_blocked(ppu, ppu_cpu_view(ppu)->vram_write_blocked);
+}
+
+/* Whether OAM is closed already for the line after this one. */
+static bool ppu_oam_blocked_early(const Ppu *ppu, unsigned dots)
+{
+    return ppu_next_line_is_visible(ppu) && ppu_line_ends_within(ppu, dots);
 }
 
 static bool ppu_oam_read_blocked(const Ppu *ppu)
@@ -297,23 +420,26 @@ static bool ppu_oam_read_blocked(const Ppu *ppu)
         return false;
     }
 
-    if (ppu->mode == PPU_MODE_OAM_SCAN || ppu->mode == PPU_MODE_DRAWING) {
-        return true;
-    }
-
-    return ppu->line_dot >= ppu_cpu_view(ppu)->oam_read_blocked &&
-           ppu_next_line_is_visible(ppu);
+    return ppu->mode == PPU_MODE_OAM_SCAN || ppu->mode == PPU_MODE_DRAWING ||
+           ppu_oam_blocked_early(ppu, ppu_cpu_view(ppu)->oam_read_blocked);
 }
 
 static bool ppu_oam_write_blocked(const Ppu *ppu)
 {
+    const CpuViewDots *view = ppu_cpu_view(ppu);
+
     if (!ppu_lcd_on(ppu)) {
         return false;
     }
 
+    if (ppu->pre_draw) {
+        return ppu->line_dot >= view->oam_write_blocked_lcd_on;
+    }
+
     return ppu->mode == PPU_MODE_DRAWING ||
            (ppu->mode == PPU_MODE_OAM_SCAN &&
-            ppu->line_dot < ppu_cpu_view(ppu)->oam_write_open);
+            ppu->line_dot < view->oam_write_open) ||
+           ppu_oam_blocked_early(ppu, view->oam_write_blocked);
 }
 
 /* Palette memory is closed to the CPU while the PPU draws (Pan Docs), a few
@@ -678,7 +804,7 @@ static void ppu_start_frame(Ppu *ppu)
     ppu->pre_draw = false;
     ppu->lcd_on_line = false;
     ppu->render_pending = false;
-    ppu->ly_advanced = false;
+    ppu->lyc_flag_over = false;
     ppu->oam_pulse = false;
     ppu->ly153_stage = 0;
     ppu_begin_line_log(ppu);
@@ -695,7 +821,7 @@ static void ppu_start_in_vblank(
     ppu->ly = ly;
     ppu->line_dot = line_dot;
     ppu->mode = PPU_MODE_VBLANK;
-    ppu->ly_advanced = false;
+    ppu->lyc_flag_over = false;
     ppu->ly153_stage = ly153_stage;
     ppu->oam_pulse = false;
     ppu->window_line = 0;
@@ -1325,7 +1451,7 @@ static void ppu_finish_line(Ppu *ppu)
     ppu->ly++;
     ppu->scanned_sprites = 0;
     ppu->lcd_on_line = false;
-    ppu->ly_advanced = false;
+    ppu->lyc_flag_over = false;
     ppu->oam_pulse = ppu->oam_pulse && ppu->ly < FIRST_VBLANK_LINE &&
                      hardware_is_cgb(*ppu->hardware);
     ppu->ly153_stage = 0;
@@ -1364,12 +1490,12 @@ static void ppu_start_drawing(Ppu *ppu)
 /* What the CPU sees of the next line in the last dots of this one. */
 static void ppu_announce_next_line(Ppu *ppu)
 {
-    if (!ppu->ly_advanced &&
-        ppu->line_dot >= ppu_cpu_view(ppu)->ly_advance) {
-        ppu->ly_advanced = true;
+    if (!ppu->lyc_flag_over &&
+        ppu_line_ends_within(ppu, ppu_cpu_view(ppu)->lyc_flag_end)) {
+        ppu->lyc_flag_over = true;
 
-        /* LY has moved on but the comparison has not caught up: the flag reads
-         * 0 until the new line starts. Not on line 153, where LY stays 0. */
+        /* The flag reads 0 until the new line starts. Not on line 153, which
+         * compares 0 and is followed by line 0. */
         if (ppu->ly != PPU_LINES_PER_FRAME - 1) {
             ppu_set_lyc_flag(ppu, false);
         }
@@ -1456,7 +1582,8 @@ static void ppu_advance(Ppu *ppu, CpuCycles cycles, bool oam_held)
             if (ppu->ly == PPU_LINES_PER_FRAME - 1) {
                 /* LY already reads 0 here, so the comparison changes twice
                  * early in the line instead of at its end. */
-                if (ppu->ly153_stage == 0 && ppu->line_dot >= 4) {
+                if (ppu->ly153_stage == 0 &&
+                    ppu->line_dot >= ppu_cpu_view(ppu)->lyc_153_flag_end) {
                     ppu->ly153_stage = 1;
                     ppu_set_lyc_flag(ppu, false);
                     ppu_update_stat_line(ppu);
@@ -1472,7 +1599,7 @@ static void ppu_advance(Ppu *ppu, CpuCycles cycles, bool oam_held)
             }
 
             /* Nothing below comes sooner; this spares most steps the rest. */
-            if (ppu->line_dot >= LY_ADVANCE_EARLIEST_DOT) {
+            if (ppu_line_ends_within(ppu, LINE_END_DOTS)) {
                 ppu_announce_next_line(ppu);
             }
 
@@ -1559,6 +1686,10 @@ void ppu_step(Ppu *ppu, CpuCycles cycles)
  * the M-cycle it is seen in are the same for SCX 1 and 2, but at SCX 2, where
  * drawing ends on the last dot of that M-cycle, the block comes an M-cycle
  * later. It does so at both speeds.
+ *
+ * The line's last dot is no longer HBlank: a transfer that is enabled then
+ * waits for the next line's (gambatte's dma/hdma_late_enable_*lcdoffset*_2),
+ * as STAT reads mode 2 there. That it is so before VBlank too is assumed.
  */
 bool ppu_hblank_for_dma(const Ppu *ppu)
 {
@@ -1566,7 +1697,8 @@ bool ppu_hblank_for_dma(const Ppu *ppu)
         return false;
     }
 
-    return !ppu_lcd_on(ppu) || ppu->line_dot > ppu->drawing_end_dot;
+    return !ppu_lcd_on(ppu) || (ppu->line_dot > ppu->drawing_end_dot &&
+                                !ppu_line_ends_within(ppu, 1));
 }
 
 void ppu_sync_state(Ppu *ppu, StateIo *io)
@@ -1600,7 +1732,7 @@ void ppu_sync_state(Ppu *ppu, StateIo *io)
     /* Drawing would never end with a dot that line_dot wraps before. */
     state_u16(io, &ppu->drawing_end_dot);
     state_require(io, ppu->drawing_end_dot < PPU_DOTS_PER_LINE);
-    state_bool(io, &ppu->ly_advanced);
+    state_bool(io, &ppu->lyc_flag_over);
     state_bool(io, &ppu->pre_draw);
     state_bool(io, &ppu->lcd_on_line);
     state_bool(io, &ppu->render_pending);
