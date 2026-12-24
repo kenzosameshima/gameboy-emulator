@@ -20,12 +20,13 @@ enum {
 
 static Ppu ppu;
 static InterruptRegisters interrupts;
-static const HardwareMode hardware = HARDWARE_DMG;
+static HardwareMode hardware;
 static SpeedSwitch speed = { .hardware = &hardware };
 
 static void setup(void)
 {
     interrupts_init(&interrupts);
+    hardware = HARDWARE_DMG;
     speed.doubled = false;
     ppu_init(&ppu, &interrupts, &hardware, &speed);
 }
@@ -1239,6 +1240,14 @@ static void run_by_2_to(unsigned ly, unsigned dot)
     }
 }
 
+/* As setup_quiet(), for the only console with double speed. */
+static void setup_double_speed(void)
+{
+    setup_quiet();
+    hardware = HARDWARE_CGB;
+    speed.doubled = true;
+}
+
 static uint8_t stat_mode(void)
 {
     return read(PPU_STAT_ADDRESS) & 0x03;
@@ -1288,16 +1297,15 @@ static void test_late_hblank_by_step(void)
  */
 static void test_line_in_double_speed(void)
 {
-    setup_quiet();
-    speed.doubled = true;
+    setup_double_speed();
     ppu_write(&ppu, PPU_SCX_ADDRESS, 0);
 
     run_by_2_to(1, 76);
     ppu_write(&ppu, PPU_OAM_START, 0x12);       /* still closed */
     assert(ppu.oam[0] != 0x12);
     run_by_2_to(1, 78);
-    ppu_write(&ppu, PPU_OAM_START, 0x34);
-    assert(ppu.oam[0] == 0x34);
+    ppu_write(&ppu, PPU_OAM_START, 0x34);       /* no gap as on a DMG */
+    assert(ppu.oam[0] != 0x34);
     assert(stat_mode() == PPU_MODE_OAM_SCAN);
     assert(read(PPU_VRAM_START) != 0xFF);
     run_by_2_to(1, 80);
@@ -1332,8 +1340,7 @@ static void test_line_in_double_speed(void)
  * line's last M-cycle (gambatte's preread_ds_lcdoffset1_*). */
 static void test_oam_read_a_dot_off(void)
 {
-    setup_quiet();
-    speed.doubled = true;
+    setup_double_speed();
     run_by_2_to(1, 0);
     ppu_step(&ppu, 1);
     run_by_2_to(1, 453);
@@ -1347,8 +1354,7 @@ static void test_oam_read_a_dot_off(void)
  * (AGE stat-mode-sprites-ds, gambatte's sprites/.._m3stat_ds_*). */
 static void test_mode_0_in_double_speed(void)
 {
-    setup_quiet();
-    speed.doubled = true;
+    setup_double_speed();
     ppu_write(&ppu, PPU_SCX_ADDRESS, 1);
     run_by_2_to(1, 252);
     assert(stat_mode() == PPU_MODE_DRAWING);
@@ -1356,16 +1362,15 @@ static void test_mode_0_in_double_speed(void)
     assert(stat_mode() == PPU_MODE_HBLANK);
 }
 
-/* Line 153 compares 153 for 4 dots, nothing for 4, then 0. Its last M-cycle
- * reads as mode 0. */
+/* Line 153 compares 153 until dot 7, nothing at dot 7, then 0. It reads as mode
+ * 1 to its end (gambatte's ly0/lycint152_lyc153flag_ds_*, _ly0stat_ds_*). */
 static void test_frame_end_in_double_speed(void)
 {
-    setup_quiet();
-    speed.doubled = true;
+    setup_double_speed();
     ppu_write(&ppu, PPU_LYC_ADDRESS, 153);
-    run_by_2_to(153, 2);
+    run_by_2_to(153, 6);
     assert((read(PPU_STAT_ADDRESS) & PPU_STAT_LYC_FLAG) != 0);
-    run_by_2_to(153, 4);
+    run_by_2_to(153, 8);
     assert((read(PPU_STAT_ADDRESS) & PPU_STAT_LYC_FLAG) == 0);
     ppu_step(&ppu, 2);
     ppu_write(&ppu, PPU_LYC_ADDRESS, 0);
@@ -1375,17 +1380,16 @@ static void test_frame_end_in_double_speed(void)
     run_by_2_to(153, 8);
     assert((read(PPU_STAT_ADDRESS) & PPU_STAT_LYC_FLAG) != 0);
 
-    run_by_2_to(153, 452);
-    assert(stat_mode() == PPU_MODE_VBLANK);
     run_by_2_to(153, 454);
-    assert(stat_mode() == PPU_MODE_HBLANK);
+    assert(stat_mode() == PPU_MODE_VBLANK);
+    run_by_2_to(0, 0);
+    assert(stat_mode() == PPU_MODE_OAM_SCAN);
 }
 
 /* The line after the LCD comes on is 454 dots long. */
 static void test_first_line_in_double_speed(void)
 {
-    setup_quiet();
-    speed.doubled = true;
+    setup_double_speed();
     ppu_write(&ppu, PPU_LCDC_ADDRESS, 0x00);
     ppu_write(&ppu, PPU_LCDC_ADDRESS, 0x91);
 

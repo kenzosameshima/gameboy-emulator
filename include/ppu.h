@@ -193,7 +193,8 @@ typedef struct Ppu {
     uint16_t drawing_end_dot;   /* dot of the line where mode 3 ends */
     uint16_t hblank_interrupt_dot;  /* and where the HBlank interrupt condition
                                        begins, which is no later */
-    bool ly_advanced;           /* LY already shows the next line */
+    bool lyc_flag_over;         /* the comparison lyc_flag shows is over for
+                                   this line */
     bool pre_draw;              /* first line after LCD on, before drawing starts */
     bool lcd_on_line;           /* the first line after LCD on, 2 dots short */
     bool render_pending;        /* drawing just ended, but a palette write now
@@ -353,7 +354,7 @@ void ppu_step(Ppu *ppu, CpuCycles cycles);
 
 /*
  * Whether the CGB's VRAM DMA takes this moment for an HBlank: from 1 dot after
- * HBlank begins to the end of the line, and always while the LCD is off. The
+ * HBlank begins to 1 before the line ends, and always while the LCD is off. The
  * first line after the LCD is switched on is no HBlank before it is drawn.
  */
 bool ppu_hblank_for_dma(const Ppu *ppu);

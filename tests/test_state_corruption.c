@@ -393,7 +393,7 @@ static void test_every_limit(void)
         { "stat_line", PPU_AT + 15, 2, 0, 0 },
         { "lyc_flag", PPU_AT + 16, 2, 0, 0 },
         { "drawing_end_dot", PPU_AT + 17, 0xC8, PPU_AT + 18, 1 },
-        { "ly_advanced", PPU_AT + 19, 2, 0, 0 },
+        { "lyc_flag_over", PPU_AT + 19, 2, 0, 0 },
         { "pre_draw", PPU_AT + 20, 2, 0, 0 },
         { "lcd_on_line", PPU_AT + 21, 2, 0, 0 },
         { "render_pending", PPU_AT + 22, 2, 0, 0 },
