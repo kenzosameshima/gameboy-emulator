@@ -473,7 +473,8 @@ static void test_sweep_overflow_is_late(void)
 static void trigger_before_tick(uint16_t address, unsigned tick,
                                 unsigned m_cycles)
 {
-    run(tick * FRAME_TICK - 4 * m_cycles - timer.divider);
+    assert(timer.divider == 0);
+    run(tick * FRAME_TICK - 4 * m_cycles);
     apu_write(&apu, address, 0x87, (uint16_t)(timer.divider + 4));
 }
 
@@ -530,6 +531,60 @@ static void test_trigger_holds_the_sweep(void)
     assert(channel_on(0));
     run(4);
     assert(!channel_on(0));
+
+    hardware = HARDWARE_DMG;
+}
+
+/*
+ * A trigger makes the envelope's first period one longer if the sequencer's next
+ * step is the one that clocks it, 7 (Pan Docs, "Audio details"). Step 6 is over
+ * for a trigger in its own M-cycle (gambatte's ch2_init_reset_env_counter_
+ * timing_9 to 16, on both consoles).
+ */
+static void test_trigger_before_an_envelope_step(void)
+{
+    static const HardwareMode consoles[] = { HARDWARE_DMG, HARDWARE_CGB };
+    static const uint16_t envelopes[] = {
+        APU_NR12_ADDRESS, APU_NR22_ADDRESS, APU_NR42_ADDRESS
+    };
+    static const uint16_t controls[] = {
+        APU_NR14_ADDRESS, APU_NR24_ADDRESS, APU_NR44_ADDRESS
+    };
+    static const uint8_t channels[] = { 0, 1, 3 };
+
+    /* The 7th tick is step 6, the 8th and the 16th step 7. */
+    static const struct {
+        unsigned tick;
+        unsigned m_cycles;
+        unsigned period;
+        unsigned clocked_at;
+    } triggers[] = {
+        { 6, 1, 1, 8 }, { 7, 2, 1, 8 }, { 7, 1, 1, 16 }, { 8, 2048, 1, 16 },
+        { 8, 2, 1, 16 }, { 8, 1, 1, 16 }, { 9, 2048, 1, 16 }, { 9, 1, 1, 16 },
+        { 7, 2, 2, 16 }, { 7, 1, 2, 24 }
+    };
+
+    for (size_t console = 0; console < 2; console++) {
+        hardware = consoles[console];
+
+        for (size_t i = 0; i < 3; i++) {
+            const ApuChannel *channel = &apu.channel[channels[i]];
+
+            for (size_t t = 0; t < sizeof(triggers) / sizeof(triggers[0]);
+                 t++) {
+                unsigned tick = triggers[t].tick;
+
+                fresh();
+                write(envelopes[i], (uint8_t)(0x08 | triggers[t].period));
+                trigger_before_tick(controls[i], tick, triggers[t].m_cycles);
+                run(4 * triggers[t].m_cycles);
+                run((triggers[t].clocked_at - tick) * FRAME_TICK - 4);
+                assert(channel->volume == 0);
+                run(4);
+                assert(channel->volume == 1);
+            }
+        }
+    }
 
     hardware = HARDWARE_DMG;
 }
@@ -1379,6 +1434,7 @@ int main(void)
     test_sweep_runs_on_steps_2_and_6();
     test_sweep_overflow_is_late();
     test_trigger_holds_the_sweep();
+    test_trigger_before_an_envelope_step();
     test_length_reload_on_trigger();
     test_length_counters_survive_power_off();
     test_divider_reset_clocks_the_sequencer();

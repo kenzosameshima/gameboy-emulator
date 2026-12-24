@@ -218,14 +218,26 @@ static void start_sweep(Apu *apu, uint16_t counter)
     }
 }
 
-/* The envelope timer counts 8 when the period is 0, but then never runs. */
-static void start_envelope(Apu *apu, unsigned channel)
+/*
+ * The envelope timer counts 8 when the period is 0, but then never runs.
+ *
+ * It is one longer if the sequencer's next step is the one that clocks it (Pan
+ * Docs, "Audio details"). Step 6 is over for a trigger in the same M-cycle, on
+ * both consoles: gambatte's sound/ch2_init_reset_env_counter_timing_11 and _13
+ * to _15.
+ */
+static void start_envelope(Apu *apu, unsigned channel, uint16_t counter)
 {
     uint8_t envelope = channel_register(apu, channel, REGISTER_ENVELOPE);
     uint8_t period = envelope & 7u;
 
     apu->channel[channel].volume = envelope >> 4;
     apu->channel[channel].envelope_timer = period != 0 ? period : 8;
+
+    if (apu->frame_step == 7 ||
+        (apu->frame_step == 6 && cycles_to_tick(counter) == 0)) {
+        apu->channel[channel].envelope_timer++;
+    }
 }
 
 /*
@@ -294,11 +306,11 @@ static void trigger(Apu *apu, unsigned channel, uint16_t counter)
     case CHANNEL_PULSE_1:
         start_pulse(apu, channel, was_playing);
         start_sweep(apu, counter);
-        start_envelope(apu, channel);
+        start_envelope(apu, channel, counter);
         break;
     case CHANNEL_PULSE_2:
         start_pulse(apu, channel, was_playing);
-        start_envelope(apu, channel);
+        start_envelope(apu, channel, counter);
         break;
     case CHANNEL_WAVE:
         if (about_to_read && !is_cgb(apu)) {
@@ -310,7 +322,7 @@ static void trigger(Apu *apu, unsigned channel, uint16_t counter)
         state->position = 0;
         break;
     default:
-        start_envelope(apu, channel);
+        start_envelope(apu, channel, counter);
         state->lfsr = 0x7FFF;
         break;
     }
@@ -938,7 +950,7 @@ static void sync_channel(Apu *apu, unsigned channel, StateIo *io)
     state_u8(io, &state->volume);
     state_require(io, state->volume <= 15);
     state_u8(io, &state->envelope_timer);
-    state_require(io, state->envelope_timer <= 8);
+    state_require(io, state->envelope_timer <= MAX_STEP_TIMER);
     state_u16(io, &state->lfsr);
     state_require(io, state->lfsr <= 0x7FFF);
     state_u16(io, &state->shadow_frequency);
