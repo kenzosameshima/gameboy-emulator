@@ -466,6 +466,75 @@ static void test_sweep_overflow_is_late(void)
 }
 
 /*
+ * Runs up to `m_cycles` M-cycles before the sequencer's tick number `tick`,
+ * counted from fresh(), and triggers there as the CPU does: the write's own
+ * M-cycle is the first of them, and passes with the next run().
+ */
+static void trigger_before_tick(uint16_t address, unsigned tick,
+                                unsigned m_cycles)
+{
+    run(tick * FRAME_TICK - 4 * m_cycles - timer.divider);
+    apu_write(&apu, address, 0x87, (uint16_t)(timer.divider + 4));
+}
+
+/*
+ * A trigger holds the sweep for a while, and a sweep step in that time does not
+ * count: the one in the write's own M-cycle, and on a CGB the one in the next
+ * M-cycle too (gambatte's ch1_init_reset_sweep_counter_timing_4 and _10, and _1
+ * and _7 for the step an M-cycle later).
+ */
+static void test_trigger_holds_the_sweep(void)
+{
+    /* The third tick is step 2, and the seventh step 6. */
+    static const struct {
+        HardwareMode console;
+        unsigned tick;
+        unsigned m_cycles;
+        bool held;
+    } triggers[] = {
+        { HARDWARE_DMG, 3, 1, true }, { HARDWARE_DMG, 3, 2, false },
+        { HARDWARE_DMG, 7, 1, true }, { HARDWARE_DMG, 7, 2, false },
+        { HARDWARE_CGB, 3, 1, true }, { HARDWARE_CGB, 3, 2, true },
+        { HARDWARE_CGB, 3, 3, false }, { HARDWARE_CGB, 7, 2, true },
+        { HARDWARE_CGB, 7, 3, false }
+    };
+
+    for (size_t i = 0; i < sizeof(triggers) / sizeof(triggers[0]); i++) {
+        unsigned second_step = triggers[i].tick + 4;
+
+        if (triggers[i].held) {
+            second_step += 4;
+        }
+
+        hardware = triggers[i].console;
+        fresh();
+        write(APU_NR12_ADDRESS, 0xF0);
+        write(APU_NR10_ADDRESS, 0x20);      /* period 2, as above */
+        trigger_before_tick(APU_NR14_ADDRESS, triggers[i].tick,
+                            triggers[i].m_cycles);
+        run(4 * triggers[i].m_cycles);
+        run((second_step - triggers[i].tick) * FRAME_TICK);
+        assert(channel_on(0));
+        run(4);
+        assert(!channel_on(0));
+    }
+
+    /* Steps that do not clock the sweep have nothing to hold: from step 1 on
+     * there are steps 2 and 6. */
+    hardware = HARDWARE_CGB;
+    fresh();
+    write(APU_NR12_ADDRESS, 0xF0);
+    write(APU_NR10_ADDRESS, 0x20);
+    trigger_before_tick(APU_NR14_ADDRESS, 2, 1);
+    run(4 + 5 * FRAME_TICK);
+    assert(channel_on(0));
+    run(4);
+    assert(!channel_on(0));
+
+    hardware = HARDWARE_DMG;
+}
+
+/*
  * A counter that ran out reloads on a trigger: 256 for the wave channel. The
  * next step (1) does not clock lengths, so it comes up one short.
  */
@@ -1309,6 +1378,7 @@ int main(void)
     test_noise_lfsr();
     test_sweep_runs_on_steps_2_and_6();
     test_sweep_overflow_is_late();
+    test_trigger_holds_the_sweep();
     test_length_reload_on_trigger();
     test_length_counters_survive_power_off();
     test_divider_reset_clocks_the_sequencer();

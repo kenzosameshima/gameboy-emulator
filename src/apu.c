@@ -38,6 +38,15 @@ enum {
     PULSE_START_DELAY = 8,
     PULSE_RESTART_GAIN = 4,
 
+    /* For how many T-cycles from the M-cycle of a trigger on, that one's end
+     * included, a sweep step does not count; see start_sweep(). */
+    SWEEP_HOLD_DMG = 4,
+    SWEEP_HOLD_CGB = 8,
+
+    /* The longest period of an envelope or a sweep, which 0 stands for, and the
+     * step a trigger can add. */
+    MAX_STEP_TIMER = 8 + 1,
+
     /* Apu.phase when the APU is switched on. */
     PHASE_NORMAL_SPEED = 3,
     PHASE_DOUBLE_SPEED = 0,
@@ -170,7 +179,22 @@ static void set_frequency(Apu *apu, unsigned channel, uint16_t frequency)
     *control = (uint8_t)((*control & ~7u) | (frequency >> 8));
 }
 
-static void start_sweep(Apu *apu)
+/* How many T-cycles after the end of the M-cycle of a write the sequencer's
+ * next tick comes, from the counter apu_write() is given: 0 if it is in that
+ * M-cycle. */
+static unsigned cycles_to_tick(uint16_t counter)
+{
+    return (0u - counter) & (2u * FRAME_SEQUENCER_BIT - 1u);
+}
+
+/*
+ * A trigger holds the sweep for a while, and a step in that time does not
+ * count: gambatte's sound/ch1_init_reset_sweep_counter_timing_4 has it on a DMG
+ * for the step in the write's own M-cycle and _10 on a CPU CGB C for the one an
+ * M-cycle later, while _1 and _7 have the step after that count. SameBoy holds
+ * the sweep's calculation as long, 2 M-cycles on a CGB but the CPU CGB D.
+ */
+static void start_sweep(Apu *apu, uint16_t counter)
 {
     ApuChannel *channel = &apu->channel[CHANNEL_PULSE_1];
     uint8_t sweep = channel_register(apu, CHANNEL_PULSE_1, REGISTER_SWEEP);
@@ -179,6 +203,13 @@ static void start_sweep(Apu *apu)
 
     channel->shadow_frequency = channel_frequency(apu, CHANNEL_PULSE_1);
     channel->sweep_timer = period != 0 ? period : 8;
+
+    if ((apu->frame_step == 2 || apu->frame_step == 6) &&
+        cycles_to_tick(counter) <
+            (is_cgb(apu) ? SWEEP_HOLD_CGB : SWEEP_HOLD_DMG)) {
+        channel->sweep_timer++;
+    }
+
     channel->sweep_negated = false;
     channel->sweep_enabled = period != 0 || shift != 0;
 
@@ -236,7 +267,7 @@ static void start_pulse(Apu *apu, unsigned channel, bool was_playing)
     }
 }
 
-static void trigger(Apu *apu, unsigned channel)
+static void trigger(Apu *apu, unsigned channel, uint16_t counter)
 {
     ApuChannel *state = &apu->channel[channel];
 
@@ -262,7 +293,7 @@ static void trigger(Apu *apu, unsigned channel)
     switch (channel) {
     case CHANNEL_PULSE_1:
         start_pulse(apu, channel, was_playing);
-        start_sweep(apu);
+        start_sweep(apu, counter);
         start_envelope(apu, channel);
         break;
     case CHANNEL_PULSE_2:
@@ -720,7 +751,12 @@ static void load_length(Apu *apu, uint16_t address, uint8_t value)
 }
 
 /* Writing NRx4 can enable the length counter and trigger the channel. */
-static void write_control(Apu *apu, unsigned channel, uint8_t value)
+static void write_control(
+    Apu *apu,
+    unsigned channel,
+    uint8_t value,
+    uint16_t counter
+)
 {
     ApuChannel *state = &apu->channel[channel];
     bool was_enabled = length_enabled(apu, channel);
@@ -740,7 +776,7 @@ static void write_control(Apu *apu, unsigned channel, uint8_t value)
     }
 
     if ((value & TRIGGER) != 0) {
-        trigger(apu, channel);
+        trigger(apu, channel, counter);
     }
 }
 
@@ -797,7 +833,7 @@ void apu_write(Apu *apu, uint16_t address, uint8_t value, uint16_t counter)
     }
 
     if (offset == REGISTER_CONTROL) {
-        write_control(apu, channel, value);
+        write_control(apu, channel, value, counter);
         return;
     }
 
@@ -908,7 +944,7 @@ static void sync_channel(Apu *apu, unsigned channel, StateIo *io)
     state_u16(io, &state->shadow_frequency);
     state_require(io, state->shadow_frequency <= MAX_FREQUENCY);
     state_u8(io, &state->sweep_timer);
-    state_require(io, state->sweep_timer <= 8);
+    state_require(io, state->sweep_timer <= MAX_STEP_TIMER);
     state_bool(io, &state->sweep_enabled);
     state_bool(io, &state->sweep_negated);
     state_u8(io, &state->wave_buffer);

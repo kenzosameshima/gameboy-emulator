@@ -490,7 +490,7 @@ static void test_every_limit(void)
             { "envelope_timer", base + 9, 9, 0, 0 },
             { "lfsr", base + 11, 0x80, 0, 0 },
             { "shadow_frequency", base + 13, 8, 0, 0 },
-            { "sweep_timer", base + 14, 9, 0, 0 },
+            { "sweep_timer", base + 14, 10, 0, 0 },
             { "sweep_enabled", base + 15, 2, 0, 0 },
             { "sweep_negated", base + 16, 2, 0, 0 },
             { "wave_buffer", base + 17, 16, 0, 0 },

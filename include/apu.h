@@ -148,7 +148,7 @@ uint8_t apu_read(const Apu *apu, uint16_t address);
 /*
  * `counter` is the system counter at the end of the write's M-cycle, moved down
  * by one bit in double speed as the edges of apu_step() are. Only switching the
- * APU on looks at it.
+ * APU on and a trigger look at it.
  */
 void apu_write(Apu *apu, uint16_t address, uint8_t value, uint16_t counter);
 
