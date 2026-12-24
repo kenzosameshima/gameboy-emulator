@@ -166,11 +166,16 @@ static void test_sources(void)
     }
     test_machine_destroy(&m);
 
-    /* VRAM, even though the CPU could not read it right now. */
+    /* VRAM, even though the CPU cannot read it right now. */
     machine_init(&m);
     for (unsigned i = 0; i < 160; i++) {
         m.ppu.vram[0x100 + i] = (uint8_t)(0xA0 + i);
     }
+    bus_write(&m.bus, PPU_LCDC_ADDRESS, 0x91);
+    while (m.ppu.ly != 1 || m.ppu.mode != PPU_MODE_DRAWING) {
+        ppu_step(&m.ppu, 4);
+    }
+    assert(bus_read(&m.bus, 0x8100) == 0xFF);
     bus_write(&m.bus, DMA_ADDRESS, 0x81);
     m_cycles(&m, 162);
     for (unsigned i = 0; i < 160; i++) {
@@ -565,6 +570,30 @@ static void test_a_paused_transfer_keeps_oam(void)
     test_machine_destroy(&m);
 }
 
+/* Bytes of the VRAM DMA that take no time, as a speed switch begins, are gone
+ * when the transfer goes on after the pause. */
+static void test_a_diverted_byte_lasts_one_m_cycle(void)
+{
+    TestMachine m;
+
+    machine_init(&m);
+    bus_write(&m.bus, DMA_ADDRESS, 0xC0);
+    m_cycles(&m, 2);
+    dma_divert(&m.dma, 0x1237, 0x99);
+    m_cycles(&m, 1);
+    assert(m.ppu.oam[0] == 0);
+    assert(m.ppu.oam[0x37] == 0x99);
+    m_cycles(&m, 1);
+    assert(m.ppu.oam[1] == 4);
+
+    dma_divert(&m.dma, 0x1238, 0x77);
+    dma_pause(&m.dma);
+    m_cycles(&m, 1);
+    assert(m.ppu.oam[2] == 7);
+    assert(m.ppu.oam[0x38] == 0);
+    test_machine_destroy(&m);
+}
+
 int main(void)
 {
     test_copies_one_byte_per_m_cycle();
@@ -578,6 +607,7 @@ int main(void)
     test_hides_sprites_from_the_scan();
     test_a_restart_keeps_oam();
     test_a_paused_transfer_keeps_oam();
+    test_a_diverted_byte_lasts_one_m_cycle();
 
     printf("OAM DMA tests passed!\n");
 

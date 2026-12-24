@@ -344,6 +344,100 @@ static void test_the_machine_runs_on(void)
     emulator_destroy(emulator);
 }
 
+enum {
+    OAM_PAGE = 0xC4,            /* what the OAM DMA copies */
+    OAM_BEFORE = 0xEE
+};
+
+/*
+ * Starts an OAM DMA, runs `nops` M-cycles, and then a NOP with a transfer of
+ * `blocks` blocks from C140 in it. Checks OAM after that and when the OAM DMA is
+ * over.
+ *
+ * Counting from the write to FF46 as 0, the OAM DMA has a place of OAM for every
+ * M-cycle from 2 to 161. The M-cycle before the first block is one like any
+ * other. In those of the blocks OAM gets the last byte the VRAM DMA read, at
+ * the low byte of its address, and the place the OAM DMA had come to is left
+ * out. Other M-cycles copy as always.
+ */
+static void check_blocks_during_oam_dma(bool doubled, unsigned nops,
+                                        unsigned blocks)
+{
+    Emulator *emulator = boot();
+    uint8_t expected[DMA_BYTES];
+    unsigned per_cycle = doubled ? 1 : 2;
+    unsigned first = nops + 1;
+    unsigned end = first + blocks * BLOCK / per_cycle;
+    const uint8_t *own = emulator->memory.wram + ((OAM_PAGE << 8) - 0xC000);
+    const uint8_t *block = emulator->memory.wram + (SOURCE + 0x40 - 0xC000);
+
+    if (doubled) {
+        to_double_speed(emulator);
+    }
+
+    lcd_off(emulator);
+    memset(emulator->ppu.oam, OAM_BEFORE, sizeof(emulator->ppu.oam));
+    memset(expected, OAM_BEFORE, sizeof(expected));
+    set_addresses(emulator, SOURCE + 0x40, 0x8000);
+    bus_write(&emulator->bus, DMA_ADDRESS, OAM_PAGE);
+
+    for (unsigned i = 0; i < nops; i++) {
+        nop(emulator);
+    }
+
+    start(emulator, (uint8_t)(blocks - 1));
+
+    for (unsigned cycle = 0; cycle < DMA_BYTES + 2; cycle++) {
+        if (cycle == end + 1) {
+            assert(memcmp(emulator->ppu.oam, expected, DMA_BYTES) == 0);
+        }
+
+        if (cycle < 2) {
+            continue;
+        }
+
+        if (cycle >= first && cycle < end) {
+            unsigned byte = (cycle - first + 1) * per_cycle - 1;
+
+            expected[0x40 + byte] = block[byte];
+        } else {
+            expected[cycle - 2] = own[cycle - 2];
+        }
+    }
+
+    for (unsigned i = end + 1; i < DMA_BYTES + 2; i++) {
+        assert(dma_is_copying(&emulator->dma));
+        nop(emulator);
+    }
+
+    assert(!dma_is_copying(&emulator->dma));
+    assert(memcmp(emulator->ppu.oam, expected, DMA_BYTES) == 0);
+
+    /* The VRAM DMA has lost nothing by it. */
+    assert(copied(emulator, 0, 0x40, blocks * BLOCK));
+    emulator_destroy(emulator);
+}
+
+/*
+ * An OAM DMA that runs meanwhile takes the VRAM DMA's bytes (the dumps that come
+ * with gambatte's oamdmasrc*_gdmasrc*_oamdumper ROMs). One that begins or ends
+ * between two bytes of a block takes only those of its own time (gambatte
+ * oamdmasrcC000_hdmasrc0000, where it ends).
+ */
+static void test_oam_dma_takes_the_bytes(void)
+{
+    static const unsigned nops[] = {
+        0, 1, 2, 3, 6, 50, 100, 151, 152, 153, 154, 157, 158, 159, 160, 161
+    };
+
+    for (unsigned blocks = 1; blocks <= 3; blocks += 2) {
+        for (size_t i = 0; i < sizeof(nops) / sizeof(nops[0]); i++) {
+            check_blocks_during_oam_dma(false, nops[i], blocks);
+            check_blocks_during_oam_dma(true, nops[i], blocks);
+        }
+    }
+}
+
 /* ---- Where the bytes come from and go to ---- */
 
 static void test_sources(void)
@@ -1279,6 +1373,7 @@ int main(void)
     test_general_transfer();
     test_general_transfer_time();
     test_the_machine_runs_on();
+    test_oam_dma_takes_the_bytes();
     test_sources();
     test_sources_that_give_nothing();
     test_destination_wraps();

@@ -1,4 +1,5 @@
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include <apu.h>
@@ -402,19 +403,29 @@ uint8_t bus_dma_read(Bus *bus, uint16_t address)
         address = (uint16_t)(address - MEM_ECHO_OFFSET);
     }
 
-    return bus_read_region(bus, bus_decode(address), address);
+    BusRegion region = bus_decode(address);
+
+    /* Not through ppu_read(), which keeps the CPU out while the PPU draws. */
+    if (region == BUS_REGION_VRAM) {
+        return bus->ppu->vram[(size_t)bus->ppu->vbk * PPU_VRAM_SIZE +
+                              (address - PPU_VRAM_START)];
+    }
+
+    return bus_read_region(bus, region, address);
 }
 
 uint8_t bus_vram_dma_read(Bus *bus, uint16_t address)
 {
     BusRegion region = bus_decode(address);
+    bool answers = region == BUS_REGION_ROM || region == BUS_REGION_CART_RAM ||
+                   region == BUS_REGION_WRAM;
+    uint8_t value = answers ? bus_read_region(bus, region, address) : 0xFF;
 
-    if (region != BUS_REGION_ROM && region != BUS_REGION_CART_RAM &&
-        region != BUS_REGION_WRAM) {
-        return 0xFF;
+    if (dma_is_copying(bus->dma)) {
+        dma_divert(bus->dma, address, value);
     }
 
-    return bus_read_region(bus, region, address);
+    return value;
 }
 
 bool bus_speed_switch_armed(const Bus *bus)

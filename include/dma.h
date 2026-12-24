@@ -37,10 +37,13 @@ typedef struct Dma {
     /* A requested transfer waiting for its start-up cycles to pass. */
     uint8_t startup;          /* 0 when none is waiting */
 
-    /* The byte of this M-cycle, if the CPU's access already had it read. Both
-     * are done with when the M-cycle ends. */
+    /* The byte of this M-cycle, if the CPU's access already had it read, and
+     * whether it is one of the VRAM DMA's, which goes to a place of its own in
+     * OAM. All are done with when the M-cycle ends. */
     bool fetched;
     uint8_t byte;
+    bool diverted;
+    uint8_t diverted_index;
 
     Bus *bus;
     Ppu *ppu;
@@ -81,6 +84,18 @@ DmaSource dma_source(const Dma *dma);
 uint16_t dma_source_address(const Dma *dma);
 uint8_t dma_fetch(Dma *dma);
 void dma_replace_byte(Dma *dma, uint8_t value);
+
+/*
+ * The VRAM DMA of a CGB read `value` at `address` in this M-cycle. It has the
+ * bus, so the transfer does not get its own byte: OAM takes this one, at the low
+ * byte of its address, and the transfer moves on as if it had copied. At normal
+ * speed the VRAM DMA reads two bytes in an M-cycle, and the second counts.
+ *
+ * Dumps of OAM from a CPU CGB C show it, those that come with gambatte's
+ * oamdma/oamdmasrc*_gdmasrc*_oamdumper ROMs. A place past the end of OAM is in
+ * the memory at FEA0, which does not get the byte here.
+ */
+void dma_divert(Dma *dma, uint16_t address, uint8_t value);
 
 void dma_step(Dma *dma, CpuCycles cycles);
 

@@ -14,6 +14,8 @@ void dma_init(Dma *dma, Bus *bus, Ppu *ppu)
     dma->startup = 0;
     dma->fetched = false;
     dma->byte = 0;
+    dma->diverted = false;
+    dma->diverted_index = 0;
     dma->bus = bus;
     dma->ppu = ppu;
 }
@@ -70,11 +72,27 @@ void dma_replace_byte(Dma *dma, uint8_t value)
     dma->byte = value;
 }
 
+void dma_divert(Dma *dma, uint16_t address, uint8_t value)
+{
+    dma_replace_byte(dma, value);
+    dma->diverted = true;
+    dma->diverted_index = (uint8_t)address;
+}
+
+/* The bytes of this M-cycle are done with. */
+static void dma_end_cycle(Dma *dma)
+{
+    dma->fetched = false;
+    dma->diverted = false;
+}
+
 void dma_pause(Dma *dma)
 {
     if (dma->copying) {
         ppu_hold_oam(dma->ppu);
     }
+
+    dma_end_cycle(dma);
 }
 
 /* One M-cycle. */
@@ -93,7 +111,9 @@ static void dma_tick(Dma *dma)
 
     /* A transfer that is already running carries on until it is replaced. */
     if (dma->copying && !starting) {
-        ppu_oam_dma_write(dma->ppu, dma->copied, dma_fetch(dma));
+        ppu_oam_dma_write(dma->ppu,
+                          dma->diverted ? dma->diverted_index : dma->copied,
+                          dma_fetch(dma));
         dma->copied++;
 
         if (dma->copied == DMA_BYTES) {
@@ -106,7 +126,7 @@ static void dma_tick(Dma *dma)
         dma->copied = 0;
     }
 
-    dma->fetched = false;
+    dma_end_cycle(dma);
 }
 
 void dma_step(Dma *dma, CpuCycles cycles)
@@ -138,5 +158,5 @@ void dma_sync_state(Dma *dma, StateIo *io)
         dma->active_page = requested_page;
     }
 
-    dma->fetched = false;
+    dma_end_cycle(dma);
 }
