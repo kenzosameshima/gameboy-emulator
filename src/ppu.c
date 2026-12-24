@@ -124,7 +124,8 @@ typedef struct CpuViewDots {
     uint16_t vram_read_blocked;
     uint16_t vram_write_blocked;
 
-    /* STAT reads mode 0 this long before the HBlank interrupt condition. */
+    /* STAT reads mode 0, and VRAM and OAM are open, this long before the HBlank
+     * interrupt condition. */
     uint16_t hblank_lead;
 
     /* Palette memory is closed. A DMG has none. */
@@ -160,7 +161,8 @@ typedef struct CpuViewDots {
  *                      after the scan is known for normal speed only
  *   vram_*             vram_m3/preread_* and prewrite_*,
  *                      enable_display/ly0_late_vram*
- *   hblank_lead        AGE stat-mode-sprites-ds, sprites/..ds_*
+ *   hblank_lead        AGE stat-mode-sprites-ds, sprites/..ds_*,
+ *                      vram_m3/postread_scx*, oam_access/postread_scx*
  *   palettes_*         cgbpal_m3/ with m3start in the name and
  *                      enable_display/ly0_late_cgbp* for the first, cgbpal_m3end*
  *                      for the second. SameBoy closes them a few dots off
@@ -340,6 +342,16 @@ static uint8_t ppu_compared_ly(const Ppu *ppu)
 }
 
 /*
+ * Whether the CPU finds the line drawn while the PPU is still at it: STAT reads
+ * mode 0, and VRAM and OAM are open.
+ */
+static bool ppu_drawing_looks_over(const Ppu *ppu)
+{
+    return ppu->line_dot + ppu_cpu_view(ppu)->hblank_lead >=
+           ppu->drawing_end_dot;
+}
+
+/*
  * The mode bits STAT reads. They are the mode, but for a few dots around some
  * of its changes: see CpuViewDots.
  */
@@ -357,8 +369,8 @@ static unsigned ppu_stat_mode(const Ppu *ppu)
                                                         : PPU_MODE_OAM_SCAN;
 
         case PPU_MODE_DRAWING:
-            return ppu->line_dot + view->hblank_lead >= ppu->drawing_end_dot
-                ? PPU_MODE_HBLANK : PPU_MODE_DRAWING;
+            return ppu_drawing_looks_over(ppu) ? PPU_MODE_HBLANK
+                                               : PPU_MODE_DRAWING;
 
         default:
             break;
@@ -390,12 +402,15 @@ static unsigned ppu_stat_mode(const Ppu *ppu)
  *   VRAM writes  blocked during drawing
  *
  * Everything is open while the LCD is off, and on the first line after it
- * is switched on, which has no scan, until drawing starts.
+ * is switched on, which has no scan, until drawing starts. After drawing it
+ * opens when STAT reads mode 0 (gambatte's vram_m3/, vramw_m3end/ and
+ * oam_access/ with post or m3end in the name, those with SCX 3 above all).
  */
 static bool ppu_vram_blocked(const Ppu *ppu, unsigned from)
 {
     return ppu_lcd_on(ppu) && ppu->line_dot >= from &&
-           (ppu->mode == PPU_MODE_DRAWING || ppu->mode == PPU_MODE_OAM_SCAN);
+           (ppu->mode == PPU_MODE_OAM_SCAN ||
+            (ppu->mode == PPU_MODE_DRAWING && !ppu_drawing_looks_over(ppu)));
 }
 
 static bool ppu_vram_read_blocked(const Ppu *ppu)
@@ -420,7 +435,8 @@ static bool ppu_oam_read_blocked(const Ppu *ppu)
         return false;
     }
 
-    return ppu->mode == PPU_MODE_OAM_SCAN || ppu->mode == PPU_MODE_DRAWING ||
+    return ppu->mode == PPU_MODE_OAM_SCAN ||
+           (ppu->mode == PPU_MODE_DRAWING && !ppu_drawing_looks_over(ppu)) ||
            ppu_oam_blocked_early(ppu, ppu_cpu_view(ppu)->oam_read_blocked);
 }
 
@@ -436,7 +452,7 @@ static bool ppu_oam_write_blocked(const Ppu *ppu)
         return ppu->line_dot >= view->oam_write_blocked_lcd_on;
     }
 
-    return ppu->mode == PPU_MODE_DRAWING ||
+    return (ppu->mode == PPU_MODE_DRAWING && !ppu_drawing_looks_over(ppu)) ||
            (ppu->mode == PPU_MODE_OAM_SCAN &&
             ppu->line_dot < view->oam_write_open) ||
            ppu_oam_blocked_early(ppu, view->oam_write_blocked);

@@ -1293,6 +1293,40 @@ static void test_late_hblank_by_step(void)
 }
 
 /*
+ * After drawing VRAM and OAM open when STAT reads mode 0: the dot before the
+ * drawing's end at normal speed, and that dot itself in double speed.
+ */
+static void test_access_after_drawing(void)
+{
+    for (unsigned variant = 0; variant < 3 * 8; variant++) {
+        uint8_t scx = variant % 8;
+        bool doubled = variant >= 16;
+        unsigned opens = 252u + scx - (doubled ? 0 : 1);
+
+        setup_quiet();
+        hardware = variant < 8 ? HARDWARE_DMG : HARDWARE_CGB;
+        speed.doubled = doubled;
+        ppu_write(&ppu, PPU_SCX_ADDRESS, scx);
+
+        while (ppu.ly != 1 || ppu.line_dot != 240) {
+            ppu_step(&ppu, 1);
+        }
+
+        for (unsigned dot = 240; dot < 270; dot++) {
+            bool open = dot >= opens;
+            Access a = access_now();
+
+            assert(ppu.line_dot == dot);
+            assert(stat_mode() ==
+                   (open ? PPU_MODE_HBLANK : PPU_MODE_DRAWING));
+            assert(a.vram_read == open && a.vram_write == open);
+            assert(a.oam_read == open && a.oam_write == open);
+            ppu_step(&ppu, 1);
+        }
+    }
+}
+
+/*
  * On a CGB the other requests are in the half of the M-cycle that the dot of
  * their event is in, wherever the PPU is in the M-cycle. On a DMG the mode 2
  * pulse is always late, and VBlank and LYC never are.
@@ -1723,6 +1757,7 @@ int main(void)
     test_hblank_interrupt_cycle_after_lcd_on();
     test_mode3_length_rule();
     test_late_hblank_by_step();
+    test_access_after_drawing();
     test_half_of_the_cycle_by_dot();
     test_half_of_the_cycle_on_line_0();
     test_line_in_double_speed();
