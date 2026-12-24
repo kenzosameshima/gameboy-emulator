@@ -47,15 +47,15 @@ enum {
     OAM_PULSE_LEAD = 2,
 
     /*
-     * The pulse outlasts its M-cycle on a CGB, to this dot of the line it
-     * announces, line 0 included (gambatte's m2enable/late_enable_*, by the
-     * last STAT write that still raises the interrupt). Not at line 144, where
-     * it ends as VBlank begins (m1/ly143_late_m2enable_*).
+     * The pulse ends at this dot of the line it announces, by the last STAT
+     * write that still raises the interrupt (gambatte's m2enable/late_enable_*).
+     * On a DMG that is so for line 0 alone, whose pulse begins with the line (a
+     * write in its first M-cycle is too late there, even with the STAT write
+     * glitch: m1/m1irq_late_enable_3, m2enable/late_enable_ly0_2); the others end
+     * with the line before. Not at line 144 on a CGB, where it ends as VBlank
+     * begins (m1/ly143_late_m2enable_*).
      */
-    CGB_OAM_PULSE_END_DOT = 2,
-
-    /* A DMG's lasts an M-cycle. */
-    DMG_LINE_0_PULSE_END_DOT = 4,
+    OAM_PULSE_END_DOT = 2,
 
     /*
      * A CGB's STAT interrupt compares LY with LYC on the dots of a line that
@@ -66,8 +66,8 @@ enum {
     /* From this dot on line 153 it compares 0. */
     LINE_153_COMPARES_0_DOT = 8,
 
-    /* The T-cycles of the CPU into its M-cycle at which a CGB's STAT interrupt
-     * gets what was written to STAT or LYC. */
+    /* The T-cycles of the CPU into its M-cycle at which the STAT interrupt gets
+     * what was written to LYC, and on a CGB to STAT too. */
     STAT_WRITE_LANDS_AFTER = 2,
 
     /* HBlank ends for the STAT interrupt this early in double speed, before a
@@ -647,10 +647,12 @@ static void ppu_update_stat_line_from(Ppu *ppu, unsigned dots_ago)
     if (line && !ppu->stat_line) {
         bool late = ppu_in_second_half(ppu, dots_ago);
 
-        /* On a DMG the pulse edge always falls late in its M-cycle, and LYC and
-         * VBlank never do. */
+        /* On a DMG LYC and VBlank never come late in their M-cycle. The pulse
+         * always does, but for line 0's, which comes with the line (gambatte's
+         * lyc153int_m2irq_late_retrigger_2). */
         if (!hardware_is_cgb(*ppu->hardware)) {
-            late = !lyc && !vblank && (!hblank || late);
+            late = !lyc && !vblank &&
+                   (hblank ? late : ppu->mode != PPU_MODE_OAM_SCAN);
         }
 
         ppu_request(ppu, INTERRUPT_LCD_STAT, late, dots_ago);
@@ -1192,6 +1194,25 @@ static bool ppu_write_lands_later(Ppu *ppu)
     return true;
 }
 
+/*
+ * In the M-cycle in which a line's comparison ends, a DMG's write to STAT or LYC
+ * finds the interrupt line as the comparison still held it, so what the write
+ * raises is no new rise (gambatte's m2enable/late_enable_after_lycint_2,
+ * lycEnable/ff45_enable_weirdpoint_3 and others). Gives whether the comparison
+ * holds the line. To be called before the write.
+ */
+static bool ppu_hold_line_for_write(Ppu *ppu)
+{
+    bool ending = ppu_lcd_on(ppu) && ppu->lyc_flag_over &&
+                  ppu->ly != PPU_LINES_PER_FRAME - 1 && ppu->lyc == ppu->ly;
+
+    if (ending && (ppu->stat & PPU_STAT_LYC_INTERRUPT) != 0) {
+        ppu->stat_line = true;
+    }
+
+    return ending || ppu->lyc_match;
+}
+
 static void ppu_write_stat(Ppu *ppu, uint8_t value)
 {
     bool later = ppu_write_lands_later(ppu);
@@ -1204,6 +1225,7 @@ static void ppu_write_stat(Ppu *ppu, uint8_t value)
      * (SameBoy, Core/sm83_cpu.c; 127 more of gambatte's ROMs pass without it).
      */
     if (!hardware_is_cgb(*ppu->hardware)) {
+        ppu_hold_line_for_write(ppu);
         ppu->stat = PPU_STAT_WRITE_MASK;
         ppu_update_stat_line(ppu);
     }
@@ -1217,19 +1239,24 @@ static void ppu_write_stat(Ppu *ppu, uint8_t value)
 
 static void ppu_write_lyc(Ppu *ppu, uint8_t value)
 {
-    bool later = ppu_write_lands_later(ppu);
-
-    ppu->lyc = value;
-
     if (!ppu_lcd_on(ppu)) {
+        ppu->lyc = value;
         return;
     }
 
-    ppu_update_lyc_flag(ppu);
-
-    if (!later) {
-        ppu_update_stat_line(ppu);
+    if (ppu_write_lands_later(ppu)) {
+        ppu->lyc = value;
+        ppu_update_lyc_flag(ppu);
+        return;
     }
+
+    /* On a DMG the flag has the new LYC at once, the interrupt in ppu_step(). */
+    bool match = ppu_hold_line_for_write(ppu);
+
+    ppu->write_landing = true;
+    ppu->lyc = value;
+    ppu_update_lyc_flag(ppu);
+    ppu->lyc_match = match;
 }
 
 void ppu_write(Ppu *ppu, uint16_t address, uint8_t value)
@@ -1477,6 +1504,10 @@ static void ppu_compare_new_line(Ppu *ppu)
         ppu_update_stat_line_from(ppu, dots_ago);
     }
 
+    if (!hardware_is_cgb(*ppu->hardware)) {
+        return;
+    }
+
     ppu_compare_lyc(ppu, last ? 0 : (uint8_t)(ppu->ly + 1));
     ppu_update_stat_line_from(ppu, dots_ago);
 
@@ -1494,9 +1525,7 @@ static void ppu_finish_line(Ppu *ppu)
         ppu_find_window_at_line_end(ppu);
     }
 
-    if (hardware_is_cgb(*ppu->hardware)) {
-        ppu_compare_new_line(ppu);
-    }
+    ppu_compare_new_line(ppu);
 
     ppu->ly++;
     ppu->scanned_sprites = 0;
@@ -1568,12 +1597,6 @@ static void ppu_announce_next_line(Ppu *ppu)
     ppu_update_stat_line_from(ppu, dots_ago);
 }
 
-static unsigned ppu_oam_pulse_end_dot(const Ppu *ppu)
-{
-    return hardware_is_cgb(*ppu->hardware) ? CGB_OAM_PULSE_END_DOT
-                                           : DMG_LINE_0_PULSE_END_DOT;
-}
-
 static void ppu_advance(Ppu *ppu, CpuCycles cycles, bool oam_held)
 {
     ppu_render_pending_line(ppu);
@@ -1592,8 +1615,7 @@ static void ppu_advance(Ppu *ppu, CpuCycles cycles, bool oam_held)
                 ppu_scan_oam(ppu, ppu->line_dot, true);
             }
 
-            if (ppu->oam_pulse &&
-                ppu->line_dot >= ppu_oam_pulse_end_dot(ppu)) {
+            if (ppu->oam_pulse && ppu->line_dot >= OAM_PULSE_END_DOT) {
                 ppu->oam_pulse = false;
                 ppu_update_stat_line(ppu);
             }
@@ -1700,12 +1722,42 @@ static void ppu_advance_comparing(Ppu *ppu, CpuCycles cycles, bool oam_held)
 }
 
 /*
+ * A DMG's STAT interrupt has a new LYC when it next compares, 2 dots after the
+ * write and before anything else that happens on that dot. So an old LYC that
+ * held the line lets go of it before an HBlank 2 dots after the write (gambatte's
+ * m0enable/lycdisable_ff45_3) but not before one a dot after it (..scx3_3). In the
+ * last M-cycle of a line that is the next line's own comparison, which comes after
+ * HBlank is over (miscmstatirq/lycwirq_trigger_m0_late_ly44_lyc45_4). STAT is not
+ * late: m0enable/lycdisable_ff41_scx3_2, with HBlank a dot after the write.
+ *
+ * Steps to right before that dot, and gives the cycles that are left.
+ */
+static CpuCycles ppu_land_dmg_lyc(Ppu *ppu, CpuCycles cycles, bool oam_held)
+{
+    CpuCycles before = STAT_WRITE_LANDS_AFTER - 1;
+
+    if (before > cycles) {
+        before = cycles;
+    }
+
+    ppu_advance(ppu, before, oam_held);
+    ppu->write_landing = false;
+
+    if (!ppu->lyc_flag_over) {
+        ppu->lyc_match = ppu->lyc_flag;
+        ppu_update_stat_line(ppu);
+    }
+
+    return (CpuCycles)(cycles - before);
+}
+
+/*
  * A CGB's STAT interrupt gets a write to STAT or LYC in the middle of its
  * M-cycle, and what happens on that dot goes by the old value. A new LYC then
  * waits for the next dot that is a multiple of 4. All of it is measured with the
  * dot of the write in gambatte's ROMs, checked on a CPU CGB C, at both speeds and
  * with the PPU at other dots of the M-cycle (lycEnable/, m0enable/, m1/ and
- * m2enable/). A DMG has the new values at once.
+ * m2enable/). A DMG has a new STAT at once; for LYC see ppu_land_dmg_lyc().
  */
 void ppu_step(Ppu *ppu, CpuCycles cycles)
 {
@@ -1718,7 +1770,9 @@ void ppu_step(Ppu *ppu, CpuCycles cycles)
         return;
     }
 
-    if (ppu->write_landing) {
+    if (ppu->write_landing && !hardware_is_cgb(*ppu->hardware)) {
+        cycles = ppu_land_dmg_lyc(ppu, cycles, oam_held);
+    } else if (ppu->write_landing) {
         CpuCycles lands = speed_real_cycles(ppu->speed->doubled,
                                             STAT_WRITE_LANDS_AFTER);
         uint8_t stat = ppu->stat;

@@ -748,8 +748,8 @@ static void test_stat_and_lyc_writes_land_later(void)
     }
 }
 
-/* The dot at which a new LYC that matches asks for the interrupt. A DMG has it
- * at once. The registers read as written on both. */
+/* The dot at which a new LYC that matches asks for the interrupt. The registers
+ * read as written at once. */
 static void test_new_lyc_waits_for_a_comparison(void)
 {
     static const struct {
@@ -758,7 +758,7 @@ static void test_new_lyc_waits_for_a_comparison(void)
         unsigned dot;
         unsigned requested_at;
     } cases[] = {
-        { HARDWARE_DMG, false, 50, 50 },
+        { HARDWARE_DMG, false, 50, 52 },
         { HARDWARE_CGB, false, 48, 52 }, { HARDWARE_CGB, false, 49, 52 },
         { HARDWARE_CGB, false, 50, 56 }, { HARDWARE_CGB, false, 51, 56 },
         { HARDWARE_CGB, true, 50, 52 }, { HARDWARE_CGB, true, 51, 56 }
@@ -775,10 +775,8 @@ static void test_new_lyc_waits_for_a_comparison(void)
         assert(ppu_read(&ppu, PPU_LYC_ADDRESS) == 5);
         assert((ppu_read(&ppu, PPU_STAT_ADDRESS) & PPU_STAT_LYC_FLAG) != 0);
 
-        if (cases[i].mode != HARDWARE_DMG) {
-            assert(!stat_requested());
-            ppu_step(&ppu, cases[i].doubled ? 2 : 4);
-        }
+        assert(!stat_requested());
+        ppu_step(&ppu, cases[i].doubled ? 2 : 4);
 
         while (ppu.line_dot < cases[i].requested_at) {
             assert(!stat_requested());
@@ -803,19 +801,149 @@ static void test_write_lands_in_a_short_step(void)
     assert(ppu.ly == 143 && ppu.line_dot == 455);
 }
 
-/* The pulse of line 0 lasts to dot 4 on a DMG: a write in its first M-cycle
- * still finds it. */
-static void test_line_0_pulse_on_a_dmg(void)
+/*
+ * On a DMG, whether a write to STAT or LYC in the M-cycles around a line's end,
+ * or what comes after it, raises the interrupt line. The dots are those the
+ * gambatte ROMs write at.
+ */
+static void test_dmg_writes_around_a_line_end(void)
 {
-    for (unsigned dot = 3; dot <= 4; dot++) {
+    enum {
+        LYC = PPU_STAT_LYC_INTERRUPT,
+        OAM = PPU_STAT_OAM_INTERRUPT,
+        VBLANK = PPU_STAT_VBLANK_INTERRUPT,
+        HBLANK = PPU_STAT_HBLANK_INTERRUPT
+    };
+    static const struct {
+        const char *name;
+        uint8_t stat;           /* before the write */
+        uint8_t lyc;
+        unsigned ly;            /* when the M-cycle of the write begins */
+        unsigned dot;
+        uint16_t address;
+        uint8_t value;
+        bool requested;
+    } cases[] = {
+        { "the pulse enabled while LYC holds", LYC, 5,
+          5, 450, PPU_STAT_ADDRESS, OAM, true },
+        { "the pulse enabled as LYC ends", LYC, 5,
+          5, 454, PPU_STAT_ADDRESS, OAM, false },
+        { "the pulse enabled with no LYC", LYC, 200,
+          5, 454, PPU_STAT_ADDRESS, OAM, true },
+        { "the pulse enabled with LYC not enabled", 0, 5,
+          5, 454, PPU_STAT_ADDRESS, OAM, true },
+        { "HBlank enabled as LYC = 143 ends", LYC, 143,
+          143, 454, PPU_STAT_ADDRESS, HBLANK, false },
+        { "VBlank enabled as LYC = 144 ends", LYC, 144,
+          144, 454, PPU_STAT_ADDRESS, VBLANK, false },
+        { "VBlank enabled after LYC = 144", LYC, 144,
+          145, 2, PPU_STAT_ADDRESS, VBLANK, true },
+
+        { "LYC moved on an M-cycle early", LYC, 5,
+          5, 450, PPU_LYC_ADDRESS, 6, true },
+        { "LYC moved on along with LY", LYC, 5,
+          5, 454, PPU_LYC_ADDRESS, 6, false },
+        { "LYC moved on an M-cycle late", LYC, 5,
+          6, 2, PPU_LYC_ADDRESS, 6, true },
+        { "LYC = 153 in its last M-cycle", LYC, 200,
+          153, 2, PPU_LYC_ADDRESS, 153, true },
+        { "LYC = 153 after it", LYC, 200,
+          153, 6, PPU_LYC_ADDRESS, 153, false },
+
+        /* The first of these writes what is there already. */
+        { "LYC on the line after HBlank", LYC | HBLANK, 6,
+          5, 450, PPU_LYC_ADDRESS, 6, true },
+        { "a new LYC on the line after HBlank", LYC | HBLANK, 200,
+          5, 454, PPU_LYC_ADDRESS, 6, true },
+        { "LYC on the line after HBlank and the pulse", LYC | HBLANK | OAM, 6,
+          5, 450, PPU_LYC_ADDRESS, 6, false },
+        { "LYC = 144 after HBlank", LYC | HBLANK, 144,
+          143, 450, PPU_LYC_ADDRESS, 144, false },
+        { "LYC disabled after it took over from HBlank", LYC | HBLANK, 6,
+          6, 2, PPU_STAT_ADDRESS, 0, true },
+
+        { "line 0's pulse enabled before it", 0, 200,
+          153, 454, PPU_STAT_ADDRESS, OAM, true },
+        { "line 0's pulse enabled in its M-cycle", 0, 200,
+          0, 2, PPU_STAT_ADDRESS, OAM, false }
+    };
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        bool early = cases[i].dot < 100;
+
+        begin(HARDWARE_DMG, false);
+        write(PPU_LYC_ADDRESS, cases[i].lyc);
+        write(PPU_STAT_ADDRESS, cases[i].stat);
+        write(PPU_LCDC_ADDRESS, LCD | BG_ON);
+        run_to(cases[i].ly == 0 ? 153 : cases[i].ly - early, 440);
+        interrupts.interrupt_flag = 0;
+        run_to(cases[i].ly, cases[i].dot);
+        write(cases[i].address, cases[i].value);
+
+        for (unsigned dots = 0; dots < 8; dots += 4) {
+            ppu_step(&ppu, 4);
+        }
+
+        if (stat_requested() != cases[i].requested) {
+            fprintf(stderr, "%s: requested %d\n", cases[i].name,
+                    stat_requested());
+            assert(false);
+        }
+    }
+}
+
+/* On a DMG HBlank takes over the line from an LYC that is written over a dot
+ * before it begins, but not 2 dots before, and not from one disabled in STAT. */
+static void test_dmg_lyc_lands_before_hblank(void)
+{
+    static const struct {
+        uint16_t address;
+        uint8_t value;
+        unsigned lead;
+        bool requested;
+    } cases[] = {
+        { PPU_LYC_ADDRESS, 200, 3, true },
+        { PPU_LYC_ADDRESS, 200, 2, true },
+        { PPU_LYC_ADDRESS, 200, 1, false },
+        { PPU_LYC_ADDRESS, 200, 0, false },
+        { PPU_STAT_ADDRESS, PPU_STAT_HBLANK_INTERRUPT, 1, true },
+        { PPU_STAT_ADDRESS, PPU_STAT_HBLANK_INTERRUPT, 0, false }
+    };
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        begin(HARDWARE_DMG, false);
+        write(PPU_LYC_ADDRESS, 5);
+        write(PPU_STAT_ADDRESS,
+              PPU_STAT_LYC_INTERRUPT | PPU_STAT_HBLANK_INTERRUPT);
+        write(PPU_LCDC_ADDRESS, LCD | BG_ON);
+        run_to(5, 100);
+        interrupts.interrupt_flag = 0;
+        run_to(5, ppu.hblank_interrupt_dot - cases[i].lead);
+        write(cases[i].address, cases[i].value);
+        ppu_step(&ppu, 4);
+        assert(stat_requested() == cases[i].requested);
+    }
+}
+
+/* On a DMG the pulse comes late in its M-cycle, which a CPU in HALT notices,
+ * but not line 0's. */
+static void test_dmg_pulse_is_late_but_on_line_0(void)
+{
+    for (unsigned ly = 0; ly <= 5; ly += 5) {
         begin(HARDWARE_DMG, false);
         write(PPU_LYC_ADDRESS, 200);
-        write(PPU_LCDC_ADDRESS, LCD | BG_ON);
-        run_to(153, 440);
-        run_to(0, dot);
-        interrupts.interrupt_flag = 0;
         write(PPU_STAT_ADDRESS, PPU_STAT_OAM_INTERRUPT);
-        assert(stat_requested() == (dot < 4));
+        write(PPU_LCDC_ADDRESS, LCD | BG_ON);
+        run_to(ly == 0 ? 153 : ly - 1, 450);
+        interrupts.interrupt_flag = 0;
+        interrupts.late = 0;
+
+        while (!stat_requested()) {
+            ppu_step(&ppu, 1);
+        }
+
+        assert(ppu.line_dot == (ly == 0 ? 0 : 454));
+        assert((interrupts.late != 0) == (ly != 0));
     }
 }
 
@@ -924,7 +1052,9 @@ int main(void)
     test_stat_and_lyc_writes_land_later();
     test_new_lyc_waits_for_a_comparison();
     test_write_lands_in_a_short_step();
-    test_line_0_pulse_on_a_dmg();
+    test_dmg_writes_around_a_line_end();
+    test_dmg_lyc_lands_before_hblank();
+    test_dmg_pulse_is_late_but_on_line_0();
     test_stat_write_with_the_lcd_off();
     test_boot_phase_does_not_match();
     test_halt_notices_a_request_later();
