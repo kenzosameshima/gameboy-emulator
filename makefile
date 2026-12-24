@@ -56,6 +56,7 @@ BUILD = build
 # tools and every test.
 CORE_SRC = src/emulator.c \
 	       src/emulator_boot_cgb.c \
+	       src/emulator_link.c \
 	       src/emulator_state.c \
 	       src/state_io.c \
 	       src/cpu.c \
