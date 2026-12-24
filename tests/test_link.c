@@ -1,0 +1,825 @@
+/*
+ * The link between two copies of the front end, over the loopback interface:
+ * two of them in one process that take turns, and one against a partner made
+ * of a bare socket, which can say anything.
+ */
+
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 200809L
+#endif
+
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+typedef SOCKET Socket;
+#define close_socket closesocket
+#else
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <time.h>
+#include <unistd.h>
+typedef int Socket;
+#define close_socket close
+#endif
+
+#include "../frontend/link.h"
+#include "../src/emulator_internal.h"
+#include "link_rom.h"
+#include "test_util.h"
+
+static const char *rom_path = "test_link.gb";
+
+/* The links' clock: real time, plus what a test lets pass. */
+static uint32_t skipped_ms;
+
+static uint32_t real_ms(void)
+{
+#ifdef _WIN32
+    return (uint32_t)GetTickCount();
+#else
+    struct timespec now;
+
+    assert(clock_gettime(CLOCK_MONOTONIC, &now) == 0);
+    return (uint32_t)((uint64_t)now.tv_sec * 1000 +
+                      (uint64_t)now.tv_nsec / 1000000);
+#endif
+}
+
+static uint32_t test_clock(void)
+{
+    return real_ms() + skipped_ms;
+}
+
+static Emulator *boot_rom(const uint8_t *rom, EmulatorModel model)
+{
+    Emulator *emulator = emulator_create();
+
+    assert(emulator != NULL);
+    emulator_set_model(emulator, model);
+    test_write_file(rom_path, rom, LINK_ROM_SIZE);
+    assert(emulator_load_rom(emulator, rom_path) == EMULATOR_OK);
+    assert(remove(rom_path) == 0);
+
+    return emulator;
+}
+
+static Emulator *boot(LinkRom kind, EmulatorModel model)
+{
+    static uint8_t rom[LINK_ROM_SIZE];
+
+    link_rom_build(rom, kind);
+
+    return boot_rom(rom, model);
+}
+
+/* A machine that leaves the port to the test. */
+static Emulator *boot_idle(void)
+{
+    static uint8_t rom[LINK_ROM_SIZE];
+
+    rom[0x0100] = 0x18;     /* spin */
+    rom[0x0101] = 0xFE;
+
+    return boot_rom(rom, EMULATOR_MODEL_DMG);
+}
+
+static Link *open_link(LinkRole role, const char *address, Emulator *emulator)
+{
+    char error[256] = "";
+    Link *link = link_open(role, address, emulator, test_clock, error,
+                           sizeof(error));
+
+    if (link == NULL) {
+        fprintf(stderr, "link_open: %s\n", error);
+    }
+    assert(link != NULL);
+
+    return link;
+}
+
+static Link *connect_to(const Link *listener, Emulator *emulator)
+{
+    char address[32];
+
+    snprintf(address, sizeof(address), "127.0.0.1:%u", link_port(listener));
+
+    return open_link(LINK_CONNECT, address, emulator);
+}
+
+static bool step_frame(Link *link, uint32_t wait_ms)
+{
+    EmulatorStatus status = EMULATOR_ERROR_NO_ROM;
+    bool done = link_run_frame(link, wait_ms, &status);
+
+    assert(!done || status == EMULATOR_OK);
+
+    return done;
+}
+
+static void settle(Link *a, Link *b)
+{
+    uint32_t start = real_ms();
+
+    while (!link_is_up(a) || !link_is_up(b)) {
+        link_idle(a);
+        link_idle(b);
+        assert(real_ms() - start < 5000);
+    }
+}
+
+/* Both games swap their bytes and get them right, on every kind of clock. The
+ * consoles stay close together all the while. */
+static void test_games(void)
+{
+    static const struct {
+        LinkRom listener;
+        LinkRom connector;
+        EmulatorModel models[2];
+    } pairs[] = {
+        { { .internal_clock = true }, { .cgb = false },
+          { EMULATOR_MODEL_DMG, EMULATOR_MODEL_DMG } },
+        { { .cgb = false }, { .internal_clock = true },
+          { EMULATOR_MODEL_DMG, EMULATOR_MODEL_CGB } },
+        { { .internal_clock = true, .cgb = true, .double_speed = true },
+          { .cgb = false }, { EMULATOR_MODEL_CGB, EMULATOR_MODEL_DMG } },
+        { { .internal_clock = true, .cgb = true, .fast_clock = true },
+          { .cgb = true }, { EMULATOR_MODEL_CGB, EMULATOR_MODEL_CGB } },
+        { { .cgb = true, .double_speed = true },
+          { .internal_clock = true, .cgb = true, .fast_clock = true,
+            .double_speed = true },
+          { EMULATOR_MODEL_CGB, EMULATOR_MODEL_CGB } }
+    };
+
+    for (size_t i = 0; i < sizeof(pairs) / sizeof(pairs[0]); i++) {
+        Emulator *a = boot(pairs[i].listener, pairs[i].models[0]);
+        Emulator *b = boot(pairs[i].connector, pairs[i].models[1]);
+        Link *listener = open_link(LINK_LISTEN, "0", a);
+        Link *connector = connect_to(listener, b);
+
+        settle(listener, connector);
+
+        uint64_t start_a = emulator_cycles(a);
+        uint64_t start_b = emulator_cycles(b);
+        unsigned frames_a = 0;
+        unsigned frames_b = 0;
+
+        while (frames_a < 40 || frames_b < 40) {
+            frames_a += step_frame(listener, 0);
+            frames_b += step_frame(connector, 0);
+
+            /* A transfer's length and a few steps; the fast clock moves the
+             * two apart a little with each byte. */
+            if (!pairs[i].listener.fast_clock &&
+                !pairs[i].connector.fast_clock) {
+                int64_t apart = (int64_t)(emulator_cycles(a) - start_a) -
+                                (int64_t)(emulator_cycles(b) - start_b);
+
+                assert(apart < 4200 && apart > -4200);
+            }
+        }
+
+        assert(link_rom_passed(a->cartridge.ram,
+                               pairs[i].listener.internal_clock));
+        assert(link_rom_passed(b->cartridge.ram,
+                               pairs[i].connector.internal_clock));
+
+        link_close(connector);
+        link_close(listener);
+        assert(a->serial.link == NULL && a->serial.output == NULL);
+        emulator_destroy(a);
+        emulator_destroy(b);
+    }
+}
+
+/* With the usual clock both games end a transfer at the same moment. */
+static void test_transfer_ends_together(void)
+{
+    Emulator *a = boot_idle();
+    Emulator *b = boot_idle();
+    Link *listener = open_link(LINK_LISTEN, "0", a);
+    Link *connector = connect_to(listener, b);
+
+    settle(listener, connector);
+
+    uint64_t start_a = emulator_cycles(a);
+    uint64_t start_b = emulator_cycles(b);
+
+    for (unsigned i = 0; i < 100; i++) {
+        step_frame(listener, 0);
+        step_frame(connector, 0);
+    }
+
+    bus_write(&b->bus, SERIAL_SB_ADDRESS, 0x9C);
+    bus_write(&b->bus, SERIAL_SC_ADDRESS, 0x80);
+    bus_write(&a->bus, SERIAL_SB_ADDRESS, 0x36);
+    bus_write(&a->bus, SERIAL_SC_ADDRESS, 0x81);
+
+    uint64_t end = emulator_cycles(a) - start_a +
+                   emulator_transfer_cycles_left(a);
+
+    a->interrupts.interrupt_flag = b->interrupts.interrupt_flag = 0;
+
+    /* The partner ends first, within a step of the time. */
+    while ((b->interrupts.interrupt_flag & INTERRUPT_SERIAL) == 0) {
+        assert((a->interrupts.interrupt_flag & INTERRUPT_SERIAL) == 0);
+        step_frame(listener, 0);
+        step_frame(connector, 0);
+    }
+    assert(serial_read(&b->serial, SERIAL_SB_ADDRESS) == 0x36);
+    assert(emulator_cycles(b) - start_b >= end);
+    assert(emulator_cycles(b) - start_b < end + 24);
+
+    while ((a->interrupts.interrupt_flag & INTERRUPT_SERIAL) == 0) {
+        step_frame(listener, 0);
+        step_frame(connector, 0);
+    }
+    assert(serial_read(&a->serial, SERIAL_SB_ADDRESS) == 0x9C);
+
+    link_close(connector);
+    link_close(listener);
+    emulator_destroy(a);
+    emulator_destroy(b);
+}
+
+/* Two games that both take the internal clock do not wait for each other
+ * forever, and each reads ones as in the core. */
+static void test_both_internal_clocks(void)
+{
+    LinkRom clock = { .internal_clock = true };
+    Emulator *a = boot(clock, EMULATOR_MODEL_DMG);
+    Emulator *b = boot(clock, EMULATOR_MODEL_DMG);
+    Link *listener = open_link(LINK_LISTEN, "0", a);
+    Link *connector = connect_to(listener, b);
+    unsigned frames[2] = { 0, 0 };
+
+    settle(listener, connector);
+
+    while (frames[0] < 10 || frames[1] < 10) {
+        frames[0] += step_frame(listener, 0);
+        frames[1] += step_frame(connector, 0);
+    }
+    assert(link_is_up(listener) && link_is_up(connector));
+
+    link_close(connector);
+    link_close(listener);
+    emulator_destroy(a);
+    emulator_destroy(b);
+}
+
+/* A partner that pauses holds this side, without holding its caller; one that
+ * leaves lets it go on alone, and may come back. */
+static void test_pause_and_return(void)
+{
+    LinkRom clock = { .internal_clock = true };
+    LinkRom other = { .internal_clock = false };
+    Emulator *a = boot(clock, EMULATOR_MODEL_DMG);
+    Emulator *b = boot(other, EMULATOR_MODEL_DMG);
+    Link *listener = open_link(LINK_LISTEN, "0", a);
+    Link *connector = connect_to(listener, b);
+
+    settle(listener, connector);
+
+    for (unsigned frames = 0; frames < 3;) {
+        frames += step_frame(listener, 0);
+        step_frame(connector, 0);
+    }
+
+    /* 30 seconds, which is not silence: a pause sends signs of life. */
+    uint64_t before = emulator_cycles(a);
+
+    for (unsigned i = 0; i < 60; i++) {
+        skipped_ms += 500;
+        step_frame(listener, 0);
+        link_idle(connector);
+    }
+    assert(link_is_up(listener) && link_is_up(connector));
+    assert(emulator_cycles(a) - before < 3 * 70224);
+
+    uint32_t start = real_ms();
+
+    assert(!step_frame(listener, 20));
+    assert(real_ms() - start < 1000);
+
+    /* Gone, in the middle of whatever it was doing. */
+    link_close(connector);
+    for (unsigned frames = 0; frames < 3;) {
+        frames += step_frame(listener, 10);
+    }
+    assert(!link_is_up(listener));
+
+    /* Back, with a game that starts over; the other one does, too. */
+    skipped_ms += LINK_RETRY_MS;
+    emulator_destroy(b);
+    b = boot(other, EMULATOR_MODEL_DMG);
+    connector = connect_to(listener, b);
+    link_close(listener);
+    emulator_destroy(a);
+
+    /* And a listener that comes after its partner. */
+    char address[16];
+    LinkRom late = { .internal_clock = true };
+
+    snprintf(address, sizeof(address), "%u", link_port(connector));
+    for (unsigned i = 0; i < 5; i++) {
+        step_frame(connector, 0);
+        skipped_ms += LINK_RETRY_MS;
+    }
+    assert(!link_is_up(connector));
+    a = boot(late, EMULATOR_MODEL_DMG);
+    listener = open_link(LINK_LISTEN, address, a);
+    skipped_ms += LINK_RETRY_MS;
+    settle(listener, connector);
+
+    for (unsigned frames = 0; frames < 40;) {
+        frames += step_frame(listener, 0);
+        step_frame(connector, 0);
+    }
+    assert(link_rom_passed(a->cartridge.ram, true));
+
+    link_close(connector);
+    link_close(listener);
+    emulator_destroy(a);
+    emulator_destroy(b);
+}
+
+/* A load in the middle of it all leaves both sides running. */
+static void test_state_loaded_while_linked(void)
+{
+    static const char *state = "test_link.state";
+    LinkRom clock = { .internal_clock = true };
+    LinkRom other = { .internal_clock = false };
+    Emulator *a = boot(clock, EMULATOR_MODEL_DMG);
+    Emulator *b = boot(other, EMULATOR_MODEL_DMG);
+    Link *listener = open_link(LINK_LISTEN, "0", a);
+    Link *connector = connect_to(listener, b);
+
+    settle(listener, connector);
+
+    for (unsigned turn = 0; turn < 2000; turn++) {
+        step_frame(listener, 0);
+
+        if (turn % 100 == 50) {
+            assert(emulator_save_state(a, state) == EMULATOR_OK);
+        } else if (turn % 100 == 83) {
+            assert(emulator_load_state(a, state) == EMULATOR_OK);
+            link_machine_changed(listener);
+        }
+
+        step_frame(connector, 0);
+    }
+    assert(link_is_up(listener) && link_is_up(connector));
+    assert(remove(state) == 0);
+
+    /* Loaded where a transfer of the state waits for no answer. */
+    unsigned frames = 0;
+
+    for (unsigned turn = 0; turn < 100000 && frames < 5; turn++) {
+        frames += step_frame(listener, 0);
+        step_frame(connector, 0);
+    }
+    assert(frames == 5);
+
+    link_close(connector);
+    link_close(listener);
+    emulator_destroy(a);
+    emulator_destroy(b);
+}
+
+/* ---- One side against a bare socket ---- */
+
+typedef struct Message {
+    uint8_t bytes[LINK_MESSAGE_SIZE];
+} Message;
+
+static Message message(uint8_t type, uint8_t byte, uint64_t time)
+{
+    Message out = { .bytes = { type, byte } };
+
+    for (unsigned i = 0; i < 8; i++) {
+        out.bytes[8 + i] = (uint8_t)(time >> (8 * i));
+    }
+
+    return out;
+}
+
+/* From the side that connects. */
+static Message hello(void)
+{
+    Message out = message(LINK_MESSAGE_HELLO, LINK_VERSION, 2);
+
+    memcpy(out.bytes + 2, "GBLINK", 6);
+
+    return out;
+}
+
+static Socket dial(const Link *listener)
+{
+    struct sockaddr_in address = { .sin_family = AF_INET };
+    Socket raw = socket(AF_INET, SOCK_STREAM, 0);
+
+    address.sin_port = htons((uint16_t)link_port(listener));
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    assert(connect(raw, (const struct sockaddr *)&address,
+                   sizeof(address)) == 0);
+
+    return raw;
+}
+
+static void send_raw(Socket raw, const void *data, size_t size)
+{
+#ifdef _WIN32
+    assert(send(raw, data, (int)size, 0) == (int)size);
+#else
+    assert(send(raw, data, size, MSG_NOSIGNAL) == (ssize_t)size);
+#endif
+}
+
+static void send_message(Socket raw, Message out)
+{
+    send_raw(raw, out.bytes, sizeof(out.bytes));
+}
+
+static Message receive_message(Socket raw)
+{
+    Message in;
+
+#ifdef _WIN32
+    assert(recv(raw, (char *)in.bytes, sizeof(in.bytes), MSG_WAITALL) ==
+           (int)sizeof(in.bytes));
+#else
+    assert(recv(raw, in.bytes, sizeof(in.bytes), MSG_WAITALL) ==
+           (ssize_t)sizeof(in.bytes));
+#endif
+
+    return in;
+}
+
+/* Runs the link for long enough to have read what was sent on loopback. */
+static void turns(Link *link)
+{
+    for (unsigned i = 0; i < 5; i++) {
+        step_frame(link, 5);
+    }
+}
+
+typedef struct Fixture {
+    Emulator *emulator;
+    Link *link;
+} Fixture;
+
+static Fixture listen_alone(void)
+{
+    Fixture out;
+
+    out.emulator = boot_idle();
+    out.link = open_link(LINK_LISTEN, "0", out.emulator);
+
+    return out;
+}
+
+static void discard(Fixture fixture)
+{
+    link_close(fixture.link);
+    emulator_destroy(fixture.emulator);
+}
+
+static void test_bad_greetings(void)
+{
+    Fixture side = listen_alone();
+    Message bad[7];
+
+    for (size_t i = 0; i < 7; i++) {
+        bad[i] = hello();
+    }
+    bad[0].bytes[0] = LINK_MESSAGE_PROMISE;
+    bad[1].bytes[1] = LINK_VERSION + 1;
+    bad[2].bytes[2] = 'g';
+    bad[3].bytes[8] = 1;            /* another listener */
+    bad[4].bytes[15] = 1;
+    memset(bad[5].bytes, 0, sizeof(bad[5].bytes));
+    memcpy(bad[6].bytes, "GET / HTTP/1.1\r\n", 16);
+
+    for (size_t i = 0; i < 7; i++) {
+        Socket raw = dial(side.link);
+
+        send_message(raw, bad[i]);
+        turns(side.link);
+        assert(!link_is_up(side.link));
+        close_socket(raw);
+        turns(side.link);
+    }
+
+    /* Half a greeting, then the other half. */
+    Socket raw = dial(side.link);
+    Message good = hello();
+
+    send_raw(raw, good.bytes, 7);
+    turns(side.link);
+    assert(!link_is_up(side.link));
+    send_raw(raw, good.bytes + 7, sizeof(good.bytes) - 7);
+    turns(side.link);
+    assert(link_is_up(side.link));
+    assert(memcmp(receive_message(raw).bytes, "\x01\x01GBLINK\x01", 9) == 0);
+    close_socket(raw);
+
+    /* Half of one, and gone. */
+    turns(side.link);
+    raw = dial(side.link);
+    send_raw(raw, good.bytes, 7);
+    close_socket(raw);
+    turns(side.link);
+    assert(!link_is_up(side.link));
+
+    /* One that says nothing keeps nobody out for long. */
+    raw = dial(side.link);
+    turns(side.link);
+    skipped_ms += LINK_GREETING_MS;
+    turns(side.link);
+    Socket second = dial(side.link);
+    send_message(second, good);
+    turns(side.link);
+    assert(link_is_up(side.link));
+
+    /* And a third is turned away while there is a partner. */
+    Socket third = dial(side.link);
+    char byte;
+
+    turns(side.link);
+    assert(recv(third, &byte, 1, 0) <= 0);
+    assert(link_is_up(side.link));
+
+    close_socket(third);
+    close_socket(second);
+    close_socket(raw);
+    discard(side);
+}
+
+/* Messages that no partner sends end the connection, and nothing else. */
+static void test_hostile_messages(void)
+{
+    const uint64_t much = UINT64_MAX;
+    Message padded = message(LINK_MESSAGE_PROMISE, 0, 5000);
+
+    padded.bytes[5] = 1;
+
+    const struct {
+        Message messages[2];
+        size_t count;
+        bool stays;
+    } cases[] = {
+        { { message(0, 0, 0) }, 1, false },
+        { { message(5, 0, 0) }, 1, false },
+        { { message(0xFF, 0xFF, much) }, 1, false },
+        { { padded }, 1, false },
+        { { hello() }, 1, false },
+        { { message(LINK_MESSAGE_PROMISE, 1, 5000) }, 1, false },
+        { { message(LINK_MESSAGE_PROMISE, 0, much) }, 1, false },
+        { { message(LINK_MESSAGE_BYTE, 0, much) }, 1, false },
+        { { message(LINK_MESSAGE_ANSWER, 0, 0) }, 1, false },
+        { { message(LINK_MESSAGE_BYTE, 1, 900000),
+            message(LINK_MESSAGE_BYTE, 2, 900000) }, 2, false },
+        /* Strange, but it can be lived with. */
+        { { message(LINK_MESSAGE_PROMISE, 0, 5000),
+            message(LINK_MESSAGE_PROMISE, 0, 0) }, 2, true },
+        { { message(LINK_MESSAGE_BYTE, 1, 0) }, 1, true }
+    };
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        Fixture side = listen_alone();
+        Socket raw = dial(side.link);
+
+        send_message(raw, hello());
+        turns(side.link);
+        assert(link_is_up(side.link));
+
+        for (size_t j = 0; j < cases[i].count; j++) {
+            send_message(raw, cases[i].messages[j]);
+        }
+        turns(side.link);
+        assert(link_is_up(side.link) == cases[i].stays);
+        close_socket(raw);
+        turns(side.link);
+        assert(!link_is_up(side.link));
+        assert(step_frame(side.link, 0));
+        discard(side);
+    }
+}
+
+/* Random bytes, after a good greeting and without one. */
+static void test_noise(void)
+{
+    Fixture side = listen_alone();
+    uint32_t seed = 12345;
+
+    for (unsigned round = 0; round < 200; round++) {
+        Socket raw = dial(side.link);
+        uint8_t noise[96];
+
+        for (size_t i = 0; i < sizeof(noise); i++) {
+            seed = seed * 1664525u + 1013904223u;
+            noise[i] = (uint8_t)(seed >> 24);
+        }
+        if (round % 2 != 0) {
+            send_message(raw, hello());
+            noise[0] = (uint8_t)(1 + noise[0] % 4);
+            memset(noise + 2, 0, 6);
+            noise[15] = 0;
+        }
+        send_raw(raw, noise, 1 + seed % sizeof(noise));
+        step_frame(side.link, 1);
+        step_frame(side.link, 1);
+        close_socket(raw);
+    }
+
+    turns(side.link);
+    assert(!link_is_up(side.link));
+    discard(side);
+}
+
+/* The other side plays by hand: the answer is the byte that waits, at the time
+ * asked for, and no promise is passed. */
+static void test_protocol_by_hand(void)
+{
+    Fixture side = listen_alone();
+    Emulator *emulator = side.emulator;
+    Socket raw = dial(side.link);
+
+    send_message(raw, hello());
+
+    while (!link_is_up(side.link)) {
+        link_idle(side.link);
+    }
+    receive_message(raw);
+
+    uint64_t start = emulator_cycles(emulator);
+
+    /* No word yet: 1920 T-cycles are free, as one is promised in turn. */
+    assert(!step_frame(side.link, 0));
+    uint64_t now = emulator_cycles(emulator) - start;
+    assert(now >= 1920 && now < 1920 + 24);
+
+    send_message(raw, message(LINK_MESSAGE_PROMISE, 0, 10000));
+    assert(!step_frame(side.link, 20));
+    now = emulator_cycles(emulator) - start;
+    assert(now >= 10000 && now < 10000 + 24);
+
+    /* A transfer that ends at 12000. */
+    bus_write(&emulator->bus, SERIAL_SB_ADDRESS, 0xB7);
+    bus_write(&emulator->bus, SERIAL_SC_ADDRESS, 0x80);
+    send_message(raw, message(LINK_MESSAGE_BYTE, 0x4D, 12000));
+    assert(!step_frame(side.link, 20));
+    now = emulator_cycles(emulator) - start;
+    assert(now >= 12000 && now < 12000 + 24);
+
+    uint64_t promised = 0;
+    Message in;
+
+    for (;;) {
+        in = receive_message(raw);
+        if (in.bytes[0] != LINK_MESSAGE_PROMISE) {
+            break;
+        }
+
+        uint64_t time = 0;
+
+        for (unsigned i = 0; i < 8; i++) {
+            time |= (uint64_t)in.bytes[8 + i] << (8 * i);
+        }
+        assert(time > promised);
+        promised = time;
+    }
+    assert(in.bytes[0] == LINK_MESSAGE_ANSWER && in.bytes[1] == 0xB7);
+    assert(promised <= 12000 + 24 + 1920);
+
+    /* This side's own transfer: it stops until the answer comes. */
+    bus_write(&emulator->bus, SERIAL_SB_ADDRESS, 0x21);
+    bus_write(&emulator->bus, SERIAL_SC_ADDRESS, 0x81);
+    send_message(raw, message(LINK_MESSAGE_PROMISE, 0, 1000000));
+    assert(!step_frame(side.link, 20));
+    assert(emulator_transfer_cycles_left(emulator) > 3800);
+
+    do {
+        in = receive_message(raw);
+    } while (in.bytes[0] == LINK_MESSAGE_PROMISE);
+    assert(in.bytes[0] == LINK_MESSAGE_BYTE && in.bytes[1] == 0x21);
+
+    send_message(raw, message(LINK_MESSAGE_ANSWER, 0xE6, 0));
+    while (!step_frame(side.link, 20)) {
+    }
+    assert(emulator_transfer_cycles_left(emulator) == 0);
+    assert(serial_read(&emulator->serial, SERIAL_SB_ADDRESS) == 0xE6);
+    close_socket(raw);
+    discard(side);
+}
+
+/* The game waits for a partner that is there but silent, the caller does not,
+ * and after ten seconds the partner is given up. */
+static void test_silent_partner(void)
+{
+    Fixture side = listen_alone();
+    Socket raw = dial(side.link);
+
+    send_message(raw, hello());
+    turns(side.link);
+    assert(link_is_up(side.link));
+
+    uint32_t start = real_ms();
+
+    for (unsigned i = 0; i < 10; i++) {
+        assert(!step_frame(side.link, 10));
+    }
+    assert(real_ms() - start >= 50 && real_ms() - start < 2000);
+
+    skipped_ms += LINK_SILENCE_MS;
+    turns(side.link);
+    assert(!link_is_up(side.link));
+    assert(step_frame(side.link, 0));
+
+    close_socket(raw);
+    discard(side);
+}
+
+/* A partner that floods, or feeds one T-cycle at a time, cannot keep a call. */
+static void test_calls_stay_short(void)
+{
+    Fixture side = listen_alone();
+    Socket raw = dial(side.link);
+
+    send_message(raw, hello());
+    for (uint64_t i = 0; i < 4000; i++) {
+        send_message(raw, message(LINK_MESSAGE_PROMISE, 0, 1920 + i));
+    }
+
+    uint32_t start = real_ms();
+
+    for (unsigned i = 0; i < 20; i++) {
+        step_frame(side.link, 5);
+    }
+    assert(link_is_up(side.link));
+    assert(real_ms() - start < 2000);
+    close_socket(raw);
+    discard(side);
+}
+
+static void test_addresses(void)
+{
+    static const char *const bad[] = {
+        "", ":", "host", "65536", "-1", "12x", " 12", "1.2.3.4:", ":12",
+        "127.0.0.1:99999", "4294967297"
+    };
+    LinkRom kind = { .internal_clock = false };
+    Emulator *emulator = boot(kind, EMULATOR_MODEL_DMG);
+    char error[256];
+
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        error[0] = '\0';
+        assert(link_open(LINK_LISTEN, bad[i], emulator, test_clock, error,
+                         sizeof(error)) == NULL);
+        assert(error[0] != '\0');
+    }
+
+    /* A name is no address to listen on, and nobody connects to port 0. */
+    assert(link_open(LINK_LISTEN, "localhost:0", emulator, test_clock, error,
+                     sizeof(error)) == NULL);
+    assert(link_open(LINK_CONNECT, "0", emulator, test_clock, error,
+                     sizeof(error)) == NULL);
+
+    Link *first = open_link(LINK_LISTEN, "127.0.0.1:0", emulator);
+    char taken[16];
+
+    assert(link_port(first) != 0);
+    snprintf(taken, sizeof(taken), "%u", link_port(first));
+    error[0] = '\0';
+    assert(link_open(LINK_LISTEN, taken, emulator, test_clock, error,
+                     sizeof(error)) == NULL);
+    assert(error[0] != '\0');
+    link_close(first);
+    link_close(NULL);
+    emulator_destroy(emulator);
+}
+
+int main(void)
+{
+    test_addresses();
+    test_games();
+    test_transfer_ends_together();
+    test_both_internal_clocks();
+    test_pause_and_return();
+    test_state_loaded_while_linked();
+    test_bad_greetings();
+    test_hostile_messages();
+    test_noise();
+    test_protocol_by_hand();
+    test_silent_partner();
+    test_calls_stay_short();
+
+    printf("Link tests passed!\n");
+
+    return 0;
+}

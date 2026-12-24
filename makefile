@@ -100,9 +100,16 @@ SDL_FRONTEND = $(BUILD)/gameboy-sdl$(EXE)
 SDL_CFLAGS := $(shell pkg-config --cflags sdl2 2>/dev/null | sed "s/-I/-isystem /g")
 SDL_LIBS := $(shell pkg-config --libs sdl2 2>/dev/null)
 
+# The link cable over TCP, of the front end but without SDL.
+LINK_OBJ = $(BUILD)/frontend/link.o
+ifeq ($(OS),Windows_NT)
+LINK_LIBS = -lws2_32
+endif
+
 # The front-end tests require SDL headers and linking.
 SDL_TEST_SRC = tests/test_sdl_audio.c tests/test_sdl_input.c \
-	       tests/test_sdl_state.c tests/test_sdl_model.c
+	       tests/test_sdl_state.c tests/test_sdl_model.c \
+	       tests/test_sdl_link.c
 TEST_SRC = $(filter-out $(SDL_TEST_SRC),$(wildcard tests/test_*.c))
 ifneq ($(SDL_LIBS),)
 TEST_SRC += $(SDL_TEST_SRC)
@@ -113,7 +120,7 @@ ALL_OBJ = $(CORE_OBJ) \
 	      $(BUILD)/src/main.o \
 	      $(BUILD)/tools/rom_test.o \
 	      $(BUILD)/tools/frame_dump.o 	      $(BUILD)/tools/screen_test.o 	      $(BUILD)/tools/png_read.o \
-	      $(BUILD)/frontend/sdl_main.o \
+	      $(BUILD)/frontend/sdl_main.o $(LINK_OBJ) \
 	      $(TEST_SRC:%.c=$(BUILD)/%.o)
 
 # Test ROMs that run headless and report through the serial port.
@@ -152,15 +159,21 @@ $(SCREEN_TEST): $(BUILD)/tools/screen_test.o $(BUILD)/tools/png_read.o $(CORE_LI
 
 
 $(SDL_TEST_SRC:%.c=$(BUILD)/%.o): CPPFLAGS += $(SDL_CFLAGS)
-$(SDL_TEST_SRC:%.c=$(BUILD)/%$(EXE)): $(BUILD)/%$(EXE): $(BUILD)/%.o $(CORE_LIB) $(WIN_RES)
-	$(CC) $(LDFLAGS) $^ $(SDL_LIBS) -o $@
+$(SDL_TEST_SRC:%.c=$(BUILD)/%$(EXE)): $(BUILD)/%$(EXE): $(BUILD)/%.o $(LINK_OBJ) $(CORE_LIB) $(WIN_RES)
+	$(CC) $(LDFLAGS) $^ $(SDL_LIBS) $(LINK_LIBS) -o $@
+
+# This one runs two copies of the program.
+$(BUILD)/tests/test_sdl_link$(EXE): | $(SDL_FRONTEND)
+
+$(BUILD)/tests/test_link$(EXE): $(BUILD)/tests/test_link.o $(LINK_OBJ) $(CORE_LIB) $(WIN_RES)
+	$(CC) $(LDFLAGS) $^ $(LINK_LIBS) -o $@
 
 # SDL include flags apply to the front end only.
 $(BUILD)/frontend/sdl_main.o: CPPFLAGS += $(SDL_CFLAGS)
 
 
-$(SDL_FRONTEND): $(BUILD)/frontend/sdl_main.o $(CORE_LIB) $(WIN_RES)
-	$(CC) $(LDFLAGS) $^ $(SDL_LIBS) -o $@
+$(SDL_FRONTEND): $(BUILD)/frontend/sdl_main.o $(LINK_OBJ) $(CORE_LIB) $(WIN_RES)
+	$(CC) $(LDFLAGS) $^ $(SDL_LIBS) $(LINK_LIBS) -o $@
 
 
 # The manifest as resource 1 of type 24 (RT_MANIFEST). The linker drops
