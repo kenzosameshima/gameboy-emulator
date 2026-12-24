@@ -266,7 +266,8 @@ CpuCycles cpu_step(CPU *cpu)
 
     cpu_execute_opcode(cpu, opcode);
 
-    if (cpu->step_status == CPU_STEP_EXECUTED) {
+    if (cpu->step_status == CPU_STEP_EXECUTED ||
+        cpu->step_status == CPU_STEP_SWITCHING) {
         cpu_advance_ime_delay(cpu);
     }
 
@@ -352,15 +353,21 @@ void cpu_halt(CPU *cpu)
  * pause is dispatched after the opcode, as at the end of a HALT, which is
  * assumed.
  *
+ * The speed changes, and DIV is reset, at the end of the second M-cycle. With an
+ * interrupt pending that is the first of the dispatch, so the handler comes 4
+ * M-cycles after the reset. AGE's spsw-interrupts-cgbBC shows that on a CPU CGB C
+ * with DIV and TIMA, for all five interrupts and in both directions; a CPU CGB E
+ * takes 5. No ROM shows the M-cycle by another clock than those two, so that it
+ * runs at the old speed is assumed.
+ *
  * With an interrupt pending and IME off the real CPU "glitches in a
- * non-deterministic fashion"; like SameBoy, this treats it as with IME on.
+ * non-deterministic fashion"; like SameBoy, this goes on with the next
+ * instruction, at the new speed from its first M-cycle.
  *
  * Not modelled: Pan Docs says that the PPU cannot reach VRAM or OAM during the
  * wait if the STOP came at a time when the CPU could, which spoils the picture;
- * here the PPU draws as always. With an interrupt pending the CPU CGB C runs
- * the handler one M-cycle sooner after the switch than the CPU CGB E, whose
- * timing this has (AGE spsw-interrupts). AGE warns that an interrupt which cuts
- * the wait short can make a real CGB unstable.
+ * here the PPU draws as always. AGE warns that an interrupt which cuts the wait
+ * short can make a real CGB unstable.
  */
 void cpu_stop(CPU *cpu)
 {
@@ -387,6 +394,11 @@ void cpu_stop(CPU *cpu)
     }
 
     if (button) {
+        return;
+    }
+
+    if (pending && (cpu->ime || cpu->ime_enable_delay == 1)) {
+        cpu->step_status = CPU_STEP_SWITCHING;
         return;
     }
 
@@ -432,6 +444,8 @@ static void cpu_advance_ime_delay(CPU *cpu)
  */
 static void cpu_service_interrupt(CPU *cpu)
 {
+    bool switching = cpu->step_status == CPU_STEP_SWITCHING;
+
     cpu->step_status = CPU_STEP_INTERRUPT_SERVICED;
     cpu->ime = false;
     cpu->ime_enable_delay = 0;
@@ -439,6 +453,12 @@ static void cpu_service_interrupt(CPU *cpu)
     cpu->speed_switch_wait = 0;
 
     cpu_idle(cpu);
+
+    /* Always armed here, but for a save state that is not from a real run. */
+    if (switching && bus_speed_switch_armed(cpu->bus)) {
+        bus_switch_speed(cpu->bus);
+    }
+
     cpu_idle_increment(cpu, cpu->registers.sp);
     cpu_idle(cpu);
 
@@ -739,7 +759,7 @@ void cpu_sync_state(CPU *cpu, StateIo *io)
     uint8_t status = (uint8_t)cpu->step_status;
 
     state_u8(io, &status);
-    state_require(io, status <= CPU_STEP_LOCKED);
+    state_require(io, status <= CPU_STEP_SWITCHING);
     cpu->step_status = (CpuStepStatus)status;
     state_u16(io, &cpu->fault_pc);
     state_u8(io, &cpu->fault_opcode);

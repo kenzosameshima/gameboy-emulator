@@ -360,7 +360,7 @@ static void test_every_limit(void)
         { "stopped", CPU_AT + 14, 2, 0, 0 },
         { "ime", CPU_AT + 15, 2, 0, 0 },
         { "ime_enable_delay", CPU_AT + 16, 3, 0, 0 },
-        { "step_status", CPU_AT + 17, 5, 0, 0 },
+        { "step_status", CPU_AT + 17, 6, 0, 0 },
         { "interrupt_flag", INTERRUPTS_AT, 0x20, 0, 0 },
         { "late", INTERRUPTS_AT + 2, 0x20, 0, 0 },
         { "tac", TIMER_AT + 4, 8, 0, 0 },
