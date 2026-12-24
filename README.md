@@ -255,7 +255,7 @@ The picture processing unit (`ppu.c`, `ppu_render.c`) owns VRAM, OAM, the LCD re
 - The dots at which a line is drawn, above, are a DMG's. A CGB draws with these differences, taken from the pictures of a CPU CGB C by mealybug and AGE and from SameBoy, in both of its modes. The numbers are in `render_timing` (`ppu_render.c`) and `ppu_write_delay()` (`ppu.c`).
   - A write to `LCDC`, `SCX`, `SCY`, `WX` or `WY` takes hold 1 dot later than on a DMG (at double speed only one to `SCY`), and a fetch step reads in its first dot, not its second. At double speed for `SCX` and `SCY` this comes from emulators only.
   - A palette write takes hold on the dot its M-cycle starts, with no glitch before it. The first pixel of a line reads the enable bits at its own dot, like the others.
-  - The fetcher takes the background's column from the pixel's column plus all of `SCX`, not `SCX / 8` plus a count of tiles.
+  - The fetcher takes the background's column from the pixel's column plus all of `SCX`. A DMG adds 1 more to that, except for the line's first tile, which shows when `SCX mod 8` changes during the line (AGE's `m3-bg-scx` pictures of both).
   - A sprite is fetched, and stalls the line, also with the OBJ layer off. Its size is read 2 and 4 dots into the fetch. In the scan a size that shrinks at the dot of a sprite still counts as tall for it, at normal speed.
   - A change of `LCDC` bit 4 in the dot between a tile byte's address and its data spoils the byte. From 1 to 0 it is the tile's number, if that is below `80`. From 0 to 1 it is the last byte that was read with the bit set, of a tile or a sprite, which can be from an earlier line.
 - `OAM DMA` writes use `ppu_oam_dma_write()`, which ignores the access lock like the hardware does.

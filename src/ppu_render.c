@@ -364,22 +364,25 @@ PER_CONSOLE static inline void fetch_tile_number(
 
     if (fetcher->window && (lcdc & PPU_LCDC_WINDOW_ENABLE) == 0) {
         fetcher->window = false;
-        fetcher->tile = ((unsigned)pixel + scx) / 8 - scx / 8;
+        fetcher->tile = 1;      /* any but the line's first */
     }
 
     uint8_t map_select = fetcher->window ? PPU_LCDC_WINDOW_MAP_HIGH
                                          : PPU_LCDC_BG_MAP_HIGH;
     size_t map =
         (lcdc & map_select) != 0 ? TILEMAP_HIGH_OFFSET : TILEMAP_LOW_OFFSET;
-    unsigned column = fetcher->window ? fetcher->tile : (scx >> 3) + fetcher->tile;
+    unsigned column = fetcher->tile;
 
     /*
-     * A DMG counts tiles from SCX / 8. A CGB adds the pixel's column to the
-     * whole of SCX each time, so a change of its low 3 bits during the line can
-     * move it to another tile too (SameBoy; AGE's four m3-bg-scx pictures).
+     * The background's column is that of the pixel plus the whole of SCX, so a
+     * change of its low 3 bits during the line can move it to another tile too.
+     * A DMG is a pixel ahead there, but for the line's first tile (AGE's
+     * m3-bg-scx pictures, of a DMG and of a CGB).
      */
-    if (is_cgb && !fetcher->window && fetcher->tile > 0) {
-        column = (scx + (unsigned)pixel) / 8;
+    if (!fetcher->window) {
+        unsigned ahead = !is_cgb && fetcher->tile > 0 ? 1 : 0;
+
+        column = (scx + (unsigned)pixel + ahead) / 8;
     }
 
     unsigned y = fetcher->window
