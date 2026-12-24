@@ -124,7 +124,8 @@ ROM_TESTS = roms/[0-9]*.gb roms/cpu_instrs.gb roms/mem_timing.gb \
 
 
 .PHONY: all clean test rom-test check sdl mooneye mooneye-cgb microtest mealybug blargg \
-	mealybug-cgb cgb-acid2 blargg-cgb mealybug-dma
+	mealybug-cgb cgb-acid2 blargg-cgb mealybug-dma \
+	age age-cgb
 
 # Keep object files between runs so unchanged tests are not rebuilt.
 .SECONDARY:
@@ -261,6 +262,15 @@ blargg-cgb: $(SCREEN_TEST)
 # whether they pass.
 mealybug-dma: $(ROM_TEST)
 	tools/testroms.sh mealybug-dma $(ROM_TEST)
+
+
+# The AGE test ROMs, on a DMG and on a Game Boy Color. Most leave a verdict in
+# the registers; the others are compared with their pictures.
+age: $(ROM_TEST) $(SCREEN_TEST)
+	tools/testroms.sh age $(ROM_TEST) $(SCREEN_TEST)
+
+age-cgb: $(ROM_TEST) $(SCREEN_TEST)
+	tools/testroms.sh age-cgb $(ROM_TEST) $(SCREEN_TEST)
 
 
 -include $(ALL_OBJ:.o=.d)

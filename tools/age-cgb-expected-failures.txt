@@ -1,0 +1,9 @@
+# AGE test ROMs that are known to fail on a Game Boy Color, one path per line
+# relative to the release. tools/testroms.sh age-cgb exits 1 only for a failure
+# that is not listed here, and reports listed ROMs that now pass.
+#
+# Baseline when the suite was added: 32 of 35 pass.
+
+age-test-roms/lcd-align-ly/lcd-align-ly-cgbBC.gb
+age-test-roms/speed-switch/caution/spsw-interrupts-cgbBC.gb
+age-test-roms/stat-mode-window/stat-mode-window-ncmBCE.gb
