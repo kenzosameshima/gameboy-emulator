@@ -342,6 +342,48 @@ static void test_tile_column_after_the_window(void)
     }
 }
 
+/*
+ * A DMG's palette is the old and the new value together in the dot before a
+ * write, but the line's first pixel is the new one's already (AGE's m3-bg-bgp;
+ * assumed for the sprites' palettes). With SCX 1 it comes out at dot 93, and
+ * under a sprite at column 0 at dot 103.
+ */
+static void test_first_pixel_has_no_mixed_palette(void)
+{
+    begin(HARDWARE_DMG, false);
+    write(PPU_SCX_ADDRESS, 1);
+    write(PPU_BGP_ADDRESS, 0xFF);
+    write(PPU_LCDC_ADDRESS, LCD | BG_ON | TILES_8000);
+    run_to(1, 94);
+    write(PPU_BGP_ADDRESS, IDENTITY);
+    run_to(1, 400);
+    write(PPU_BGP_ADDRESS, 0xFF);
+    run_to(2, 95);
+    write(PPU_BGP_ADDRESS, IDENTITY);
+    run_to(3, 0);
+    expect(0, 1, 0);
+    expect(1, 1, 0);
+    expect(0, 2, 3);
+    expect(1, 2, 3);
+    expect(2, 2, 0);
+
+    begin(HARDWARE_DMG, false);
+    memcpy(ppu.oam, (const uint8_t[]){ 16, 8, SOLID, 0 }, 4);
+    write(PPU_LCDC_ADDRESS, LCD | BG_ON | TILES_8000 | OBJ_ON);
+    run_to(1, 104);
+    write(PPU_OBP0_ADDRESS, 0x00);
+    run_to(1, 400);
+    write(PPU_OBP0_ADDRESS, IDENTITY);
+    run_to(2, 105);
+    write(PPU_OBP0_ADDRESS, 0x00);
+    run_to(3, 0);
+    expect(0, 1, 0);
+    expect(1, 1, 0);
+    expect(0, 2, 3);
+    expect(1, 2, 3);
+    expect(2, 2, 0);
+}
+
 /* A sprite whose layer is off still takes its 11 dots on a CGB (SameBoy;
  * gambatte sprites/, two more ROMs of which pass), but does not show. */
 static void test_hidden_sprite_is_fetched(void)
@@ -1138,6 +1180,7 @@ int main(void)
     test_palette_write_has_no_glitch();
     test_tile_column_counts_all_of_scx();
     test_tile_column_after_the_window();
+    test_first_pixel_has_no_mixed_palette();
     test_hidden_sprite_is_fetched();
     test_sprite_size_is_read_earlier();
     test_tile_select_cleared_during_a_fetch();
