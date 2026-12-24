@@ -2,6 +2,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include <bus.h>
 #include <cartridge.h>
@@ -49,6 +50,49 @@ static void test_memory_boundaries(void)
 
     assert(memory_read(&memory, 0xFF7F) == 0xFF);
     assert(memory_read(&memory, 0xFFFF) == 0xFF);
+}
+
+/*
+ * A DMG's work RAM at power on, as in the dump of a console that comes with
+ * gambatte's wram_dumper: the ends of its pages of 00 and FF. A CGB's starts at
+ * 0 here.
+ */
+static void test_work_ram_at_power_on(void)
+{
+    static const struct {
+        uint16_t first;
+        uint16_t last;
+        uint8_t value;
+    } pages[] = {
+        { 0xC000, 0xC0FF, 0x00 }, { 0xC100, 0xC1FF, 0xFF },
+        { 0xC200, 0xC2FF, 0x00 }, { 0xC600, 0xC6FF, 0x00 },
+        { 0xC700, 0xC7FF, 0xFF }, { 0xC800, 0xC8FF, 0xFF },
+        { 0xC900, 0xC9FF, 0x00 }, { 0xCF00, 0xCFFF, 0x00 },
+        { 0xD000, 0xD0FF, 0x00 }, { 0xD700, 0xD7FF, 0xFF },
+        { 0xD800, 0xD8FF, 0xFF }, { 0xDE00, 0xDEFF, 0xFF },
+        { 0xDF00, 0xDFFF, 0x00 }
+    };
+    static const HardwareMode machines[] = {
+        HARDWARE_DMG, HARDWARE_CGB_COMPATIBILITY, HARDWARE_CGB
+    };
+
+    for (size_t i = 0; i < sizeof(machines) / sizeof(machines[0]); i++) {
+        Memory memory;
+
+        memset(&memory, 0xA5, sizeof(memory));
+        memory_init(&memory, &machines[i]);
+
+        for (size_t p = 0; p < sizeof(pages) / sizeof(pages[0]); p++) {
+            uint8_t value =
+                machines[i] == HARDWARE_DMG ? pages[p].value : 0x00;
+
+            for (unsigned a = pages[p].first; a <= pages[p].last; a++) {
+                assert(memory_read(&memory, (uint16_t)a) == value);
+            }
+        }
+
+        assert(memory_read(&memory, 0xFF80) == 0x00);
+    }
 }
 
 static void test_bus_boundaries(void)
@@ -336,6 +380,7 @@ static void test_region_edges_write_to_their_owner(void)
 int main(void)
 {
     test_memory_boundaries();
+    test_work_ram_at_power_on();
     test_bus_boundaries();
 
     write_routing_rom();

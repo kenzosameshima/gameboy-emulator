@@ -34,7 +34,8 @@ typedef struct Memory {
     const HardwareMode *hardware;
 } Memory;
 
-/* `hardware` must outlive the Memory. */
+/* As at power on: a DMG's work RAM has a pattern, and everything else is 0.
+ * `hardware` must outlive the Memory. */
 void memory_init(Memory *memory, const HardwareMode *hardware);
 
 /* Work RAM, high RAM and the registers above; anything else reads 0xFF and

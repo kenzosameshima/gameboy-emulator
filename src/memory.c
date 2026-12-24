@@ -20,7 +20,7 @@
  *   FF74  all 8 bits             FF
  *   FF75  8F | bits 4-6          8F | bits 4-6
  *
- * All start at 0, so a reset needs nothing from the CGB's boot state.
+ * These start at 0, so a reset needs nothing from the CGB's boot state.
  */
 enum {
     SVBK_BANK_BITS = 0x07,
@@ -120,10 +120,33 @@ static void write_register(Memory *memory, uint16_t address, uint8_t value)
     }
 }
 
+/*
+ * What a DMG's work RAM holds at power on, which its boot ROM does not touch:
+ * pages of 00 and of FF by turns, the other way round in every second 2 KiB. In
+ * gambatte's dump of a console (wram_dumper_dmg08.bin) 98% of the bits are so,
+ * and the rest are scattered. Its ROMs that copy a page they never wrote into OAM
+ * go by it (oamdma_srcFE00_readFE00 and _busyread0000, oamdma_srcFF00_readFE00).
+ * Other consoles can differ.
+ */
+static uint8_t dmg_power_on_byte(size_t index)
+{
+    bool odd_page = (index & 0x0100) != 0;
+    bool swapped = (index & 0x0800) != 0;
+
+    return odd_page != swapped ? 0xFF : 0x00;
+}
+
 void memory_init(Memory *memory, const HardwareMode *hardware)
 {
     memory->hardware = hardware;
     memset(memory->wram, 0, sizeof(memory->wram));
+
+    if (!hardware_is_cgb(*hardware)) {
+        for (size_t i = 0; i < 2 * (size_t)MEM_WRAM_BANK_SIZE; i++) {
+            memory->wram[i] = dmg_power_on_byte(i);
+        }
+    }
+
     memset(memory->hram, 0, sizeof(memory->hram));
     memory->svbk = 0;
     memory->ff72 = 0;
