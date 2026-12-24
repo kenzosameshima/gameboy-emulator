@@ -1752,6 +1752,71 @@ static void test_oam_bug_limits(void)
     }
 }
 
+/*
+ * A write that OAM still takes while the scan already has its first row: row 0
+ * gets words 1 to 3 of the row written to, and each bit of word 0 is the one
+ * that most of word 0 of either row and the word written to have.
+ */
+static void test_oam_write_before_a_line(void)
+{
+    /* The dot, whether row 0 changes, for a write to row 3, word 3. */
+    static const struct {
+        uint8_t ly;
+        uint16_t dot;
+        bool hit;
+    } cases[] = {
+        { 1, 450, false },
+        { 1, 454, true },
+        { 142, 454, true },
+        { 143, 454, false },    /* no scan follows */
+        { 144, 454, false },
+        { 153, 450, false },
+        { 153, 454, true }
+    };
+    uint8_t before[PPU_OAM_SIZE];
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        for (int cgb = 0; cgb <= 1; cgb++) {
+            setup();
+            run_by_2_to(cases[i].ly, cases[i].dot);
+            set_oam_word(0, 0, 0xCCCC);
+            set_oam_word(0, 3, 0x7777);
+            set_oam_word(3, 0, 0xAAAA);
+            set_oam_word(3, 1, 0x1111);
+            set_oam_word(3, 2, 0x2222);
+            set_oam_word(3, 3, 0xF055);
+            memcpy(before, ppu.oam, sizeof(before));
+            hardware = cgb ? HARDWARE_CGB : HARDWARE_DMG;
+
+            ppu_write(&ppu, PPU_OAM_START + 3 * 8 + 6, 0xF0);
+
+            hardware = HARDWARE_DMG;
+
+            if (cases[i].hit && !cgb) {
+                assert(oam_word(3, 3) == 0xF0F0);
+                assert(oam_word(0, 0) == 0xE8E8);
+                assert(oam_word(0, 1) == 0x1111);
+                assert(oam_word(0, 2) == 0x2222);
+                assert(oam_word(0, 3) == 0xF0F0);
+                before[3 * 8 + 6] = 0xF0;
+                assert(oam_unchanged_outside(before, 0, 0));
+            } else {
+                assert(memcmp(before, ppu.oam, 8) == 0);
+            }
+        }
+    }
+
+    /* A write to row 0 itself changes only its byte. */
+    setup();
+    run_by_2_to(1, 454);
+    set_oam_word(0, 0, 0xCCCC);
+    set_oam_word(0, 1, 0x1111);
+    memcpy(before, ppu.oam, sizeof(before));
+    ppu_write(&ppu, PPU_OAM_START + 2, 0x81);
+    before[2] = 0x81;
+    assert(memcmp(before, ppu.oam, sizeof(before)) == 0);
+}
+
 static void test_register_access(void)
 {
     setup();
@@ -1816,6 +1881,7 @@ int main(void)
     test_oam_bug_read();
     test_oam_bug_read_increase();
     test_oam_bug_limits();
+    test_oam_write_before_a_line();
     test_register_access();
 
     printf("PPU timing tests passed!\n");

@@ -397,7 +397,8 @@ static unsigned ppu_stat_mode(const Ppu *ppu)
  *   OAM reads    blocked from 4 dots before the line, through the scan and
  *                drawing
  *   OAM writes   blocked during the scan except its last cycle, and
- *                during drawing
+ *                during drawing. One in the 4 dots before the line changes
+ *                OAM's first row too, see ppu_oam_bug_first_row()
  *   VRAM reads   blocked from the scan's last cycle through drawing
  *   VRAM writes  blocked during drawing
  *
@@ -1259,6 +1260,36 @@ static void ppu_write_lyc(Ppu *ppu, uint8_t value)
     ppu->lyc_match = match;
 }
 
+/*
+ * A DMG takes a write to OAM in the last M-cycle before a line, though the scan
+ * has its first row by then: that row gets what is on OAM's lines, the row the
+ * CPU has just written to. AGE's oam-write-dmgC shows it, and SameBoy has the
+ * same rule. It is bitwise, as the rules of ppu_oam_bug() are.
+ */
+static void ppu_oam_bug_first_row(Ppu *ppu, uint16_t address)
+{
+    enum { ROW = 8, WORD = 2 };
+
+    if (hardware_is_cgb(*ppu->hardware) ||
+        !ppu_oam_blocked_early(ppu, ppu_cpu_view(ppu)->oam_read_blocked)) {
+        return;
+    }
+
+    unsigned offset = address - PPU_OAM_START;
+    const uint8_t *row = ppu->oam + offset / ROW * ROW;
+    const uint8_t *word = ppu->oam + offset / WORD * WORD;
+
+    for (unsigned i = 0; i < WORD; i++) {
+        uint8_t a = ppu->oam[i];
+        uint8_t b = row[i];
+        uint8_t c = word[i];
+
+        ppu->oam[i] = (uint8_t)((a & b) | (a & c) | (b & c));
+    }
+
+    memmove(ppu->oam + WORD, row + WORD, ROW - WORD);
+}
+
 void ppu_write(Ppu *ppu, uint16_t address, uint8_t value)
 {
     if (address < PPU_BGP_ADDRESS || address > PPU_OBP1_ADDRESS) {
@@ -1277,6 +1308,7 @@ void ppu_write(Ppu *ppu, uint16_t address, uint8_t value)
         if (!ppu_oam_write_blocked(ppu)) {
             ppu_before_oam_change(ppu);
             ppu->oam[address - PPU_OAM_START] = value;
+            ppu_oam_bug_first_row(ppu, address);
         }
 
         return;
