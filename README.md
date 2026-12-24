@@ -66,6 +66,7 @@ A bus access therefore sees the machine as it is after all the earlier M-cycles 
 - An undefined opcode locks the CPU, and the rest of the machine goes on: `emulator_step()` and the runs return `EMULATOR_ERROR_ILLEGAL_OPCODE`, `emulator_run_frame()` after a whole frame, and `emulator_get_fault()` gives the exact instruction (PC of the opcode and the opcode itself). Loading another ROM or a save state ends it.
 - `EMULATOR_STALLED` reports a CPU halted with nothing able to wake it (HALT with `IE = 0`), instead of spinning forever. STOP is never reported, because a button press can end it. The rule lives in `cpu_is_stalled()`, next to the wake rules in `cpu_step()`.
 - `emulator_set_serial_output()` receives every byte the program sends over the serial port.
+- `emulator_run_linked()` runs two emulators joined by a link cable, and `emulator_set_link()` and `emulator_link_clock()` join one to anything else; see [Serial](#serial).
 - `emulator_set_model()` chooses the console the next ROM load starts; see [Models](#models).
 - Loading a ROM resets CPU, Memory, Timer, Serial, interrupt state, and the cycle counter. A failed load preserves the previously loaded Cartridge.
 
@@ -213,7 +214,21 @@ It counts the CPU's clock, so on a CGB at double speed everything here is twice 
 
 ### Serial
 
-Registers: SB `0xFF01` and SC `0xFF02`. With no link partner, a transfer started with the internal clock (`SC = 0x81`) reports its byte to the output callback, completes with `SB = 0xFF`, clears `SC` bit 7, and requests the serial interrupt. Until then `SB` gives away its bits one at a time and takes in ones. The serial clock turns over on each falling edge of bit 7 of the system counter (every 256 T-cycles, at multiples of 256 of the timer divider), and the `SC` write puts it back to its beginning. Every second edge shifts a bit and the sixteenth completes the transfer, so it takes more than 3840 and up to 4096 cycles depending on where the divider is. A `DIV` write that drops bit 7 turns the clock over too. All 46 `serial` ROMs of gambatte pass with that on a CGB, and all 36 of a DMG. Writing `SC = 0x81` again restarts the transfer. The external clock never completes.
+Registers: SB `0xFF01` and SC `0xFF02`. A transfer started with the internal clock (`SC = 0x81`) reports its byte to the output callback, gives the bits of `SB` away one at a time, highest first, and takes one in for each. It then clears `SC` bit 7 and requests the serial interrupt. With no link cable the bits that come in are ones, so `SB` ends as `0xFF`. The serial clock turns over on each falling edge of bit 7 of the system counter (every 256 T-cycles, at multiples of 256 of the timer divider), and the `SC` write puts it back to its beginning. Every second edge shifts a bit and the sixteenth completes the transfer, so it takes more than 3840 and up to 4096 cycles depending on where the divider is. A `DIV` write that drops bit 7 turns the clock over too. All 46 `serial` ROMs of gambatte pass with that on a CGB, and all 36 of a DMG. Writing `SC = 0x81` again restarts the transfer. With the external clock (`SC = 0x80`) the port waits for the other console's, and without a cable that never comes.
+
+#### Link cable
+
+`emulator_run_linked(a, b, cycles)` runs two emulators with a cable between them. The one that is behind takes the next step, so they are never more than a step apart and a run always gives the same result. The console with the internal clock swaps a bit with the other on each shift, and the 8th bit since `SC` was written ends the transfer of the one that waits, with its own interrupt.
+
+- **Not ready.** A port with `SC` bit 7 clear keeps its `SB`, gives zeros and requests nothing. One that gets ready in the middle of a byte stays that many bits behind, as nothing on the cable says where a byte begins.
+- **Both on the internal clock.** Neither listens to the other's clock. Each keeps its own time and reads ones while the other's transfer lasts.
+- **`SC` written during a transfer** starts the count of 8 bits again on that side only.
+- **The cable comes out**, or a ROM or a state is loaded: the rest of the bits are ones, and a port that waits goes on waiting. The count of its bits is in a save state.
+- **Models and speeds** can be mixed. A port that waits takes any clock, so the CGB's fast clock works with a DMG too.
+
+The first two rules are SameBoy's (`GB_serial_get_data_bit()` and `GB_serial_set_data_bit()`); Pan Docs only says that bit 7 has to be set. Where in an M-cycle the other console's clock falls is not fixed on hardware, and its interrupt is requested between two instructions here.
+
+Something other than a second emulator can be at the other end: `emulator_set_link()` gives a callback the bits this console's clock shifts out, and `emulator_link_clock()` shifts a bit by the other's. The SDL front end's cable between two windows is made of these; see [Two players](#two-players).
 
 On a CGB at double speed the clock is twice as fast. In CGB mode bit 1 of `SC` selects a fast clock, 32 times the normal one: counter bit 3, a bit every 16 T-cycles.
 
@@ -346,7 +361,7 @@ The host's side is a separate module, `AudioOutput` (`audio_output.c`): the samp
 - **The held buttons belong to the host** and are not saved. After a load the buttons held now are held, and one that was not down in the saved machine counts as a new press.
 - **Queued sound is dropped** by a load, since the machine that made it is gone. The audio rate stays, and resampling starts a new sample.
 - **Cartridge RAM goes back too.** A state holds the RAM and the MBC3 clock, so loading an old one undoes later in-game saves, and a front end that then writes the battery save replaces the newer `.sav` with the old contents. That is what going back means, and leaving the RAM out would give the game a save that does not match its memory; a front end that saves on its own can copy the `.sav` before a load. The clock goes on from the saved time and does not catch up on the time since, unlike after `emulator_load_battery()`.
-- Not saved either: the serial callback, a pending `emulator_stop()`, and what follows from the ROM.
+- Not saved either: the serial and link callbacks, a pending `emulator_stop()`, and what follows from the ROM.
 
 Each component has one `*_sync_state()` function next to its other code, which passes its fields through a `StateIo` (`include/state_io.h`). The same list of calls saves and loads, so the two directions cannot disagree. `emulator_sync_state()` puts them together, and `src/emulator_state.c` adds the header and the file.
 
@@ -434,8 +449,10 @@ The constants live in `include/memory_map.h`. Other regions are currently unimpl
 include/                Module headers (public API is emulator.h)
 src/main.c              CLI entry point
 frontend/sdl_main.c      SDL2 front end: window, keyboard, frame pacing
+frontend/link.c         Link cable between two copies of the front end, over TCP
 src/emulator.c          Emulator composition, lifecycle, run loop, tick handler
 src/emulator_boot_cgb.c What the CGB's boot ROM leaves, with the source of each value
+src/emulator_link.c     Link cable: one end of it, and two emulators in one process
 src/emulator_state.c    Save states: the file, its checks and the order of the components
 src/emulator_internal.h Private Emulator definition
 include/hardware.h      Which console the machine is, and in which mode
@@ -534,11 +551,41 @@ make sdl
 
 Controller buttons are mapped by where they are, as on a Game Boy, whatever letters are printed on them. A controller can be plugged in or removed at any time. Keyboard and controllers work side by side, and opposite directions held together are ignored, since a real D-pad cannot make them.
 
-Options: `--scale N` (window size as a multiple of 160x144, default 4), `--gray` (grayscale instead of the classic green; it has no effect on a Game Boy Color, which has its own colours) and `--frames N` (exit after N frames, used for smoke tests; with `SDL_VIDEODRIVER=dummy` it needs no display), `--no-save`, `--mute` and `--model auto|dmg|cgb` (the console, for every game of the session, default `auto`; see [Models](#models)). The window can be resized; the picture keeps its shape and grows in whole steps, so every pixel is the same size, with a border around it. On Windows displays scaled above 100% the window size is in scaled points, so it keeps its size on the screen and the picture stays sharp. `P` pauses and resumes, and the game also pauses while the window is out of focus and resumes when it is back; the title says so. While paused the machine stands still, the sound queue is held rather than drained, and battery saves go on. Sound plays through SDL's audio queue at 48 kHz, and the machine is paced by how much is queued, so picture and sound stay together; without an audio device it says so and paces by the clock. Fast-forward runs at up to four times the normal speed and plays the sound of one frame in four, so it does not fall behind. A cartridge with a battery keeps its RAM (and an MBC3 clock) in a `.sav` file next to the ROM, with the same name: it is loaded at start, written every 30 seconds and when the program ends. `--no-save` turns that off.
+Options: `--scale N` (window size as a multiple of 160x144, default 4), `--gray` (grayscale instead of the classic green; it has no effect on a Game Boy Color, which has its own colours) and `--frames N` (exit after N frames, used for smoke tests; with `SDL_VIDEODRIVER=dummy` it needs no display), `--no-save`, `--mute` `--model auto|dmg|cgb` (the console, for every game of the session, default `auto`; see [Models](#models)), and `--link-listen` or `--link-connect` (a link cable; see [Two players](#two-players)). The window can be resized; the picture keeps its shape and grows in whole steps, so every pixel is the same size, with a border around it. On Windows displays scaled above 100% the window size is in scaled points, so it keeps its size on the screen and the picture stays sharp. `P` pauses and resumes, and the game also pauses while the window is out of focus and resumes when it is back; the title says so. While paused the machine stands still, the sound queue is held rather than drained, and battery saves go on. Sound plays through SDL's audio queue at 48 kHz, and the machine is paced by how much is queued, so picture and sound stay together; without an audio device it says so and paces by the clock. Fast-forward runs at up to four times the normal speed and plays the sound of one frame in four, so it does not fall behind. A cartridge with a battery keeps its RAM (and an MBC3 clock) in a `.sav` file next to the ROM, with the same name: it is loaded at start, written every 30 seconds and when the program ends. `--no-save` turns that off.
 
 `F5` saves the whole machine and `F8` goes back to it, also while paused. Every game has one [save state](#save-states), a `.state` file next to the ROM with the same name, which the next `F5` replaces. A load brings back the cartridge RAM of that moment too, and the battery save takes it on. So that in-game saves made since are not lost, the battery is written before a load, and the first load since the game was started keeps that `.sav` as `.sav.bak`, replacing an older one; later loads leave it alone. To go back to it, quit and rename it to `.sav`. If the battery cannot be written, the state is not loaded; if the `.sav` cannot be moved, the battery is no longer saved, so that the file stays as it is. `--no-save` leaves all battery files alone, and save states still work.
 
 The ROM can also be dropped on the window: started without one (as a double click does), the window waits for a drop, and a ROM dropped while a game runs replaces it after the old game's save is written. Errors go to stderr and to a message box, since on Windows the front end is a GUI program with no console.
+
+### Two players
+
+Two copies of the front end can be joined by a link cable. One listens on a port and the other connects to it, in any order:
+
+```sh
+./build/gameboy-sdl "roms/Tetris.gb" --link-listen 5000
+```
+
+```sh
+./build/gameboy-sdl "roms/Tetris 2.gb" --link-connect 5000
+```
+
+The title says `(linked)` once they have found each other. If one goes away the other goes on alone, and the cable is back when it returns. Two copies of the same game need two ROM files with different names, as above: the `.sav` and `.state` files take the ROM's name, and two windows on one file would write over each other's saves.
+
+`--link-listen 5000` takes connections from this computer only (`127.0.0.1`). `--link-listen ADDRESS:PORT` listens on another of its addresses, and `--link-connect HOST:PORT` connects to another computer. There is no password and no encryption, so do that only on a network you trust. Only IPv4 is supported.
+
+While a cable option is given the game does not pause when its window loses the focus, since one of the two always has none; each window still takes keys only while it has the focus. While linked:
+
+- Fast-forward does nothing, and a pause (`P`) holds both games. The other window goes on reading its events.
+- `F5` and `F8` work, but `F8` takes only one of the two games back, which the games may not expect. A byte on its way at that moment is lost.
+- A partner that is silent for 10 seconds counts as gone. On Windows, holding the title bar or leaving a message box open for that long is silence too.
+
+**How the two are kept together.** Each console counts T-cycles from the moment they are linked, and promises the other a time before which it will not end a transfer. Neither runs past the other's promise. A transfer takes at least 1,920 T-cycles in double speed and 3,840 otherwise, so a promise can always be 1,920 ahead: both run at the same time and are never further apart than about half a millisecond, or one transfer during a transfer. The console that starts a transfer stops before the first bit and sends the byte with the time the transfer ends. The other runs up to that time, swaps the byte and answers, and the first goes on with the bits it will get. So a byte is there before the game can look at it, however slow the network is; a slow network slows the games down, and never gives them a wrong byte.
+
+What this costs and leaves out:
+
+- Each byte takes a message there and back, and each frame some 40 waits at most. Between two windows on one computer that keeps the full speed with the usual clock, also when one transfer follows another. About 470 bytes a frame on the CGB's fast clock, as many as a game could send at all, ran at half the speed. Over a network the delay of each byte counts: at 17 bytes a frame and 1 ms there and back that is all of the frame's time.
+- The other game's byte is taken as a whole at the end of the transfer. One that changes `SB` or `SC` in the middle of it, or stops a transfer it has started, does not get the odd bits a real cable would give.
+- A transfer on the fast clock is shorter than a promise, so the other game may see it up to 1,920 T-cycles late. The two then count on from there, so the time a game leaves the other to get ready is never cut short.
 
 ### Command line
 
@@ -617,6 +664,8 @@ The test suite includes:
 - `test_main`: the command-line program's `--model` and `-c`, and that its warning about a ROM that needs a Game Boy Color is only for a DMG.
 - `test_timer`, `test_emulator_timer`: registers, frequencies, falling edges, overflow reload, and IF requests.
 - `test_serial`: register masks and the CGB's fast clock, transfer timing, `SB` bit by bit, restart, and the callback. Also the transfer's alignment to the system counter, checked for several divider phases including the boot ROM's.
+- `test_emulator_link`: two emulators joined by a cable: both directions bit by bit, the M-cycle and the interrupt each side ends with, a partner that is not ready or gets ready late, both on the internal clock, `SC` written during a transfer, the cable coming out, a reset and a loaded state, and the time a transfer has left. Then two small games swap 200 bytes on all 36 pairs of a DMG and a CGB with each clock and speed.
+- `test_link`: the front end's cable over loopback, without SDL: the same games on five pairs, how far apart the consoles get, a pause, a partner that leaves, returns or comes first, states loaded while linked, and one side against a bare socket: wrong, cut and random messages, silence, a flood, and that no call waits longer than it may.
 - `test_cartridge`, `test_cartridge_mbc1`: loading, transactional replacement, ROM and RAM banking, and rejection of unsupported types.
 - `test_cartridge_mbc2`: the ROM bank and RAM enable registers selected by address bit 8, and the 4-bit built-in RAM with its echo.
 - `test_cartridge_mbc5`: 9-bit ROM banking up to 512 banks including bank 0, wrapping to the ROM size, and RAM banking up to 128 KiB.
@@ -644,7 +693,7 @@ The test suite includes:
 - `test_emulator`, `test_emulator_run`: cycle budgets, stall detection, fault reporting, and serial output through the whole machine.
 - `test_frame_dump`: `frame_dump` stops after the frames asked for and holds buttons in the right ones, with the LCD on and off.
 - `test_sdl_state`: the save state keys of the SDL front end, driven through its loop with scripted key events: a load puts the machine back, the newest battery save stays in `.sav.bak`, and what happens with no state, a damaged one, `--no-save`, a pause, or a file that cannot be written or moved. Built only where SDL2 is installed.
-
+- `test_sdl_link`: two copies of the program, linked, whose games swap 200 bytes and leave them in their battery saves, on a DMG and on a CGB with the fast clock; and in one window's loop what the cable does to the focus, fast-forward, pause and title, and that a silent partner does not stop its events. Built only where SDL2 is installed, and skipped on Windows.
 - `test_sdl_model`: the whole SDL front end run for a frame on each model, and whether the window title and stderr say that the game needs a Game Boy Color; also the colours it turns a DMG's and a CGB's picture into. Built only where SDL2 is installed.
 
 ### Test ROMs
@@ -709,6 +758,7 @@ make age-cgb     # the AGE test ROMs on a CGB: 34 of 35 pass
 - The PPU draws a line when mode 3 ends from a log of the register writes made during it: the background, window and sprites come through a tile fetcher and pixel FIFO, and the mode 3 length is what that run takes, with no correction. Two alignments are measured, not derived: the 2 dots the first line after LCD on is short, and the 1 dot by which `STAT` reads mode 0 before the HBlank interrupt condition. gbmicrotest allows no other whole number of dots for either, but its ROMs that show the second all have the OBJ layer on, so with the layer off it is an assumption. Most register reads fall on a fetcher step's own dot, but a few read dots are still fitted to the mealybug pictures: `WX` (compared 1 dot early), the sprite size and OBJ enable reads of a sprite fetch, and the first pixel's late BG and OBJ enable read; `WX` 0 with `SCX mod 8` above 0 starting the window 1 dot later is taken from the test's own source. No ROM in the suites measures two things about the window: how long a sprite over it stalls the line (the window's tiles are used, as Pan Docs describes) and that going back to the background when it is disabled costs no dots. The OAM bug follows the Pan Docs corruption patterns; which row an access hits (the one the scan reads in the next M-cycle) is fitted to Blargg's `4-scanline_timing`. Of Blargg's single `oam_bug` ROMs, `7-timing_effect` prints more than its 8 KiB text buffer holds, overwrites its own code and restarts; the combined `oam_bug.gb`, which the suite runs, passes that test. All 24 mealybug tests pass; 2 gbmicrotest ROMs give a verdict that differs, `stat_write_glitch_l154_d` and `halt_op_dupe_delay`, and neither can pass on a DMG (see `tools/microtest-expected-failures.txt`).
 - CGB support is so far the choice of the model, the state its boot ROM leaves, the memory banks, the undocumented registers, the colours, double speed, the VRAM DMA and the sound; see [Models](#models). The collection's cgb-acid-hell, which no suite runs, matches its picture too. The PPU is that of a CPU CGB C: other revisions differ in some of the dots (mealybug has other pictures for a CPU CGB D). All 3,154 of gambatte's ROMs checked on a CPU CGB C pass, and all 1,740 checked on a DMG. Unless said otherwise, everything here is about the DMG.
 - Audio advances in whole M-cycles, and the core's output is unfiltered (the front end applies the high-pass filter). Not modelled on either console: the zombie-mode envelope quirks. Nor, on a CGB, the wrong value a CPU CGB C can give for `PCM12` or `PCM34` when it is read as a channel's output changes, and what a CPU CGB C does with writes to `NR10` and `NR43` (SameBoy). All 161 gambatte sound ROMs checked on a CPU CGB C pass, and all 139 checked on a DMG.
+- The link cable joins two consoles, not the four of the DMG-07 adapter, and there is no printer and no infrared port. Between two windows the bytes are exact and some of the timing inside a transfer is not; see [Two players](#two-players). That code has a part of its own for Windows (Winsock), which has not been built or run there yet.
 - Only ROM-only, MBC1, MBC2, MBC3 and MBC5 cartridges. Others (MBC6, MBC7, HuC1, the camera and so on) are rejected at load time.
 - Work RAM of a DMG starts as the boot ROM leaves it, untouched: 256-byte pages of `00` and of `FF` by turns, the other way round in every second 2 KiB. That is the pattern of gambatte's dump of one console, without the 2% of its bits that differ. Its ROMs `oamdma_srcFE00_readFE00` and `oamdma_srcFE00_busyread0000`, `busyreadA000` and `busyreadC000` copy pages they never wrote and need it. Other consoles can hold something else. High RAM, and all RAM of a CGB, start at 0, which is not what a console has.
 - On a DMG, register power-on values are the post-boot ones for the CPU registers, the divider (DIV reads 0xAB at the entry point), `P1` (0xCF), `IF` (0xE1) and the sound registers; most other I/O registers start at zero, and the unused bits of some registers other than `IF`, `TAC`, `P1`, `SC` and `STAT` read as zero rather than one.
