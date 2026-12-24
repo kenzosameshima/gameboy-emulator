@@ -117,12 +117,15 @@ static void put_sprite(
     }
 }
 
-/* Turns the LCD on with `lcdc` and runs one whole frame. */
+/*
+ * Turns the LCD on with `lcdc` and runs two whole frames: line 0 of the first
+ * has no sprites.
+ */
 static void draw(uint8_t lcdc)
 {
     ppu_write(&ppu, PPU_LCDC_ADDRESS, (uint8_t)(lcdc | LCD_ON));
 
-    for (unsigned dots = 0; dots < FRAME_DOTS; dots += 4) {
+    for (unsigned dots = 0; dots < 2 * FRAME_DOTS; dots += 4) {
         ppu_step(&ppu, 4);
     }
 }
@@ -181,7 +184,26 @@ static void test_background_tile(void)
     expect_blank(16, 0, 144, 8, 0);
     expect_blank(8, 8, 152, 8, 0);
     expect_blank(0, 16, 160, 128, 0);
-    assert(ppu.frames == 1);
+    assert(ppu.frames == 2);
+}
+
+/* The first line after the LCD is switched on has no scan and so no sprites. */
+static void test_first_line_has_no_sprites(void)
+{
+    begin();
+    put_solid_tile(1, 3);
+    put_sprite(0, 16, 8, 1, 0);
+    ppu_write(&ppu, PPU_LCDC_ADDRESS, (uint8_t)(LCD_ON | OBJ_ON | TILES_UNSIGNED));
+
+    for (unsigned frame = 0; frame < 2; frame++) {
+        while (ppu.frames == frame) {
+            ppu_step(&ppu, 4);
+        }
+
+        for (unsigned y = 0; y < 8; y++) {
+            assert(pixel(0, y) == (frame == 0 && y == 0 ? 0 : 3));
+        }
+    }
 }
 
 static void test_background_palette(void)
@@ -1626,6 +1648,7 @@ int main(void)
     test_pixels_on_each_console();
     test_cleared_screen_is_white();
     test_background_tile();
+    test_first_line_has_no_sprites();
     test_background_palette();
     test_scrolling();
     test_tile_data_addressing();

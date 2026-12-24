@@ -1187,14 +1187,19 @@ static void test_mode3_length_rule(void)
                     uint8_t wx = window_on ? window_xs[w] : 0;
                     uint8_t lcdc = (uint8_t)(0x91 | (obj ? 0x02 : 0) |
                                              (window_on ? 0x20 : 0));
+                    unsigned window_x = window_on && wx < 166 ? wx + 1u : 0;
                     unsigned expected = 80 + mode3_length_rule(
-                        scx, obj != 0, window_on && wx < 166 ? wx + 1u : 0,
-                        xs, count);
+                        scx, obj != 0, window_x, xs, count);
+
+                    /* The first line after LCD on has no sprites. */
+                    unsigned first = 80 + mode3_length_rule(
+                        scx, false, window_x, xs, count);
 
                     /* WX 0 with a fine scroll starts the window 1 dot
                      * later (mealybug m3_window_timing_wx_0). */
                     if (window_on && wx == 0 && (scx & 7) != 0) {
                         expected++;
+                        first++;
                     }
 
                     setup_quiet();
@@ -1210,7 +1215,7 @@ static void test_mode3_length_rule(void)
 
                     ppu_write(&ppu, PPU_LCDC_ADDRESS, lcdc);
 
-                    assert(drawing_end_on_line(0) == expected);
+                    assert(drawing_end_on_line(0) == first);
                     assert(drawing_end_on_line(1) == expected);
                 }
             }
@@ -1289,6 +1294,79 @@ static void test_late_hblank_by_step(void)
         assert(ppu.line_dot >= 252u + cases[i].scx);
         assert(ppu.line_dot < 252u + cases[i].scx + cases[i].step);
         assert((interrupts.second_half != 0) == cases[i].late);
+    }
+}
+
+/*
+ * A write to IF still decides about what the PPU requests on the next dot, so
+ * that is marked: SCX 3 at either speed, and nothing a dot sooner or later.
+ */
+static void test_request_in_the_first_dot(void)
+{
+    for (unsigned variant = 0; variant < 3 * 8; variant++) {
+        uint8_t scx = variant % 8;
+        bool doubled = variant >= 16;
+        unsigned step = doubled ? 2 : 4;
+
+        setup_quiet();
+        hardware = variant < 8 ? HARDWARE_DMG : HARDWARE_CGB;
+        speed.doubled = doubled;
+        ppu_write(&ppu, PPU_SCX_ADDRESS, scx);
+
+        /* To dot 82 of line 1: the M-cycles of a normal line start 2 dots in. */
+        while (ppu.ly != 1 || ppu.line_dot != 82) {
+            ppu_step(&ppu, 2);
+        }
+
+        ppu_write(&ppu, PPU_STAT_ADDRESS, PPU_STAT_HBLANK_INTERRUPT);
+        ppu_step(&ppu, step);
+        clear_irqs();
+
+        while (!irq(INTERRUPT_LCD_STAT)) {
+            interrupts_begin_cycle(&interrupts);
+            ppu_step(&ppu, step);
+        }
+
+        unsigned into_cycle = (252u + scx - 82) % step;
+
+        assert(interrupts.first_dot ==
+               (into_cycle == 1 ? INTERRUPT_LCD_STAT : 0));
+        interrupts_begin_cycle(&interrupts);
+        assert(interrupts.first_dot == 0);
+    }
+}
+
+/*
+ * After drawing VRAM and OAM open when STAT reads mode 0: the dot before the
+ * drawing's end at normal speed, and that dot itself in double speed.
+ */
+static void test_access_after_drawing(void)
+{
+    for (unsigned variant = 0; variant < 3 * 8; variant++) {
+        uint8_t scx = variant % 8;
+        bool doubled = variant >= 16;
+        unsigned opens = 252u + scx - (doubled ? 0 : 1);
+
+        setup_quiet();
+        hardware = variant < 8 ? HARDWARE_DMG : HARDWARE_CGB;
+        speed.doubled = doubled;
+        ppu_write(&ppu, PPU_SCX_ADDRESS, scx);
+
+        while (ppu.ly != 1 || ppu.line_dot != 240) {
+            ppu_step(&ppu, 1);
+        }
+
+        for (unsigned dot = 240; dot < 270; dot++) {
+            bool open = dot >= opens;
+            Access a = access_now();
+
+            assert(ppu.line_dot == dot);
+            assert(stat_mode() ==
+                   (open ? PPU_MODE_HBLANK : PPU_MODE_DRAWING));
+            assert(a.vram_read == open && a.vram_write == open);
+            assert(a.oam_read == open && a.oam_write == open);
+            ppu_step(&ppu, 1);
+        }
     }
 }
 
@@ -1723,6 +1801,8 @@ int main(void)
     test_hblank_interrupt_cycle_after_lcd_on();
     test_mode3_length_rule();
     test_late_hblank_by_step();
+    test_request_in_the_first_dot();
+    test_access_after_drawing();
     test_half_of_the_cycle_by_dot();
     test_half_of_the_cycle_on_line_0();
     test_line_in_double_speed();

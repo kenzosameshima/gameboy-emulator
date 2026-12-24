@@ -40,6 +40,15 @@ typedef struct InterruptRegisters {
     uint8_t second_half;
 
     /*
+     * Of the M-cycle that just ended: sources the PPU requested in its first dot.
+     * A write to IF in that M-cycle still decides about them (gambatte's
+     * m2int_m0irq/m2int_m0irq_scx3_ifw_*, on both consoles and at both speeds;
+     * the scx4 ones show that a dot later is too late). They show it for HBlank,
+     * and the PPU's other requests are taken to be the same.
+     */
+    uint8_t first_dot;
+
+    /*
      * Whether every request counts as late, as on a CGB. There a CPU in HALT
      * samples before its M-cycle begins, and a DMG's in the middle of it
      * (SameBoy, Core/sm83_cpu.c). That is what gambatte's halt/ ROMs show, and
@@ -73,6 +82,7 @@ static inline void interrupts_begin_cycle(InterruptRegisters *interrupts)
 {
     interrupts->late = 0;
     interrupts->second_half = 0;
+    interrupts->first_dot = 0;
 }
 
 /* Clears the request bits in `mask`, as servicing an interrupt does. */
