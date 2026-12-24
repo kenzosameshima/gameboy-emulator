@@ -436,6 +436,11 @@ static void ppu_compare_lyc(Ppu *ppu, uint8_t ly)
 /* Whether the HBlank the PPU is in counts for the STAT interrupt. */
 static bool ppu_hblank_for_stat(const Ppu *ppu)
 {
+    /* It can begin before the mode does. */
+    if (ppu->mode == PPU_MODE_DRAWING) {
+        return ppu->line_dot >= ppu->hblank_interrupt_dot;
+    }
+
     /* The first line after the LCD is switched on reads as mode 0 but has had
      * no HBlank. */
     if (ppu->mode != PPU_MODE_HBLANK || ppu->pre_draw || !ppu_lcd_on(ppu)) {
@@ -814,6 +819,7 @@ void ppu_reset(Ppu *ppu)
 
     /* Not used before they are set, but a save state holds them. */
     ppu->drawing_end_dot = 0;
+    ppu->hblank_interrupt_dot = 0;
     ppu->hblank_late = false;
     memset(ppu->sprite_positions, 0, sizeof(ppu->sprite_positions));
     ppu->oam_held = false;
@@ -939,10 +945,14 @@ uint8_t ppu_read(const Ppu *ppu, uint16_t address)
  */
 static void ppu_find_drawing_end(Ppu *ppu)
 {
-    unsigned end = OAM_SCAN_END_DOT + ppu_drawing_dots(ppu);
+    unsigned interrupt;
+    unsigned end = OAM_SCAN_END_DOT + ppu_drawing_dots(ppu, &interrupt);
 
+    interrupt += OAM_SCAN_END_DOT;
     ppu->drawing_end_dot = (uint16_t)(
         end < PPU_DOTS_PER_LINE ? end : PPU_DOTS_PER_LINE - 1);
+    ppu->hblank_interrupt_dot = (uint16_t)(
+        interrupt < ppu->drawing_end_dot ? interrupt : ppu->drawing_end_dot);
 }
 
 /* To be called after a write to LCDC, SCX, WX or WY, which can change what is
@@ -1410,15 +1420,25 @@ static void ppu_advance(Ppu *ppu, CpuCycles cycles, bool oam_held)
 
             ppu_start_drawing(ppu);
         } else if (ppu->mode == PPU_MODE_DRAWING) {
+            if (ppu->line_dot < ppu->hblank_interrupt_dot) {
+                return;
+            }
+
+            /*
+             * The interrupt condition begins at hblank_interrupt_dot, which can
+             * be anywhere in the M-cycle that ends at line_dot; a request in its
+             * last 2 dots is met late by a halted CPU, which in double speed is
+             * any request (gambatte's halt/m0int_m0stat_scx3_ds_2).
+             */
+            ppu->hblank_late = ppu->line_dot - ppu->hblank_interrupt_dot < 2;
+            ppu_update_stat_line(ppu);
+
             if (ppu->line_dot < ppu->drawing_end_dot) {
                 return;
             }
 
             /*
-             * The mode changes at drawing_end_dot, which can be anywhere in
-             * the M-cycle that ends at line_dot; a request in its last 2 dots
-             * is met late by a halted CPU, which in double speed is any request
-             * (gambatte's halt/m0int_m0stat_scx3_ds_2). The last pixel is 1 dot
+             * The mode changes at drawing_end_dot. The last pixel is 1 dot
              * back, where a palette write made now still reaches it, so when no
              * dot has passed since the line is drawn on the next access or
              * step.
@@ -1430,7 +1450,6 @@ static void ppu_advance(Ppu *ppu, CpuCycles cycles, bool oam_held)
             }
 
             ppu->mode = PPU_MODE_HBLANK;
-            ppu->hblank_late = ppu->line_dot - ppu->drawing_end_dot < 2;
             ppu_update_stat_line(ppu);
         } else {
             /* HBlank and VBlank both last until the end of the line. */
@@ -1625,6 +1644,8 @@ void ppu_sync_state(Ppu *ppu, StateIo *io)
                       hardware_is_cgb(*ppu->hardware));
     state_bool(io, &ppu->lyc_waiting);
     state_require(io, !ppu->lyc_waiting || hardware_is_cgb(*ppu->hardware));
+    state_u16(io, &ppu->hblank_interrupt_dot);
+    state_require(io, ppu->hblank_interrupt_dot <= ppu->drawing_end_dot);
 
     /* A state is saved between instructions, when no write is landing. */
     ppu->write_landing = false;

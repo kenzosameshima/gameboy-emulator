@@ -26,20 +26,20 @@ enum {
     /* The registers of every component but the cartridge come first, as far
      * as the 32nd write in the PPU's log; the rest of the log is the same
      * again, then come the PPU's memories. See "Save states" in README.md. */
-    REGISTERS_SIZE = 361,
+    REGISTERS_SIZE = 363,
 
     /* SVBK and FF72-FF75, ahead of the work RAM. */
-    MEMORY_AT = 63550,
+    MEMORY_AT = 63552,
     MEMORY_REGISTERS_SIZE = 5,
 
     /* Double speed, and whether a switch is armed. */
-    SPEED_AT = 96450,
+    SPEED_AT = 96452,
 
     /* Source, destination, length, transfer, request, HBlank seen. */
-    HDMA_AT = 96452,
+    HDMA_AT = 96454,
     HDMA_SIZE = 8,
 
-    CARTRIDGE_OFFSET = 96460,
+    CARTRIDGE_OFFSET = 96462,
     CARTRIDGE_REGISTERS_SIZE = 22,      /* the most: the MBC3 and its clock */
 
     ROM_SIZE = 0x200,
@@ -295,11 +295,12 @@ enum {
     WINDOW_CARRIED_AT = 221,
     LYC_MATCH_AT = 222,
     LYC_WAITING_AT = 223,
-    LOG_AT = 232,
+    HBLANK_INTERRUPT_DOT_AT = 224,
+    LOG_AT = 234,
     LOG_ENTRIES = 115,
-    OAM_EXTRA_AT = 17237,
-    SCANNED_SPRITES_AT = 17341,
-    FRAMEBUFFER_AT = 17470,
+    OAM_EXTRA_AT = 17239,
+    SCANNED_SPRITES_AT = 17343,
+    FRAMEBUFFER_AT = 17472,
     PIXELS = EMULATOR_SCREEN_WIDTH * EMULATOR_SCREEN_HEIGHT,
     LAST_PIXEL_AT = FRAMEBUFFER_AT + 2 * (PIXELS - 1)
 };
@@ -428,6 +429,8 @@ static void test_every_limit(void)
         { "lyc_flag without lyc_match on a DMG", LYC_MATCH_AT, 0,
           PPU_AT + 16, 1 },
         { "lyc_waiting on a DMG", LYC_WAITING_AT, 1, 0, 0 },
+        { "hblank_interrupt_dot after the drawing's end",
+          HBLANK_INTERRUPT_DOT_AT + 1, 1, PPU_AT + 18, 0 },
         { "write_count", LOG_AT, LOG_ENTRIES + 1, 0, 0 },
         { "logged dot", LOG_AT + 1, 0xC8, LOG_AT + 2, 1 },
         { "logged register", LOG_AT + 3, 8, 0, 0 },

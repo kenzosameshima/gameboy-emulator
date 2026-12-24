@@ -191,6 +191,8 @@ typedef struct Ppu {
     uint8_t lyc_before;
 
     uint16_t drawing_end_dot;   /* dot of the line where mode 3 ends */
+    uint16_t hblank_interrupt_dot;  /* and where the HBlank interrupt condition
+                                       begins, which is no later */
     bool ly_advanced;           /* LY already shows the next line */
     bool pre_draw;              /* first line after LCD on, before drawing starts */
     bool lcd_on_line;           /* the first line after LCD on, 2 dots short */
@@ -198,7 +200,8 @@ typedef struct Ppu {
                                    still reaches the last pixel */
     bool oam_pulse;             /* the mode 2 interrupt condition, high only
                                    in the last M-cycle of the line before */
-    bool hblank_late;           /* HBlank began in its cycle's last 2 dots */
+    bool hblank_late;           /* the HBlank interrupt condition began in its
+                                   cycle's last 2 dots */
     uint8_t ly153_stage;        /* line 153's LYC comparison: 0 compares 153,
                                    1 is the gap, 2 compares 0 */
     uint8_t unsigned_tile_byte; /* the last byte a CGB's fetchers read with LCDC

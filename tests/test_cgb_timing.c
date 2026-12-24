@@ -273,9 +273,9 @@ static void test_palette_write_has_no_glitch(void)
 
 /*
  * A CGB adds the pixel's column to the whole of SCX to find the tile, and a DMG
- * counts tiles from SCX / 8. With SCX 7 at the start of the line, the second
- * tile is for column 1 on, so if SCX is 0 by then, the CGB is still in the
- * map's first column (AGE's four m3-bg-scx pictures of a CGB).
+ * counts tiles from SCX / 8. With SCX 7 until 7 pixels are thrown away, the
+ * second tile is for column 1 on, so if SCX is 0 by then, the CGB is still in
+ * the map's first column (AGE's four m3-bg-scx pictures of a CGB).
  */
 static void test_tile_column_counts_all_of_scx(void)
 {
@@ -283,7 +283,7 @@ static void test_tile_column_counts_all_of_scx(void)
     ppu.vram[MAP_LOW] = SOLID;
     write(PPU_SCX_ADDRESS, 7);
     write(PPU_LCDC_ADDRESS, LCD | BG_ON | TILES_8000);
-    run_to(1, 88);
+    run_to(1, 91);
     write(PPU_SCX_ADDRESS, 0);
     run_to(2, 0);
     expect(0, 1, 3);

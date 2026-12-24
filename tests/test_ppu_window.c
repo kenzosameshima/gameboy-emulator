@@ -277,15 +277,43 @@ static void test_wx_written_while_drawing(void)
     }
 }
 
-/* SCX mod 8 is read 3 dots into drawing. */
+/*
+ * From dot 84 a pixel is thrown away at each dot until there are SCX mod 8, by
+ * SCX as it is at that dot, so a write counts while the old number is not
+ * reached. A number that has gone by is met again 8 pixels later.
+ */
 static void test_scx_written_while_drawing(void)
 {
-    for (unsigned late = 0; late < 2; late++) {
-        begin(dmg, WINDOW_OFF, 0, 0);
-        run_to(5, 83 + late);
-        write(PPU_SCX_ADDRESS, 5);
-        assert(rest_of_drawing() == PLAIN_END + (late ? 0u : 5u));
-        assert(drawing_end(6) == PLAIN_END + 5);
+    const struct {
+        Console console;
+        uint8_t before;
+        uint8_t after;
+        unsigned dot;       /* the last one in time */
+        unsigned thrown_away;
+    } cases[] = {
+        { dmg, 0, 5, 84, 5 }, { cgb, 0, 5, 83, 5 },
+        { cgb_doubled, 0, 5, 84, 5 },
+        { dmg, 3, 5, 87, 5 }, { cgb, 3, 5, 86, 5 },
+        { cgb_doubled, 3, 5, 87, 5 },
+        { dmg, 5, 1, 89, 9 }, { dmg, 5, 1, 85, 1 }
+    };
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        begin(cases[i].console, WINDOW_OFF, 0, 0);
+        write(PPU_SCX_ADDRESS, cases[i].before);
+        run_to(5, cases[i].dot);
+        write(PPU_SCX_ADDRESS, cases[i].after);
+        assert(rest_of_drawing() == PLAIN_END + cases[i].thrown_away);
+        assert(drawing_end(6) == PLAIN_END + (unsigned)cases[i].after);
+    }
+
+    /* A dot later than the first of them each. */
+    for (size_t i = 0; i < 6; i++) {
+        begin(cases[i].console, WINDOW_OFF, 0, 0);
+        write(PPU_SCX_ADDRESS, cases[i].before);
+        run_to(5, cases[i].dot + 1);
+        write(PPU_SCX_ADDRESS, cases[i].after);
+        assert(rest_of_drawing() == PLAIN_END + (unsigned)cases[i].before);
     }
 }
 
@@ -386,22 +414,139 @@ static void test_window_switched_on_as_it_starts(void)
     }
 }
 
-/* In double speed a write can come at the dot drawing starts, when the sprites
- * have been picked. */
-static void test_sprite_size_written_as_drawing_starts(void)
+/* ---- Sprites ---- */
+
+/*
+ * The scan goes by the sprite size of the dot it reads each sprite at, twice its
+ * number. On a CGB at normal speed a size that shrinks at that very dot still
+ * counts as tall.
+ */
+static void test_sprite_size_written_during_the_scan(void)
 {
-    for (unsigned late = 0; late < 2; late++) {
-        begin(cgb_doubled, WINDOW_OFF, 0, 0);
+    const struct {
+        Console console;
+        bool grows;
+        unsigned lead;      /* of the last write in time before that dot */
+        unsigned step;      /* to the next one */
+    } cases[] = {
+        { dmg, true, 0, 1 }, { dmg, false, 0, 1 },
+        { cgb, true, 0, 1 }, { cgb, false, 1, 1 },
+        { cgb_doubled, true, 0, 2 }, { cgb_doubled, false, 0, 2 }
+    };
+    static const unsigned sprites[] = { 1, 9, 39 };
+    const uint8_t low = WINDOW_OFF | PPU_LCDC_OBJ_ENABLE;
+    const uint8_t tall = low | PPU_LCDC_OBJ_TALL;
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        for (size_t s = 0; s < sizeof(sprites) / sizeof(sprites[0]); s++) {
+            for (unsigned late = 0; late < 2; late++) {
+                bool grows = cases[i].grows;
+
+                begin(cases[i].console, grows ? low : tall, 0, 0);
+                run_to(5, 440);
+
+                /* Line 6 is row 8, which only a tall sprite has. It ends 6 dots
+                 * later for the sprite, which is at the end of a tile. */
+                ppu.oam[sprites[s] * 4] = 14;
+                ppu.oam[sprites[s] * 4 + 1] = 8 + 7;
+                run_to(6, sprites[s] * 2 - cases[i].lead +
+                          late * cases[i].step);
+                write(PPU_LCDC_ADDRESS, grows ? tall : low);
+                assert(drawing_end(6) ==
+                       PLAIN_END + (grows == (late == 0) ? 6u : 0u));
+            }
+        }
+    }
+}
+
+/*
+ * A DMG gives up a sprite's fetch when the OBJ layer goes off during it. The
+ * sprite is reached at dot 108 and fetched from 113 to 118. A CGB does not look.
+ */
+static void test_obj_layer_switched_off_during_a_fetch(void)
+{
+    const struct {
+        Console console;
+        unsigned dot;
+        unsigned stall;
+    } cases[] = {
+        { dmg, 113, 4 }, { dmg, 114, 5 }, { dmg, 118, 9 }, { dmg, 119, 10 },
+        { dmg, 120, 11 }, { cgb, 113, 11 }, { cgb, 118, 11 }
+    };
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        begin(cases[i].console, WINDOW_OFF | PPU_LCDC_OBJ_ENABLE, 0, 0);
+        run_to(5, 440);
+        ppu.oam[0] = 16 + 6;
+        ppu.oam[1] = 24;
+        run_to(6, cases[i].dot);
+        write(PPU_LCDC_ADDRESS, WINDOW_OFF);
+        assert(rest_of_drawing() == PLAIN_END + cases[i].stall);
+    }
+
+    /* The sprite does not show, even if the layer is back for its later
+     * pixels. */
+    begin(dmg, WINDOW_OFF | PPU_LCDC_OBJ_ENABLE, 0, 0);
+    write(PPU_OBP0_ADDRESS, IDENTITY);
+    run_to(5, 440);
+    memcpy(ppu.oam, (const uint8_t[]){ 16 + 6, 24, SOLID, 0 }, 4);
+    run_to(6, 115);
+    write(PPU_LCDC_ADDRESS, WINDOW_OFF);
+    run_to(6, 117);
+    write(PPU_LCDC_ADDRESS, WINDOW_OFF | PPU_LCDC_OBJ_ENABLE);
+    run_to(8, 0);
+    assert(ppu.framebuffer[6 * PPU_SCREEN_WIDTH + 23] == BACKGROUND);
+    assert(ppu.framebuffer[7 * PPU_SCREEN_WIDTH + 23] == WINDOW);
+}
+
+/* What holds the last pixel back, a sprite or a CGB's window there, does not hold
+ * back the HBlank interrupt, only the mode. */
+static void test_hblank_interrupt_before_the_last_pixel(void)
+{
+    const struct {
+        Console console;
+        uint8_t sprite_x;
+        uint8_t wx;
+        unsigned interrupt;
+        unsigned end;
+    } cases[] = {
+        { dmg, 0, NEVER, PLAIN_END, PLAIN_END },
+        { dmg, 167, NEVER, PLAIN_END, PLAIN_END + 6 },
+        { cgb, 167, NEVER, PLAIN_END, PLAIN_END + 6 },
+        { cgb_doubled, 167, NEVER, PLAIN_END, PLAIN_END + 6 },
+        { dmg, 166, NEVER, PLAIN_END + 6, PLAIN_END + 6 },
+        { dmg, 0, 166, PLAIN_END, PLAIN_END },
+        { cgb, 0, 166, PLAIN_END, PLAIN_END + 6 },
+        { cgb, 0, 165, PLAIN_END + 6, PLAIN_END + 6 }
+    };
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        begin(cases[i].console, WINDOW_ON | PPU_LCDC_OBJ_ENABLE, 0,
+              cases[i].wx);
         run_to(5, 440);
 
-        /* Line 6 is row 8, which only a tall sprite has. It ends 6 dots later
-         * for the sprite, which is at the end of a tile. */
-        ppu.oam[0] = 14;
-        ppu.oam[1] = 8 + 7;
-        run_to(6, 79 + late);
-        write(PPU_LCDC_ADDRESS, WINDOW_OFF | PPU_LCDC_OBJ_TALL |
-                                PPU_LCDC_OBJ_ENABLE);
-        assert(drawing_end(6) == PLAIN_END + (late ? 0u : 6u));
+        if (cases[i].sprite_x != 0) {
+            ppu.oam[0] = 16 + 6;
+            ppu.oam[1] = cases[i].sprite_x;
+        }
+
+        run_to(6, 100);
+        write(PPU_STAT_ADDRESS, PPU_STAT_HBLANK_INTERRUPT);
+        run_to(6, cases[i].interrupt - 1);
+        interrupts.interrupt_flag = 0;
+        assert(ppu.mode == PPU_MODE_DRAWING);
+        ppu_step(&ppu, 1);
+        assert(interrupts.interrupt_flag == INTERRUPT_LCD_STAT);
+        interrupts.interrupt_flag = 0;
+
+        while (ppu.line_dot < cases[i].end) {
+            assert(ppu.mode == PPU_MODE_DRAWING);
+            ppu_step(&ppu, 1);
+        }
+
+        /* It is one request, not another with the mode. */
+        assert(ppu.mode == PPU_MODE_HBLANK);
+        assert(interrupts.interrupt_flag == 0);
     }
 }
 
@@ -503,7 +648,9 @@ int main(void)
     test_dmg_window_off_before_its_first_tile();
     test_cgb_window_off_with_one_pixel_left();
     test_window_switched_on_as_it_starts();
-    test_sprite_size_written_as_drawing_starts();
+    test_sprite_size_written_during_the_scan();
+    test_obj_layer_switched_off_during_a_fetch();
+    test_hblank_interrupt_before_the_last_pixel();
     test_wx_166();
     test_line_begun_by_wx_166();
     test_a_dmg_line_with_many_writes();
