@@ -589,6 +589,298 @@ static void test_trigger_before_an_envelope_step(void)
     hardware = HARDWARE_DMG;
 }
 
+/* The registers of the channels with an envelope. */
+typedef struct EnvelopeChannel {
+    unsigned channel;
+    uint16_t envelope;
+    uint16_t trigger;
+} EnvelopeChannel;
+
+static const EnvelopeChannel envelope_channels[3] = {
+    { 0, APU_NR12_ADDRESS, APU_NR14_ADDRESS },
+    { 1, APU_NR22_ADDRESS, APU_NR24_ADDRESS },
+    { 3, APU_NR42_ADDRESS, APU_NR44_ADDRESS }
+};
+
+/*
+ * Writing NRx2 while the channel plays changes its volume (Pan Docs, "Audio
+ * details", zombie mode; SameBoy, Core/apu.c, up to the CPU CGB C). The values
+ * are worked out by hand from Pan Docs' rule: 1 more if the old period was 0,
+ * else 2 more if it counted down, then 16 less that if the direction changes.
+ * On a DMG a value that ends in 0 has no fixed result, and changes nothing here.
+ */
+static void test_envelope_write_changes_the_volume(void)
+{
+    static const HardwareMode consoles[] = { HARDWARE_DMG, HARDWARE_CGB };
+    static const struct {
+        uint8_t old;            /* the high nibble is the volume */
+        uint8_t value;
+        uint8_t volume[2];      /* on a DMG and on a CGB */
+    } writes[] = {
+        /* Up, period 0. */
+        { 0x58, 0x08, { 6, 6 } }, { 0x08, 0x08, { 1, 1 } },
+        { 0xF8, 0x08, { 0, 0 } }, { 0x58, 0xF9, { 6, 6 } },
+        { 0x58, 0x13, { 10, 10 } }, { 0xF8, 0x13, { 0, 0 } },
+        { 0x58, 0x10, { 5, 10 } },
+        /* Down, period 0. */
+        { 0x50, 0x13, { 6, 6 } }, { 0xF0, 0x13, { 0, 0 } },
+        { 0x50, 0x08, { 10, 10 } }, { 0x10, 0x08, { 14, 14 } },
+        { 0xF0, 0x0B, { 0, 0 } }, { 0x50, 0x50, { 5, 6 } },
+        /* Up, running. */
+        { 0x5A, 0x08, { 5, 5 } }, { 0x5A, 0xF9, { 5, 5 } },
+        { 0x5A, 0x11, { 11, 11 } }, { 0x0A, 0x11, { 0, 0 } },
+        { 0xFA, 0x11, { 1, 1 } }, { 0x5A, 0x10, { 5, 11 } },
+        /* Down, running. */
+        { 0x53, 0x12, { 7, 7 } }, { 0xF3, 0x13, { 1, 1 } },
+        { 0xE3, 0x13, { 0, 0 } }, { 0x53, 0x08, { 9, 9 } },
+        { 0xF3, 0x0A, { 15, 15 } }, { 0xE3, 0x08, { 0, 0 } },
+        { 0x53, 0x10, { 5, 7 } }
+    };
+
+    for (size_t console = 0; console < 2; console++) {
+        hardware = consoles[console];
+
+        for (size_t c = 0; c < 3; c++) {
+            const EnvelopeChannel *regs = &envelope_channels[c];
+            const ApuChannel *channel = &apu.channel[regs->channel];
+
+            for (size_t i = 0; i < sizeof(writes) / sizeof(writes[0]); i++) {
+                fresh();
+                write(regs->envelope, writes[i].old);
+                write(regs->trigger, 0x80);
+                write(regs->envelope, writes[i].value);
+
+                if (channel->volume != writes[i].volume[console]) {
+                    fprintf(stderr, "%02X to %02X: got %u, want %u\n",
+                            writes[i].old, writes[i].value, channel->volume,
+                            writes[i].volume[console]);
+                }
+
+                assert(channel->volume == writes[i].volume[console]);
+                assert(channel_on(regs->channel));
+                assert(read(regs->envelope) == writes[i].value);
+            }
+
+            /* The way games use it: 08 moves the volume up by 1, round past
+             * 15, so 15 of them move it down by 1. */
+            fresh();
+            write(regs->envelope, 0x98);
+            write(regs->trigger, 0x80);
+
+            for (unsigned i = 1; i <= 40; i++) {
+                write(regs->envelope, 0x08);
+                assert(channel->volume == (9 + i) % 16);
+            }
+
+            /* A trigger takes the volume from the register. */
+            write(regs->envelope, 0x48);
+            write(regs->trigger, 0x80);
+            assert(channel->volume == 4);
+
+            /* A channel that is off keeps its volume, and 00 to 07 switch it
+             * off as ever. */
+            write(regs->envelope, 0x07);
+            assert(!channel_on(regs->channel) && channel->volume == 4);
+            write(regs->envelope, 0x08);
+            write(regs->envelope, 0x08);
+            assert(!channel_on(regs->channel) && channel->volume == 4);
+        }
+    }
+
+    hardware = HARDWARE_DMG;
+}
+
+/*
+ * An envelope that has to go past 15 or below 0 stops until the next trigger,
+ * and then a period of 0 adds nothing. One that has just got there has not
+ * stopped yet.
+ */
+static void test_envelope_write_after_it_stopped(void)
+{
+    static const struct {
+        uint8_t old;
+        unsigned clocks;            /* of the envelope, before the writes */
+        uint8_t writes[3];
+        uint8_t volumes[3];
+    } runs[] = {
+        { 0xF9, 1, { 0x08, 0x08, 0x08 }, { 15, 15, 15 } },
+        { 0xE9, 2, { 0x08, 0x08, 0x13 }, { 15, 15, 1 } },
+        { 0xE9, 1, { 0x08, 0x08, 0x08 }, { 15, 0, 1 } },
+        { 0x11, 2, { 0x08, 0x08, 0x08 }, { 14, 14, 14 } },
+        { 0x11, 1, { 0x08, 0x08, 0x08 }, { 14, 15, 0 } },
+        /* A period of 0 never clocks it, so it does not stop. */
+        { 0xF8, 9, { 0x08, 0x08, 0x08 }, { 0, 1, 2 } }
+    };
+
+    for (size_t c = 0; c < 3; c++) {
+        const EnvelopeChannel *regs = &envelope_channels[c];
+        const ApuChannel *channel = &apu.channel[regs->channel];
+
+        for (size_t i = 0; i < sizeof(runs) / sizeof(runs[0]); i++) {
+            fresh();
+            write(regs->envelope, runs[i].old);
+            write(regs->trigger, 0x80);
+            run(runs[i].clocks * 8 * FRAME_TICK);
+
+            for (size_t w = 0; w < 3; w++) {
+                write(regs->envelope, runs[i].writes[w]);
+                assert(channel->volume == runs[i].volumes[w]);
+            }
+        }
+
+        /* A new direction does not start it again, and a trigger does. */
+        fresh();
+        write(regs->envelope, 0xF9);
+        write(regs->trigger, 0x80);
+        run(8 * FRAME_TICK);
+        write(regs->envelope, 0x91);
+        assert(channel->volume == 1);
+        run(32 * FRAME_TICK);
+        assert(channel->volume == 1);
+        write(regs->trigger, 0x80);
+        assert(channel->volume == 9);
+        run(8 * FRAME_TICK);
+        assert(channel->volume == 8);
+    }
+}
+
+/*
+ * With a period of 0 the envelope counts 8, and in the first of them a period
+ * written clocks it at the next step of the sequencer, of any kind, that has
+ * the rise of the counter's bit before it. The first six rows are SameSuite's
+ * channel_*_nrx2_speed_change, the rest is SameBoy's.
+ */
+static void test_envelope_period_written_over_0(void)
+{
+    enum { QUARTER = FRAME_TICK / 4 };
+
+    static const HardwareMode consoles[] = { HARDWARE_DMG, HARDWARE_CGB };
+    static const struct {
+        uint8_t value;
+        unsigned quarter;       /* of a tick, when it is written, */
+        unsigned early;         /* less so many T-cycles */
+        unsigned clocks[3];     /* the ticks that change the volume */
+    } periods[] = {
+        { 0x09, 3, 0, { 2, 8, 16 } }, { 0x0A, 3, 0, { 2, 16, 32 } },
+        { 0x09, 5, 0, { 2, 8, 16 } }, { 0x0A, 5, 0, { 2, 16, 32 } },
+        { 0x09, 1, 0, { 1, 8, 16 } }, { 0x0A, 1, 0, { 1, 16, 32 } },
+        /* In the M-cycle of a tick, that tick is over. */
+        { 0x09, 4, 4, { 2, 8, 16 } },
+        /* The tick before step 7 closes it. */
+        { 0x09, 23, 0, { 7, 16, 24 } }, { 0x09, 25, 0, { 7, 16, 24 } },
+        { 0x09, 27, 0, { 64, 72, 80 } }, { 0x09, 28, 4, { 64, 72, 80 } },
+        { 0x09, 29, 0, { 64, 72, 80 } }, { 0x0F, 41, 0, { 64, 120, 176 } },
+        /* The next time round it is open from there to the next one. */
+        { 0x09, 251, 0, { 64, 72, 80 } }, { 0x09, 253, 0, { 64, 72, 80 } },
+        { 0x09, 255, 0, { 65, 72, 80 } }, { 0x09, 257, 0, { 65, 72, 80 } }
+    };
+
+    for (size_t console = 0; console < 2; console++) {
+        hardware = consoles[console];
+
+        for (size_t c = 0; c < 3; c++) {
+            const EnvelopeChannel *regs = &envelope_channels[c];
+            const ApuChannel *channel = &apu.channel[regs->channel];
+
+            for (size_t i = 0; i < sizeof(periods) / sizeof(periods[0]); i++) {
+                unsigned at = periods[i].quarter * QUARTER - periods[i].early;
+
+                fresh();
+                write(regs->envelope, 0x08);
+                write(regs->trigger, 0x80);
+                run(at);
+                assert(channel->volume == 0);
+                apu_write(&apu, regs->envelope, periods[i].value,
+                          (uint16_t)(timer.divider + periods[i].early));
+                assert(channel->volume == 1);
+
+                for (unsigned n = 0; n < 3; n++) {
+                    unsigned clock = periods[i].clocks[n] * FRAME_TICK;
+
+                    run(clock - 4 - at);
+                    assert(channel->volume == 1 + n);
+                    run(4);
+                    assert(channel->volume == 2 + n);
+                    at = clock;
+                }
+            }
+
+            /* A period of 0 again before that step takes it back. The bit has
+             * risen since, so the next period waits for the step after. */
+            fresh();
+            write(regs->envelope, 0x08);
+            write(regs->trigger, 0x80);
+            run(QUARTER);
+            write(regs->envelope, 0x09);
+            run(2 * QUARTER);
+            write(regs->envelope, 0x08);
+            write(regs->envelope, 0x09);
+            assert(channel->volume == 2);
+            run(2 * FRAME_TICK - 3 * QUARTER - 4);
+            assert(channel->volume == 2);
+            run(4);
+            assert(channel->volume == 3);
+
+            /* After a trigger just before step 7 the count is one longer, and
+             * the way is open until the step 6 after that. */
+            fresh();
+            write(regs->envelope, 0x08);
+            run(29 * QUARTER);
+            write(regs->trigger, 0x80);
+            write(regs->envelope, 0x09);
+            write(regs->envelope, 0x08);
+            assert(channel->volume == 1);
+            run(4 * QUARTER);
+            assert(channel->volume == 1);
+            write(regs->envelope, 0x09);
+            assert(channel->volume == 2);
+            run(2 * QUARTER);
+            assert(channel->volume == 2);
+            run(QUARTER);
+            assert(channel->volume == 3);
+
+            fresh();
+            write(regs->envelope, 0x08);
+            run(29 * QUARTER);
+            write(regs->trigger, 0x80);
+            write(regs->envelope, 0x09);
+            run(3 * QUARTER);
+            assert(channel->volume == 2);
+
+            /* An envelope that is due keeps its step. */
+            fresh();
+            write(regs->envelope, 0x09);
+            write(regs->trigger, 0x80);
+            run(31 * QUARTER);
+            write(regs->envelope, 0x0A);
+            assert(channel->volume == 0);
+            run(QUARTER);
+            assert(channel->volume == 1);
+            run(16 * FRAME_TICK - 4);
+            assert(channel->volume == 1);
+            run(4);
+            assert(channel->volume == 2);
+
+            /* The tick that does nothing after switching the APU on with the
+             * bit set does not clock it either. */
+            apu_init(&apu, &hardware, &speed);
+            counter_at(FRAME_TICK / 2);
+            write(APU_NR52_ADDRESS, 0x00);
+            write(APU_NR52_ADDRESS, 0x80);
+            write(regs->envelope, 0x08);
+            write(regs->trigger, 0x80);
+            run(QUARTER);
+            write(regs->envelope, 0x09);
+            run(QUARTER + FRAME_TICK - 4);
+            assert(channel->volume == 1);
+            run(4);
+            assert(channel->volume == 2);
+        }
+    }
+
+    hardware = HARDWARE_DMG;
+}
+
 /*
  * A counter that ran out reloads on a trigger: 256 for the wave channel. The
  * next step (1) does not clock lengths, so it comes up one short.
@@ -1435,6 +1727,9 @@ int main(void)
     test_sweep_overflow_is_late();
     test_trigger_holds_the_sweep();
     test_trigger_before_an_envelope_step();
+    test_envelope_write_changes_the_volume();
+    test_envelope_write_after_it_stopped();
+    test_envelope_period_written_over_0();
     test_length_reload_on_trigger();
     test_length_counters_survive_power_off();
     test_divider_reset_clocks_the_sequencer();

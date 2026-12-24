@@ -47,6 +47,11 @@ enum {
      * step a trigger can add. */
     MAX_STEP_TIMER = 8 + 1,
 
+    /* Values of envelope_timer that count no envelope clocks: the sequencer's
+     * next step, whichever it is, clocks the envelope, or the one after. */
+    ENVELOPE_NEXT_STEP = MAX_STEP_TIMER + 1,
+    ENVELOPE_STEP_AFTER = MAX_STEP_TIMER + 2,
+
     /* Apu.phase when the APU is switched on. */
     PHASE_NORMAL_SPEED = 3,
     PHASE_DOUBLE_SPEED = 0,
@@ -218,24 +223,31 @@ static void start_sweep(Apu *apu, uint16_t counter)
     }
 }
 
-/*
- * The envelope timer counts 8 when the period is 0, but then never runs.
- *
- * It is one longer if the sequencer's next step is the one that clocks it (Pan
- * Docs, "Audio details"). Step 6 is over for a trigger in the same M-cycle, on
- * both consoles: gambatte's sound/ch2_init_reset_env_counter_timing_11 and _13
- * to _15.
- */
+/* The envelope timer counts 8 when the period is 0, but changes nothing. */
+static uint8_t envelope_period(uint8_t envelope)
+{
+    return (envelope & 7u) != 0 ? envelope & 7u : 8;
+}
+
+/* Whether the sequencer's next step after a write is the one that clocks
+ * envelopes. Step 6 is over for a trigger in the same M-cycle, on both consoles:
+ * gambatte's sound/ch2_init_reset_env_counter_timing_11 and _13 to _15. */
+static bool before_envelope_step(const Apu *apu, uint16_t counter)
+{
+    return apu->frame_step == 7 ||
+           (apu->frame_step == 6 && cycles_to_tick(counter) == 0);
+}
+
+/* The first period is one longer if the sequencer's next step is the one that
+ * clocks envelopes (Pan Docs, "Audio details"). */
 static void start_envelope(Apu *apu, unsigned channel, uint16_t counter)
 {
     uint8_t envelope = channel_register(apu, channel, REGISTER_ENVELOPE);
-    uint8_t period = envelope & 7u;
 
     apu->channel[channel].volume = envelope >> 4;
-    apu->channel[channel].envelope_timer = period != 0 ? period : 8;
+    apu->channel[channel].envelope_timer = envelope_period(envelope);
 
-    if (apu->frame_step == 7 ||
-        (apu->frame_step == 6 && cycles_to_tick(counter) == 0)) {
+    if (before_envelope_step(apu, counter)) {
         apu->channel[channel].envelope_timer++;
     }
 }
@@ -390,7 +402,8 @@ static void finish_sweep(Apu *apu)
     }
 }
 
-static void clock_envelopes(Apu *apu)
+/* An envelope that would go past 15 or below 0 stops until the next trigger. */
+static void clock_envelopes(Apu *apu, uint8_t step)
 {
     static const uint8_t envelope_channels[] = {
         CHANNEL_PULSE_1, CHANNEL_PULSE_2, CHANNEL_NOISE
@@ -400,20 +413,32 @@ static void clock_envelopes(Apu *apu)
         unsigned channel = envelope_channels[i];
         ApuChannel *state = &apu->channel[channel];
         uint8_t envelope = channel_register(apu, channel, REGISTER_ENVELOPE);
-        uint8_t period = envelope & 7u;
+        bool up = (envelope & 0x08) != 0;
 
-        if (period == 0 || state->envelope_timer == 0 ||
-            --state->envelope_timer != 0) {
+        if (state->envelope_timer == ENVELOPE_STEP_AFTER) {
+            state->envelope_timer = ENVELOPE_NEXT_STEP;
             continue;
         }
 
-        state->envelope_timer = period;
+        if (state->envelope_timer != ENVELOPE_NEXT_STEP &&
+            (step != 7 || state->envelope_timer == 0 ||
+             --state->envelope_timer != 0)) {
+            continue;
+        }
 
-        if ((envelope & 0x08) != 0) {
-            if (state->volume < 15) {
-                state->volume++;
-            }
-        } else if (state->volume > 0) {
+        /* As after a trigger, step 7 does not count right after step 6. */
+        state->envelope_timer =
+            (uint8_t)(envelope_period(envelope) + (step == 6 ? 1u : 0u));
+
+        if ((envelope & 7u) == 0) {
+            continue;
+        }
+
+        if (state->volume == (up ? 15 : 0)) {
+            state->envelope_timer = 0;
+        } else if (up) {
+            state->volume++;
+        } else {
             state->volume--;
         }
     }
@@ -436,9 +461,7 @@ static void clock_frame_sequencer(Apu *apu)
         clock_sweep(apu);
     }
 
-    if (step == 7) {
-        clock_envelopes(apu);
-    }
+    clock_envelopes(apu, step);
 
     apu->frame_step = (step + 1u) % FRAME_STEPS;
 }
@@ -792,6 +815,87 @@ static void write_control(
     }
 }
 
+/*
+ * What a write to NRx2 does to the timer of an envelope that has not stopped.
+ * With a period of 0 it runs on, and until the first step 6 after it starts to
+ * count 8 a new period clocks the envelope at the sequencer's next step, if the
+ * counter's bit rises before it, or else at the one after. SameSuite's
+ * channel_1_nrx2_speed_change and SameBoy have it so.
+ */
+static void change_envelope_period(
+    Apu *apu,
+    unsigned channel,
+    uint8_t previous,
+    uint16_t counter
+)
+{
+    uint8_t *timer = &apu->channel[channel].envelope_timer;
+    uint8_t envelope = channel_register(apu, channel, REGISTER_ENVELOPE);
+    bool before_step_7 = before_envelope_step(apu, counter);
+
+    if ((envelope & 7u) == 0) {
+        if (*timer >= ENVELOPE_NEXT_STEP) {
+            *timer = before_step_7 ? 9 : 8;
+        }
+
+        return;
+    }
+
+    if ((previous & 7u) != 0 ||
+        (*timer != 9 && *timer != (before_step_7 ? 1 : 8))) {
+        return;
+    }
+
+    /* The bit is still set when the first tick after a power on is skipped, and
+     * rises again before the step. */
+    if (cycles_to_tick(counter) > FRAME_SEQUENCER_BIT ||
+        apu->frame_step == FRAME_STEP_SKIP) {
+        *timer = ENVELOPE_NEXT_STEP;
+    } else if (apu->frame_step != 6 || before_step_7) {
+        *timer = ENVELOPE_STEP_AFTER;
+    }
+}
+
+/*
+ * "Zombie mode": writing NRx2 while the channel plays changes its volume. The
+ * rule is the one Pan Docs ("Audio details") gives for its CGB-02 and CGB-04 and
+ * SameBoy has up to the CPU CGB C. SameBoy has it on a DMG too, but says that
+ * the result of writing a value that ends in 0 varies there, so here that
+ * changes nothing. SameSuite's channel_*_nrx2_glitch and channel_*_volume ROMs
+ * are for the CPU CGB E, whose rule is another.
+ */
+static void write_envelope(
+    Apu *apu,
+    unsigned channel,
+    uint8_t previous,
+    uint16_t counter
+)
+{
+    ApuChannel *state = &apu->channel[channel];
+    uint8_t envelope = channel_register(apu, channel, REGISTER_ENVELOPE);
+    bool stopped = state->envelope_timer == 0;
+
+    if (is_cgb(apu) || (envelope & 0x0F) != 0) {
+        unsigned volume = state->volume;
+
+        if ((previous & 7u) == 0 && !stopped) {
+            volume++;
+        } else if ((previous & 0x08) == 0) {
+            volume += 2;
+        }
+
+        if (((previous ^ envelope) & 0x08) != 0) {
+            volume = 16u - volume;
+        }
+
+        state->volume = volume & 0x0F;
+    }
+
+    if (!stopped) {
+        change_envelope_period(apu, channel, previous, counter);
+    }
+}
+
 static void write_wave_ram(Apu *apu, uint16_t address, uint8_t value)
 {
     unsigned index;
@@ -869,8 +973,14 @@ void apu_write(Apu *apu, uint16_t address, uint8_t value, uint16_t counter)
         load_length(apu, address, value);
         break;
     case REGISTER_ENVELOPE:
-        if (channel != CHANNEL_WAVE && !dac_enabled(apu, channel)) {
+        if (channel == CHANNEL_WAVE) {
+            break;
+        }
+
+        if (!dac_enabled(apu, channel)) {
             apu->channel[channel].enabled = false;
+        } else if (apu->channel[channel].enabled) {
+            write_envelope(apu, channel, previous, counter);
         }
         break;
     default:
@@ -950,7 +1060,7 @@ static void sync_channel(Apu *apu, unsigned channel, StateIo *io)
     state_u8(io, &state->volume);
     state_require(io, state->volume <= 15);
     state_u8(io, &state->envelope_timer);
-    state_require(io, state->envelope_timer <= MAX_STEP_TIMER);
+    state_require(io, state->envelope_timer <= ENVELOPE_STEP_AFTER);
     state_u16(io, &state->lfsr);
     state_require(io, state->lfsr <= 0x7FFF);
     state_u16(io, &state->shadow_frequency);
