@@ -7,6 +7,9 @@
 #
 # Usage: tools/testroms.sh <suite> [runner binary]
 #
+# Without a runner binary, the one named for the suite below is used, taken
+# from the repository root.
+#
 # Suites:
 #   microtest   the gbmicrotest ROMs, checked on a real DMG. Each leaves a
 #               verdict in high RAM (0x01 at FF82 for a pass, 0xFF for a
@@ -67,7 +70,7 @@ SHA256="b9a9d7a1075aa35a3d07c07c34974048672d8520dca9e07a50178f5860c3832c"
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 suite_name="${1:-}"
-runner="$2"
+runner="${2:-}"
 dir="${TESTROMS_DIR:-$root/roms/testroms}"
 release="$dir/$VERSION"
 model=dmg
