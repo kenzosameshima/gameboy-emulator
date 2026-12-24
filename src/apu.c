@@ -38,6 +38,15 @@ enum {
     PULSE_START_DELAY = 8,
     PULSE_RESTART_GAIN = 4,
 
+    /* For how many T-cycles from the M-cycle of a trigger on, that one's end
+     * included, a sweep step does not count; see start_sweep(). */
+    SWEEP_HOLD_DMG = 4,
+    SWEEP_HOLD_CGB = 8,
+
+    /* The longest period of an envelope or a sweep, which 0 stands for, and the
+     * step a trigger can add. */
+    MAX_STEP_TIMER = 8 + 1,
+
     /* Apu.phase when the APU is switched on. */
     PHASE_NORMAL_SPEED = 3,
     PHASE_DOUBLE_SPEED = 0,
@@ -170,7 +179,22 @@ static void set_frequency(Apu *apu, unsigned channel, uint16_t frequency)
     *control = (uint8_t)((*control & ~7u) | (frequency >> 8));
 }
 
-static void start_sweep(Apu *apu)
+/* How many T-cycles after the end of the M-cycle of a write the sequencer's
+ * next tick comes, from the counter apu_write() is given: 0 if it is in that
+ * M-cycle. */
+static unsigned cycles_to_tick(uint16_t counter)
+{
+    return (0u - counter) & (2u * FRAME_SEQUENCER_BIT - 1u);
+}
+
+/*
+ * A trigger holds the sweep for a while, and a step in that time does not
+ * count: gambatte's sound/ch1_init_reset_sweep_counter_timing_4 has it on a DMG
+ * for the step in the write's own M-cycle and _10 on a CPU CGB C for the one an
+ * M-cycle later, while _1 and _7 have the step after that count. SameBoy holds
+ * the sweep's calculation as long, 2 M-cycles on a CGB but the CPU CGB D.
+ */
+static void start_sweep(Apu *apu, uint16_t counter)
 {
     ApuChannel *channel = &apu->channel[CHANNEL_PULSE_1];
     uint8_t sweep = channel_register(apu, CHANNEL_PULSE_1, REGISTER_SWEEP);
@@ -179,6 +203,13 @@ static void start_sweep(Apu *apu)
 
     channel->shadow_frequency = channel_frequency(apu, CHANNEL_PULSE_1);
     channel->sweep_timer = period != 0 ? period : 8;
+
+    if ((apu->frame_step == 2 || apu->frame_step == 6) &&
+        cycles_to_tick(counter) <
+            (is_cgb(apu) ? SWEEP_HOLD_CGB : SWEEP_HOLD_DMG)) {
+        channel->sweep_timer++;
+    }
+
     channel->sweep_negated = false;
     channel->sweep_enabled = period != 0 || shift != 0;
 
@@ -187,14 +218,26 @@ static void start_sweep(Apu *apu)
     }
 }
 
-/* The envelope timer counts 8 when the period is 0, but then never runs. */
-static void start_envelope(Apu *apu, unsigned channel)
+/*
+ * The envelope timer counts 8 when the period is 0, but then never runs.
+ *
+ * It is one longer if the sequencer's next step is the one that clocks it (Pan
+ * Docs, "Audio details"). Step 6 is over for a trigger in the same M-cycle, on
+ * both consoles: gambatte's sound/ch2_init_reset_env_counter_timing_11 and _13
+ * to _15.
+ */
+static void start_envelope(Apu *apu, unsigned channel, uint16_t counter)
 {
     uint8_t envelope = channel_register(apu, channel, REGISTER_ENVELOPE);
     uint8_t period = envelope & 7u;
 
     apu->channel[channel].volume = envelope >> 4;
     apu->channel[channel].envelope_timer = period != 0 ? period : 8;
+
+    if (apu->frame_step == 7 ||
+        (apu->frame_step == 6 && cycles_to_tick(counter) == 0)) {
+        apu->channel[channel].envelope_timer++;
+    }
 }
 
 /*
@@ -217,7 +260,7 @@ static void corrupt_wave_ram(Apu *apu)
 
 /*
  * A pulse channel starts on the APU's clock, a little after the trigger, and
- * one that was off puts out 0 until its first step is over: the duty step does
+ * one that was off puts out 0 until its first step is over. The duty step does
  * not move, so it is step 0 only after the APU was switched on. gambatte's
  * sound/ch1_duty*_pos* and ch2_init_pos_* ROMs show both, on a DMG and on a CPU
  * CGB C. That a channel which was playing starts 4 T-cycles sooner is
@@ -232,11 +275,11 @@ static void start_pulse(Apu *apu, unsigned channel, bool was_playing)
     if (was_playing) {
         state->timer -= PULSE_RESTART_GAIN;
     } else {
-        state->silent = true;
+        state->duty_high = false;
     }
 }
 
-static void trigger(Apu *apu, unsigned channel)
+static void trigger(Apu *apu, unsigned channel, uint16_t counter)
 {
     ApuChannel *state = &apu->channel[channel];
 
@@ -262,12 +305,12 @@ static void trigger(Apu *apu, unsigned channel)
     switch (channel) {
     case CHANNEL_PULSE_1:
         start_pulse(apu, channel, was_playing);
-        start_sweep(apu);
-        start_envelope(apu, channel);
+        start_sweep(apu, counter);
+        start_envelope(apu, channel, counter);
         break;
     case CHANNEL_PULSE_2:
         start_pulse(apu, channel, was_playing);
-        start_envelope(apu, channel);
+        start_envelope(apu, channel, counter);
         break;
     case CHANNEL_WAVE:
         if (about_to_read && !is_cgb(apu)) {
@@ -279,7 +322,7 @@ static void trigger(Apu *apu, unsigned channel)
         state->position = 0;
         break;
     default:
-        start_envelope(apu, channel);
+        start_envelope(apu, channel, counter);
         state->lfsr = 0x7FFF;
         break;
     }
@@ -302,11 +345,28 @@ static void clock_lengths(Apu *apu)
     }
 }
 
+/* A timer that gets to 0 leaves the rest to finish_sweep(). */
 static void clock_sweep(Apu *apu)
 {
     ApuChannel *channel = &apu->channel[CHANNEL_PULSE_1];
 
-    if (channel->sweep_timer == 0 || --channel->sweep_timer != 0) {
+    if (channel->sweep_enabled && channel->sweep_timer != 0) {
+        channel->sweep_timer--;
+    }
+}
+
+/*
+ * The sweep calculates an M-cycle after the tick, so NR52 shows the channel on
+ * right after the tick that ends it, and NR10 can still stop the calculation:
+ * gambatte's sound/ch1_init_reset_sweep_counter_timing_* ROMs, on a DMG and on
+ * a CPU CGB C. They all have a shift of 0. SameBoy waits an M-cycle more for
+ * each shift, which is not modelled.
+ */
+static void finish_sweep(Apu *apu)
+{
+    ApuChannel *channel = &apu->channel[CHANNEL_PULSE_1];
+
+    if (!channel->sweep_enabled || channel->sweep_timer != 0) {
         return;
     }
 
@@ -315,7 +375,7 @@ static void clock_sweep(Apu *apu)
 
     channel->sweep_timer = period != 0 ? period : 8;
 
-    if (!channel->sweep_enabled || period == 0) {
+    if (period == 0) {
         return;
     }
 
@@ -419,6 +479,21 @@ static void clock_noise(Apu *apu, unsigned times)
     }
 }
 
+/*
+ * The waveform is read only as the duty step moves. A duty written meanwhile
+ * waits for the next step, even through a write to the envelope and a trigger:
+ * gambatte's sound/ch1_duty0_to_duty3_pos3 ROMs, on a DMG and on a CPU CGB C
+ * (SameBoy has it so on a DMG only).
+ */
+static void step_duty(Apu *apu, unsigned channel, unsigned times)
+{
+    ApuChannel *state = &apu->channel[channel];
+    uint8_t duty = channel_register(apu, channel, REGISTER_LENGTH) >> 6;
+
+    state->position = (uint8_t)((state->position + times) & 7u);
+    state->duty_high = ((duty_patterns[duty] << state->position) & 0x80) != 0;
+}
+
 static void advance_channels(Apu *apu, uint32_t cycles)
 {
     ApuChannel *wave = &apu->channel[CHANNEL_WAVE];
@@ -461,10 +536,8 @@ static void advance_channels(Apu *apu, uint32_t cycles)
             }
             break;
         default:
-            state->position = (uint8_t)((state->position + expirations) & 7u);
-
             if (expirations != 0) {
-                state->silent = false;
+                step_duty(apu, channel, expirations);
             }
             break;
         }
@@ -476,7 +549,7 @@ static unsigned digital_output(const Apu *apu, unsigned channel)
 {
     const ApuChannel *state = &apu->channel[channel];
 
-    if (!state->enabled || state->silent) {
+    if (!state->enabled) {
         return 0;
     }
 
@@ -490,13 +563,8 @@ static unsigned digital_output(const Apu *apu, unsigned channel)
     }
     case CHANNEL_NOISE:
         return (state->lfsr & 1u) == 0 ? state->volume : 0u;
-    default: {
-        uint8_t duty = channel_register(apu, channel, REGISTER_LENGTH) >> 6;
-
-        return ((duty_patterns[duty] << state->position) & 0x80) != 0
-                   ? state->volume
-                   : 0u;
-    }
+    default:
+        return state->duty_high ? state->volume : 0u;
     }
 }
 
@@ -695,7 +763,12 @@ static void load_length(Apu *apu, uint16_t address, uint8_t value)
 }
 
 /* Writing NRx4 can enable the length counter and trigger the channel. */
-static void write_control(Apu *apu, unsigned channel, uint8_t value)
+static void write_control(
+    Apu *apu,
+    unsigned channel,
+    uint8_t value,
+    uint16_t counter
+)
 {
     ApuChannel *state = &apu->channel[channel];
     bool was_enabled = length_enabled(apu, channel);
@@ -715,7 +788,7 @@ static void write_control(Apu *apu, unsigned channel, uint8_t value)
     }
 
     if ((value & TRIGGER) != 0) {
-        trigger(apu, channel);
+        trigger(apu, channel, counter);
     }
 }
 
@@ -772,7 +845,7 @@ void apu_write(Apu *apu, uint16_t address, uint8_t value, uint16_t counter)
     }
 
     if (offset == REGISTER_CONTROL) {
-        write_control(apu, channel, value);
+        write_control(apu, channel, value, counter);
         return;
     }
 
@@ -813,6 +886,7 @@ void apu_step(Apu *apu, CpuCycles cycles, CounterEdges fell)
 
     if (apu->powered) {
         advance_channels(apu, cycles);
+        finish_sweep(apu);
 
         apu->phase = (uint8_t)((apu->phase + cycles) & 3u);
 
@@ -876,20 +950,20 @@ static void sync_channel(Apu *apu, unsigned channel, StateIo *io)
     state_u8(io, &state->volume);
     state_require(io, state->volume <= 15);
     state_u8(io, &state->envelope_timer);
-    state_require(io, state->envelope_timer <= 8);
+    state_require(io, state->envelope_timer <= MAX_STEP_TIMER);
     state_u16(io, &state->lfsr);
     state_require(io, state->lfsr <= 0x7FFF);
     state_u16(io, &state->shadow_frequency);
     state_require(io, state->shadow_frequency <= MAX_FREQUENCY);
     state_u8(io, &state->sweep_timer);
-    state_require(io, state->sweep_timer <= 8);
+    state_require(io, state->sweep_timer <= MAX_STEP_TIMER);
     state_bool(io, &state->sweep_enabled);
     state_bool(io, &state->sweep_negated);
     state_u8(io, &state->wave_buffer);
     state_require(io, state->wave_buffer <= 15);
     state_bool(io, &state->wave_just_read);
-    state_bool(io, &state->silent);
-    state_require(io, !state->silent || channel <= CHANNEL_PULSE_2);
+    state_bool(io, &state->duty_high);
+    state_require(io, !state->duty_high || channel <= CHANNEL_PULSE_2);
 }
 
 void apu_sync_state(Apu *apu, StateIo *io)

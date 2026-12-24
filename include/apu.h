@@ -58,12 +58,14 @@ typedef struct ApuChannel {
     uint8_t envelope_timer;     /* frame sequencer steps until it changes */
     uint16_t lfsr;              /* noise generator */
     uint16_t shadow_frequency;  /* channel 1 sweep */
-    uint8_t sweep_timer;
+    uint8_t sweep_timer;        /* sweep steps until it calculates; 0 with the
+                                   sweep enabled: in the next M-cycle */
     bool sweep_enabled;
     bool sweep_negated;         /* a negate calculation has been done */
     uint8_t wave_buffer;        /* sample (0-15) the wave channel last read */
     bool wave_just_read;        /* it read a sample in the last M-cycle */
-    bool silent;                /* pulse: in its first step since it was off */
+    bool duty_high;             /* pulse: what the waveform was when the duty
+                                   step last moved; low from off until then */
 } ApuChannel;
 
 /* The mixer's output, each side within +/-APU_MIX_FULL_SCALE. */
@@ -146,7 +148,7 @@ uint8_t apu_read(const Apu *apu, uint16_t address);
 /*
  * `counter` is the system counter at the end of the write's M-cycle, moved down
  * by one bit in double speed as the edges of apu_step() are. Only switching the
- * APU on looks at it.
+ * APU on and a trigger look at it.
  */
 void apu_write(Apu *apu, uint16_t address, uint8_t value, uint16_t counter);
 

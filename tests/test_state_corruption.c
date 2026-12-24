@@ -384,8 +384,8 @@ static void test_every_limit(void)
         { "frame_step", APU_AT + 40, 10, 0, 0 },
         { "phase on a DMG", APU_AT + 41, 2, 0, 0 },
         { "tick_waiting on a DMG", APU_AT + 42, 1, 0, 0 },
-        { "silent pulse", CHANNEL_AT + 19, 2, 0, 0 },
-        { "silent wave", CHANNEL_AT + 2 * CHANNEL_SIZE + 19, 1, 0, 0 },
+        { "duty_high", CHANNEL_AT + 19, 2, 0, 0 },
+        { "duty_high wave", CHANNEL_AT + 2 * CHANNEL_SIZE + 19, 1, 0, 0 },
         { "stat", PPU_AT + 1, 0x80, 0, 0 },
         { "ly", PPU_AT + 4, 154, 0, 0 },
         { "mode", PPU_AT + 11, 4, 0, 0 },
@@ -487,10 +487,10 @@ static void test_every_limit(void)
             { "negative timer", base + 6, 0xFF, 0, 0 },
             { "position", base + 7, wave ? 32 : 8, 0, 0 },
             { "volume", base + 8, 16, 0, 0 },
-            { "envelope_timer", base + 9, 9, 0, 0 },
+            { "envelope_timer", base + 9, 10, 0, 0 },
             { "lfsr", base + 11, 0x80, 0, 0 },
             { "shadow_frequency", base + 13, 8, 0, 0 },
-            { "sweep_timer", base + 14, 9, 0, 0 },
+            { "sweep_timer", base + 14, 10, 0, 0 },
             { "sweep_enabled", base + 15, 2, 0, 0 },
             { "sweep_negated", base + 16, 2, 0, 0 },
             { "wave_buffer", base + 17, 16, 0, 0 },
@@ -544,6 +544,28 @@ static void test_pixel_limits(void)
 
         emulator_destroy(emulator);
     }
+}
+
+/* The longest period, 8, and the step that a trigger can add to it. */
+static void test_step_timer_limits(void)
+{
+    static const size_t timers[] = { CHANNEL_AT + 9, CHANNEL_AT + 14 };
+
+    write_rom(0x00);
+
+    Emulator *emulator = emulator_create();
+
+    assert(emulator != NULL);
+    assert(emulator_load_rom(emulator, rom_path) == EMULATOR_OK);
+    capture(emulator, good);
+
+    for (size_t i = 0; i < 2; i++) {
+        memcpy(bad, good, state_size);
+        bad[HEADER_SIZE + timers[i]] = 9;
+        assert(load_bad(emulator) == EMULATOR_OK);
+    }
+
+    emulator_destroy(emulator);
 }
 
 /* A bank number is loaded only up to the banks the machine can select, and
@@ -747,6 +769,7 @@ int main(void)
     test_every_model();
     test_every_limit();
     test_pixel_limits();
+    test_step_timer_limits();
     test_register_limits();
     test_speed_switch_limits();
     test_hdma_limits();

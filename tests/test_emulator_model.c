@@ -445,6 +445,7 @@ static void test_boot_note(void)
         assert(channel->enabled && channel->volume == 0);
         assert(channel->length == 64);
         assert(channel->position == 6);
+        assert(channel->duty_high);     /* step 6 of 10000111 */
         assert(channel->timer == 148);
         assert(emulator->apu.frame_step == 0);
 

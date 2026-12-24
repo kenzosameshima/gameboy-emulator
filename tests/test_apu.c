@@ -389,6 +389,7 @@ static void test_sweep_runs_on_steps_2_and_6(void)
     run(2 * FRAME_TICK);             /* steps 0 and 1 */
     assert(channel_on(0));
     run(FRAME_TICK);                 /* step 2 */
+    run(4);
     assert(!channel_on(0));
 
     /* 0x300 -> 0x480 at step 2 -> 0x6C0 at step 6, and 0x6C0 + 0x360
@@ -403,7 +404,189 @@ static void test_sweep_runs_on_steps_2_and_6(void)
     run(3 * FRAME_TICK);             /* steps 3, 4 and 5 */
     assert(channel_on(0));
     run(FRAME_TICK);                 /* step 6 */
+    run(4);
     assert(!channel_on(0));
+}
+
+/* Channel 1 at frequency 0x700, which overflows when the sweep adds it to
+ * itself, on the second sweep step after the trigger. */
+static void start_sweep_that_overflows(void)
+{
+    write(APU_NR12_ADDRESS, 0xF0);
+    write(APU_NR10_ADDRESS, 0x20);   /* period 2, adding, shift 0 */
+    write(APU_NR13_ADDRESS, 0x00);
+    write(APU_NR14_ADDRESS, 0x87);
+}
+
+/*
+ * The sweep takes an M-cycle to calculate: NR52 still shows the channel right
+ * after the tick (gambatte's ch1_init_reset_sweep_counter_timing_nr52_1 to 4),
+ * and NR10 at 0 by then stops the calculation (_timing_1 to 12, which leave out
+ * that very M-cycle, where a console gives another pitch).
+ */
+static void test_sweep_overflow_is_late(void)
+{
+    static const HardwareMode consoles[] = { HARDWARE_DMG, HARDWARE_CGB };
+
+    for (size_t console = 0; console < 2; console++) {
+        hardware = consoles[console];
+
+        fresh();
+        start_sweep_that_overflows();
+        run(7 * FRAME_TICK);         /* steps 0 to 6, the last just now */
+        assert(channel_on(0));
+        run(4);
+        assert(!channel_on(0));
+
+        fresh();
+        start_sweep_that_overflows();
+        run(7 * FRAME_TICK - 4);
+        write(APU_NR10_ADDRESS, 0x00);
+        run(16 * FRAME_TICK);
+        assert(channel_on(0));
+
+        fresh();
+        start_sweep_that_overflows();
+        run(7 * FRAME_TICK + 4);
+        write(APU_NR10_ADDRESS, 0x00);
+        assert(!channel_on(0));
+
+        /* A trigger in between starts over. */
+        fresh();
+        start_sweep_that_overflows();
+        run(7 * FRAME_TICK);
+        start_sweep_that_overflows();
+        run(7 * FRAME_TICK);         /* steps 7 to 5: one sweep step */
+        assert(channel_on(0));
+        run(FRAME_TICK + 4);         /* step 6 */
+        assert(!channel_on(0));
+    }
+
+    hardware = HARDWARE_DMG;
+}
+
+/*
+ * Runs up to `m_cycles` M-cycles before the sequencer's tick number `tick`,
+ * counted from fresh(), and triggers there as the CPU does: the write's own
+ * M-cycle is the first of them, and passes with the next run().
+ */
+static void trigger_before_tick(uint16_t address, unsigned tick,
+                                unsigned m_cycles)
+{
+    assert(timer.divider == 0);
+    run(tick * FRAME_TICK - 4 * m_cycles);
+    apu_write(&apu, address, 0x87, (uint16_t)(timer.divider + 4));
+}
+
+/*
+ * A trigger holds the sweep for a while, and a sweep step in that time does not
+ * count: the one in the write's own M-cycle, and on a CGB the one in the next
+ * M-cycle too (gambatte's ch1_init_reset_sweep_counter_timing_4 and _10, and _1
+ * and _7 for the step an M-cycle later).
+ */
+static void test_trigger_holds_the_sweep(void)
+{
+    /* The third tick is step 2, and the seventh step 6. */
+    static const struct {
+        HardwareMode console;
+        unsigned tick;
+        unsigned m_cycles;
+        bool held;
+    } triggers[] = {
+        { HARDWARE_DMG, 3, 1, true }, { HARDWARE_DMG, 3, 2, false },
+        { HARDWARE_DMG, 7, 1, true }, { HARDWARE_DMG, 7, 2, false },
+        { HARDWARE_CGB, 3, 1, true }, { HARDWARE_CGB, 3, 2, true },
+        { HARDWARE_CGB, 3, 3, false }, { HARDWARE_CGB, 7, 2, true },
+        { HARDWARE_CGB, 7, 3, false }
+    };
+
+    for (size_t i = 0; i < sizeof(triggers) / sizeof(triggers[0]); i++) {
+        unsigned second_step = triggers[i].tick + 4;
+
+        if (triggers[i].held) {
+            second_step += 4;
+        }
+
+        hardware = triggers[i].console;
+        fresh();
+        write(APU_NR12_ADDRESS, 0xF0);
+        write(APU_NR10_ADDRESS, 0x20);      /* period 2, as above */
+        trigger_before_tick(APU_NR14_ADDRESS, triggers[i].tick,
+                            triggers[i].m_cycles);
+        run(4 * triggers[i].m_cycles);
+        run((second_step - triggers[i].tick) * FRAME_TICK);
+        assert(channel_on(0));
+        run(4);
+        assert(!channel_on(0));
+    }
+
+    /* Steps that do not clock the sweep have nothing to hold: from step 1 on
+     * there are steps 2 and 6. */
+    hardware = HARDWARE_CGB;
+    fresh();
+    write(APU_NR12_ADDRESS, 0xF0);
+    write(APU_NR10_ADDRESS, 0x20);
+    trigger_before_tick(APU_NR14_ADDRESS, 2, 1);
+    run(4 + 5 * FRAME_TICK);
+    assert(channel_on(0));
+    run(4);
+    assert(!channel_on(0));
+
+    hardware = HARDWARE_DMG;
+}
+
+/*
+ * A trigger makes the envelope's first period one longer if the sequencer's next
+ * step is the one that clocks it, 7 (Pan Docs, "Audio details"). Step 6 is over
+ * for a trigger in its own M-cycle (gambatte's ch2_init_reset_env_counter_
+ * timing_9 to 16, on both consoles).
+ */
+static void test_trigger_before_an_envelope_step(void)
+{
+    static const HardwareMode consoles[] = { HARDWARE_DMG, HARDWARE_CGB };
+    static const uint16_t envelopes[] = {
+        APU_NR12_ADDRESS, APU_NR22_ADDRESS, APU_NR42_ADDRESS
+    };
+    static const uint16_t controls[] = {
+        APU_NR14_ADDRESS, APU_NR24_ADDRESS, APU_NR44_ADDRESS
+    };
+    static const uint8_t channels[] = { 0, 1, 3 };
+
+    /* The 7th tick is step 6, the 8th and the 16th step 7. */
+    static const struct {
+        unsigned tick;
+        unsigned m_cycles;
+        unsigned period;
+        unsigned clocked_at;
+    } triggers[] = {
+        { 6, 1, 1, 8 }, { 7, 2, 1, 8 }, { 7, 1, 1, 16 }, { 8, 2048, 1, 16 },
+        { 8, 2, 1, 16 }, { 8, 1, 1, 16 }, { 9, 2048, 1, 16 }, { 9, 1, 1, 16 },
+        { 7, 2, 2, 16 }, { 7, 1, 2, 24 }
+    };
+
+    for (size_t console = 0; console < 2; console++) {
+        hardware = consoles[console];
+
+        for (size_t i = 0; i < 3; i++) {
+            const ApuChannel *channel = &apu.channel[channels[i]];
+
+            for (size_t t = 0; t < sizeof(triggers) / sizeof(triggers[0]);
+                 t++) {
+                unsigned tick = triggers[t].tick;
+
+                fresh();
+                write(envelopes[i], (uint8_t)(0x08 | triggers[t].period));
+                trigger_before_tick(controls[i], tick, triggers[t].m_cycles);
+                run(4 * triggers[t].m_cycles);
+                run((triggers[t].clocked_at - tick) * FRAME_TICK - 4);
+                assert(channel->volume == 0);
+                run(4);
+                assert(channel->volume == 1);
+            }
+        }
+    }
+
+    hardware = HARDWARE_DMG;
 }
 
 /*
@@ -1131,6 +1314,59 @@ static void test_first_pulse_step_is_silent(void)
     hardware = HARDWARE_DMG;
 }
 
+/* What the mixer puts out for a pulse channel, alone and at full volume, while
+ * its waveform is high. */
+enum { PULSE_HIGH = 15 * 8 };
+
+/*
+ * The waveform is read as the duty step moves, so a new duty waits for the next
+ * step, even if the envelope is written and the channel triggered meanwhile
+ * (gambatte's ch1_duty0_to_duty3_pos3 ROMs, for both consoles).
+ */
+static void test_duty_waits_for_the_next_step(void)
+{
+    static const HardwareMode consoles[] = { HARDWARE_DMG, HARDWARE_CGB };
+
+    for (size_t console = 0; console < 2; console++) {
+        hardware = consoles[console];
+
+        for (unsigned channel = 0; channel < 2; channel++) {
+            const PulseRegisters *pulse = &pulses[channel];
+
+            fresh();
+            write(APU_NR50_ADDRESS, 0x77);
+            write(APU_NR51_ADDRESS, (uint8_t)(0x11 << channel));
+            write(pulse->duty, 0x00);       /* 00000001 from step 0 on */
+            write(pulse->envelope, 0xF0);
+            write(pulse->low, 0xF0);
+            write(pulse->trigger, 0x87);
+
+            for (unsigned step = 0; step < 3; step++) {
+                (void)steps_until_it_moves(channel, 4);
+            }
+
+            /* Step 3 is low, and high in the new waveform. */
+            write(pulse->duty, 0xC0);       /* 01111110 */
+            assert(apu_mix(&apu).left == -PULSE_HIGH);
+            write(pulse->envelope, 0xF8);
+            assert(apu_mix(&apu).left == -PULSE_HIGH);
+            write(pulse->trigger, 0x87);
+            assert(apu_mix(&apu).left == -PULSE_HIGH);
+            (void)steps_until_it_moves(channel, 4);
+            assert(apu_mix(&apu).left == PULSE_HIGH);
+
+            /* And the other way round. */
+            write(pulse->duty, 0x00);
+            write(pulse->trigger, 0x87);
+            assert(apu_mix(&apu).left == PULSE_HIGH);
+            (void)steps_until_it_moves(channel, 4);
+            assert(apu_mix(&apu).left == -PULSE_HIGH);
+        }
+    }
+
+    hardware = HARDWARE_DMG;
+}
+
 /* The way back to normal speed costs the APU a T-cycle: the phase falls by one
  * and what a channel that plays waits for comes one later. The way to double
  * speed moves neither. */
@@ -1196,6 +1432,9 @@ int main(void)
     test_sweep_overflow_on_trigger();
     test_noise_lfsr();
     test_sweep_runs_on_steps_2_and_6();
+    test_sweep_overflow_is_late();
+    test_trigger_holds_the_sweep();
+    test_trigger_before_an_envelope_step();
     test_length_reload_on_trigger();
     test_length_counters_survive_power_off();
     test_divider_reset_clocks_the_sequencer();
@@ -1219,6 +1458,7 @@ int main(void)
     test_pulse_start_is_late();
     test_pulse_start_in_double_speed();
     test_first_pulse_step_is_silent();
+    test_duty_waits_for_the_next_step();
     test_speed_switch_moves_the_phase();
 
     printf("APU tests passed!\n");
