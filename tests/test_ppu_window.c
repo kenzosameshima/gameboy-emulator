@@ -249,6 +249,56 @@ static void test_wy_set_to_the_line_being_drawn(void)
 
 /* ---- The length of drawing ---- */
 
+/*
+ * AGE's stat-mode-window: STAT read at 4 moments, 4 dots apart, on lines with
+ * each SCX mod 8, for these WX. Its LCDC has bit 0 clear, which blanks the
+ * window but does not take its dots away. The values are those the ROM expects,
+ * of a DMG CPU C (-dmgC) and of a CGB with a DMG game (-ncmBCE). The two differ
+ * for WX 166 alone.
+ */
+static void test_age_stat_mode_window(void)
+{
+    static const uint8_t wxs[] = {
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 162, 163, 164, 165, 166, 167
+    };
+    static const char *const no_window[4] = {
+        "00003333", "00000000", "00000000", "00000000"
+    };
+    static const char *const window[4] = {
+        "33333333", "00333333", "00000033", "00000000"
+    };
+    static const char *const window_at_wx_0[4] = {
+        "33333333", "03333333", "00000333", "00000000"
+    };
+    const Console consoles[] = { dmg, { HARDWARE_CGB_COMPATIBILITY, false } };
+
+    for (size_t i = 0; i < sizeof(consoles) / sizeof(consoles[0]); i++) {
+        for (size_t j = 0; j < sizeof(wxs); j++) {
+            uint8_t wx = wxs[j];
+            bool starts = wx < 166 ||
+                          (wx == 166 && consoles[i].mode != HARDWARE_DMG);
+            const char *const *want = !starts ? no_window
+                                    : wx == 0 ? window_at_wx_0 : window;
+
+            begin(consoles[i], PPU_LCDC_LCD_ENABLE | PPU_LCDC_WINDOW_ENABLE,
+                  8, wx);
+
+            for (unsigned ly = 8; ly < 40; ly++) {
+                unsigned read = ly / 8 - 1;
+                unsigned scx = ly % 8;
+
+                run_to(ly, 4);
+                write(PPU_SCX_ADDRESS, (uint8_t)scx);
+                run_to(ly, 254 + read * 4);
+
+                unsigned mode = ppu_read(&ppu, PPU_STAT_ADDRESS) & 3u;
+
+                assert(mode == (unsigned)(want[read][scx] - '0'));
+            }
+        }
+    }
+}
+
 /* A window that WX moves away from in time costs nothing, and one it moves to
  * costs its 6 dots. */
 static void test_wx_written_while_drawing(void)
@@ -642,6 +692,7 @@ int main(void)
     test_dot_wy_is_met_at();
     test_dot_wy_0_is_met_at();
     test_wy_set_to_the_line_being_drawn();
+    test_age_stat_mode_window();
     test_wx_written_while_drawing();
     test_scx_written_while_drawing();
     test_window_switched_off_as_it_starts();

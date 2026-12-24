@@ -860,8 +860,9 @@ static unsigned window_hblank_start(uint8_t lcdc, uint8_t wy, uint8_t wx)
  * Starting the window restarts the fetcher and lengthens mode 3 by 6 dots,
  * whatever WX from 0 to 15: the gbmicrotest win*_a and _b ROMs find line 1
  * still drawing at one M-cycle and in mode 0 at the next, 256 here.
- * Nothing changes if the window is off, below the line, past the right edge,
- * or hidden because the background is off.
+ * Nothing changes if the window is off, below the line or past the right edge.
+ * One that is blank because the background is off still takes its dots (AGE's
+ * stat-mode-window).
  */
 static void test_window_lengthens_mode3(void)
 {
@@ -878,11 +879,13 @@ static void test_window_lengthens_mode3(void)
         assert(window_hblank_start(LCD_ON | WINDOW_ON, 0, wx) == 256);
     }
 
-    /* The window is not on this line, or not drawn at all. */
+    /* The window is not on this line. */
     assert(window_hblank_start(LCD_ON | WINDOW_ON, 2, 7) == 252);
     assert(window_hblank_start(LCD_ON | WINDOW_ON, 0, 167) == 252);
+
+    /* The background is off. */
     assert(window_hblank_start((LCD_ON | WINDOW_ON) & ~PPU_LCDC_BG_ENABLE,
-                               0, 7) == 252);
+                               0, 7) == 256);
 
     /* It adds to SCX: 251 + 6 + 3 = 260, in the M-cycle up to 262. */
     setup();
