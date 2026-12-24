@@ -16,9 +16,14 @@
  * high RAM instead: 0x01 at FF82 for a pass, 0xFF for a failure. Those tests
  * were checked on a real DMG, and most finish within a frame or two.
  *
+ * With --registers the ROM is one of the AGE test ROMs, which executes LD B,B
+ * (opcode 0x40) when it is finished, with 3 5 8 13 21 34 in B, C, D, E, H and
+ * L for a pass and anything else for a failure.
+ *
  * The run stops as soon as a verdict is seen.
  *
- * Usage: rom_test <rom> [max T-cycles] [--microtest] [--model auto|dmg|cgb]
+ * Usage: rom_test <rom> [max T-cycles] [--microtest | --registers]
+ *                 [--model auto|dmg|cgb]
  *
  * The model is the console to run the ROM on, a DMG unless given. The budget is
  * real time: a CGB in double speed gets no less of it.
@@ -56,6 +61,10 @@ enum {
     MICROTEST_FAIL = 0xFF,
     MICROTEST_CHECK_CYCLES = 4096,
     MICROTEST_MAX_CYCLES = 2000000,
+
+    /* --registers: the opcode that ends a test, and the default budget. */
+    LD_B_B = 0x40,
+    REGISTERS_MAX_CYCLES = 100000000,
 
     /* How often cartridge RAM is checked for a verdict. */
     RAM_CHECK_CYCLES = 1000000,
@@ -185,6 +194,46 @@ static void check_microtest(Emulator *emulator, Capture *capture)
     }
 }
 
+/* Reads the verdict a ROM leaves in the registers. */
+static void check_registers(const Emulator *emulator, Capture *capture)
+{
+    const Registers *r = &emulator->cpu.registers;
+    const uint8_t values[6] = { r->b, r->c, r->d, r->e, r->h, r->l };
+
+    if (memcmp(values, MOONEYE_PASS, sizeof(values)) == 0) {
+        capture->passed = 1;
+    } else {
+        capture->failed = 1;
+    }
+}
+
+/* Runs until LD B,B is about to execute or `max_cycles` are used up. */
+static EmulatorStatus run_to_ld_b_b(
+    Emulator *emulator,
+    Capture *capture,
+    uint64_t max_cycles
+)
+{
+    uint64_t start = emulator_cycles(emulator);
+    EmulatorStatus status = EMULATOR_OK;
+
+    while (status == EMULATOR_OK &&
+           emulator_cycles(emulator) - start < max_cycles) {
+        if (bus_read(&emulator->bus, emulator->cpu.registers.pc) == LD_B_B) {
+            check_registers(emulator, capture);
+            break;
+        }
+
+        status = emulator_step(emulator);
+
+        if (status == EMULATOR_OK && emulator_is_stalled(emulator)) {
+            status = EMULATOR_STALLED;
+        }
+    }
+
+    return status;
+}
+
 /* Runs until a verdict arrives or `max_cycles` are used up. */
 static EmulatorStatus run_until_verdict(
     Emulator *emulator,
@@ -226,6 +275,7 @@ static EmulatorStatus run_until_verdict(
 int main(int argc, char **argv)
 {
     int microtest = 0;
+    int registers = 0;
     const char *rom = NULL;
     const char *cycles_text = NULL;
     EmulatorModel model = EMULATOR_MODEL_DMG;
@@ -233,6 +283,8 @@ int main(int argc, char **argv)
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--microtest") == 0) {
             microtest = 1;
+        } else if (strcmp(argv[i], "--registers") == 0) {
+            registers = 1;
         } else if (strcmp(argv[i], "--model") == 0 && i + 1 < argc) {
             if (!emulator_model_from_name(argv[++i], &model)) {
                 rom = NULL;
@@ -248,17 +300,19 @@ int main(int argc, char **argv)
         }
     }
 
-    if (rom == NULL) {
+    if (rom == NULL || (microtest && registers)) {
         fprintf(
             stderr,
-            "Usage: %s <rom> [max T-cycles] [--microtest] "
+            "Usage: %s <rom> [max T-cycles] [--microtest | --registers] "
             "[--model auto|dmg|cgb]\n",
             argv[0]
         );
         return 1;
     }
 
-    uint64_t max_cycles = microtest ? MICROTEST_MAX_CYCLES : DEFAULT_MAX_CYCLES;
+    uint64_t max_cycles = microtest   ? MICROTEST_MAX_CYCLES
+                          : registers ? REGISTERS_MAX_CYCLES
+                                      : DEFAULT_MAX_CYCLES;
 
     if (cycles_text != NULL) {
         char *end = NULL;
@@ -289,7 +343,9 @@ int main(int argc, char **argv)
     EmulatorStatus status = emulator_load_rom(emulator, rom);
 
     if (status == EMULATOR_OK) {
-        status = run_until_verdict(emulator, capture, max_cycles, microtest);
+        status = registers
+            ? run_to_ld_b_b(emulator, capture, max_cycles)
+            : run_until_verdict(emulator, capture, max_cycles, microtest);
     }
 
     const char *verdict;

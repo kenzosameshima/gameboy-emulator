@@ -1,0 +1,8 @@
+# AGE test ROMs that are known to fail on a DMG, one path per line
+# relative to the release. tools/testroms.sh age exits 1 only for a failure
+# that is not listed here, and reports listed ROMs that now pass.
+#
+# Baseline when the suite was added: 12 of 14 pass.
+
+age-test-roms/oam/oam-write-dmgC.gb
+age-test-roms/stat-mode-window/stat-mode-window-dmgC.gb

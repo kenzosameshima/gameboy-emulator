@@ -5,10 +5,10 @@
 # screen_test and compares the results with the failures this emulator is
 # known to have.
 #
-# Usage: tools/testroms.sh <suite> [runner binary]
+# Usage: tools/testroms.sh <suite> [runner binary [screenshot runner]]
 #
 # Without a runner binary, the one named for the suite below is used, taken
-# from the repository root.
+# from the repository root. Only the age suites need both runners.
 #
 # Suites:
 #   microtest   the gbmicrotest ROMs, checked on a real DMG. Each leaves a
@@ -40,6 +40,11 @@
 #               speeds (hdma_timing-C), and what HALT does to it
 #               (hdma_during_halt-C). They send their verdict over the serial
 #               port as the Mooneye ROMs do. Runner: build/rom_test.
+#   age         the AGE test ROMs verified on a DMG CPU C. Most run to LD B,B
+#               and leave their verdict in the registers (3 5 8 13 21 34 in B,
+#               C, D, E, H and L for a pass); the m3-bg ROMs are compared with
+#               their pictures. Runners: build/rom_test and build/screen_test.
+#   age-cgb     the same, those verified on a CPU CGB C, on a Game Boy Color.
 #
 # The suites with cgb in the name and mealybug-dma run on a Game Boy Color, the
 # others on a DMG.
@@ -71,6 +76,8 @@ SHA256="b9a9d7a1075aa35a3d07c07c34974048672d8520dca9e07a50178f5860c3832c"
 root="$(cd "$(dirname "$0")/.." && pwd)"
 suite_name="${1:-}"
 runner="${2:-}"
+# Set only by the suites that need both runners.
+screen_runner=""
 dir="${TESTROMS_DIR:-$root/roms/testroms}"
 release="$dir/$VERSION"
 model=dmg
@@ -108,18 +115,31 @@ case "$suite_name" in
         runner="${runner:-$root/build/rom_test}"
         model=cgb
         ;;
+    age)
+        rom_dirs=(age-test-roms)
+        runner="${runner:-$root/build/rom_test}"
+        screen_runner="${3:-$root/build/screen_test}"
+        ;;
+    age-cgb)
+        rom_dirs=(age-test-roms)
+        runner="${runner:-$root/build/rom_test}"
+        screen_runner="${3:-$root/build/screen_test}"
+        model=cgb
+        ;;
     *)
-        echo "Usage: $0 microtest|mealybug|mealybug-cgb|blargg|cgb-acid2|blargg-cgb|mealybug-dma [runner binary]" >&2
+        echo "Usage: $0 microtest|mealybug|mealybug-cgb|blargg|cgb-acid2|blargg-cgb|mealybug-dma|age|age-cgb [runner binary [screenshot runner]]" >&2
         exit 2
         ;;
 esac
 
 expected_file="$root/tools/$suite_name-expected-failures.txt"
 
-if [ ! -x "$runner" ]; then
-    echo "runner not found at $runner (build it with make)" >&2
-    exit 2
-fi
+for binary in "$runner" ${screen_runner:+"$screen_runner"}; do
+    if [ ! -x "$binary" ]; then
+        echo "runner not found at $binary (build it with make)" >&2
+        exit 2
+    fi
+done
 
 fetch() {
     local archive
@@ -142,7 +162,7 @@ fetch() {
     # Only the suites run here: name them one by one, since unzip's wildcards
     # do not reliably cross directory levels.
     unzip -Z1 "$archive" |
-        grep -E '^(gbmicrotest|mealybug-tearoom-tests|blargg|cgb-acid2|dmg-acid2)/' |
+        grep -E '^(gbmicrotest|mealybug-tearoom-tests|blargg|cgb-acid2|dmg-acid2|age-test-roms)/' |
         tr '\n' '\0' |
         xargs -0 unzip -q -o "$archive" -d "$release"
     rm -f "$archive"
@@ -172,9 +192,27 @@ unexpected_passes=()
 cycle_args=()
 [ -n "${TESTROMS_CYCLES:-}" ] && cycle_args=("${TESTROMS_CYCLES}")
 
-# Prints "rom|reference|extra arguments", one ROM per line. Screenshot suites
-# give a reference; microtest and mealybug-dma ROMs judge themselves and give
-# none.
+# The AGE ROMs for one console. A name lists the chip revisions a ROM or a
+# picture was verified on: dmgC is a DMG CPU C, cgb and then letters with a C
+# a CPU CGB C, ncm the same for a game without CGB support. A picture is named
+# for its ROM with that list added.
+list_age_roms() {
+    local verified="$1" rom ref
+
+    find "$release/age-test-roms" -name '*.gb' | sort |
+        grep -E -- "-($verified)[^/]*$" |
+        sed 's/$/||--registers/'
+
+    find "$release/age-test-roms" -name 'm3-bg-*.png' | sort |
+        grep -E -- "-($verified)[A-Z]*\.png$" |
+        while IFS= read -r ref; do
+            rom="${ref%-*}.gb"
+            echo "$rom|$ref|"
+        done
+}
+
+# Prints "rom|reference|extra arguments", one ROM per line. A ROM with a
+# reference is compared with that picture; one without judges itself.
 list_roms() {
     case "$suite_name" in
         microtest)
@@ -218,6 +256,12 @@ list_roms() {
             find "$release/mealybug-tearoom-tests/dma" -name '*.gb' | sort |
                 sed 's/$/||/'
             ;;
+        age)
+            list_age_roms 'dmgC'
+            ;;
+        age-cgb)
+            list_age_roms '(dmgC-)?(cgb|ncm)[A-Z]*C'
+            ;;
     esac
 }
 
@@ -227,10 +271,11 @@ while IFS='|' read -r rom reference extra; do
     if [ "$suite_name" = microtest ]; then
         result="$("$runner" "$rom" ${cycle_args[@]+"${cycle_args[@]}"} --microtest --model "$model" 2>&1 | head -1)"
     elif [ -z "$reference" ]; then
-        result="$("$runner" "$rom" ${cycle_args[@]+"${cycle_args[@]}"} --model "$model" 2>&1 | head -1)"
+        # shellcheck disable=SC2086
+        result="$("$runner" "$rom" ${cycle_args[@]+"${cycle_args[@]}"} $extra --model "$model" 2>&1 | head -1)"
     else
         # shellcheck disable=SC2086
-        result="$("$runner" "$rom" "$reference" $extra --model "$model" 2>&1 | head -1)"
+        result="$("${screen_runner:-$runner}" "$rom" "$reference" $extra --model "$model" 2>&1 | head -1)"
     fi
 
     case "$result" in
@@ -252,6 +297,7 @@ while IFS='|' read -r rom reference extra; do
 done < <(list_roms)
 
 total=$((passed + failed))
+
 
 echo "$suite_name $VERSION: $passed of $total pass"
 
