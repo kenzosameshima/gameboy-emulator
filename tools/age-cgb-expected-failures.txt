@@ -4,5 +4,4 @@
 #
 # Baseline when the suite was added: 32 of 35 pass.
 
-age-test-roms/lcd-align-ly/lcd-align-ly-cgbBC.gb
 age-test-roms/speed-switch/caution/spsw-interrupts-cgbBC.gb

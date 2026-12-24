@@ -89,8 +89,8 @@ enum {
  * double speed an M-cycle is 2 dots, so there every dot can be told apart.
  */
 typedef struct CpuViewDots {
-    /* LY shows the next line, before the end. On the dot before that it reads
-     * as both numbers ANDed; 0 where no access can fall on it. */
+    /* LY shows the next line, before the end. From ly_mixed until then it reads
+     * as both numbers ANDed; 0 where no access can fall in between. */
     uint16_t ly_advance;
     uint16_t ly_mixed;
 
@@ -145,8 +145,8 @@ typedef struct CpuViewDots {
  * the CPU:
  *
  *   ly_advance         lcd_offset/..ly_count_*, enable_display/..ly_count_ds_*,
- *   and ly_mixed       lycint_ly/. At normal speed no ROM reads LY 3 dots
- *                      before the end, where it is taken to have advanced
+ *   and ly_mixed       lycint_ly/. AGE lcd-align-ly-cgbBC shows both, and that
+ *                      LY is mixed for 2 dots at normal speed
  *   ly_153_end         lcd_offset/..ly_count_*, ly0/lycint152_ly153_*
  *   lyc_flag_end       lcd_offset/..m1stat_*, lycint_lycflag/, ly0/..lyc0flag_*
  *   lyc_153_flag_end   ly0/lycint152_lyc153flag_*, which leave 3 to 6 for normal
@@ -191,7 +191,7 @@ static const CpuViewDots dmg_view_dots = {
 /* By whether the CPU runs at double speed. */
 static const CpuViewDots cgb_view_dots[2] = {
     {
-        .ly_advance = 3,
+        .ly_advance = 2,
         .ly_mixed = 4,
         .ly_153_end = 2,
         .lyc_flag_end = 2,

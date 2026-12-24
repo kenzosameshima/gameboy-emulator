@@ -908,7 +908,7 @@ static void test_dots_before_a_line(void)
         unsigned ly_dot;
         unsigned interrupt_dot;
     } lines[] = {
-        { false, false, 453, 454 }, { false, true, 451, 452 },
+        { false, false, 454, 454 }, { false, true, 452, 452 },
         { true, false, 454, 454 }, { true, true, 452, 452 }
     };
 
