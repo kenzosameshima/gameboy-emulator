@@ -363,6 +363,68 @@ static void test_if_and_ie_bits(TestMachine *m)
     assert(interrupts_pending(&m->interrupts) == 0x00);
 }
 
+/* Requests a source in one M-cycle of what the CPU does. */
+typedef struct Request {
+    InterruptRegisters *interrupts;
+    unsigned in_cycle;
+    unsigned cycle;
+    uint8_t source;
+    bool late;
+} Request;
+
+static void request_in_cycle(void *context, CpuCycles cycles)
+{
+    Request *request = context;
+
+    (void)cycles;
+    request->cycle++;
+
+    if (request->cycle == request->in_cycle) {
+        if (request->late) {
+            interrupts_request_late(request->interrupts, request->source);
+        } else {
+            interrupts_request(request->interrupts, request->source);
+        }
+    }
+}
+
+/*
+ * The source being dispatched can be requested again before the handler runs.
+ * That is lost up to the first half of the fifth and last M-cycle, and in the
+ * second half it is kept. Other sources are always kept.
+ */
+static void test_request_during_a_dispatch(TestMachine *m)
+{
+    static const uint8_t program[] = { 0x00 };
+
+    for (unsigned variant = 0; variant < 5 * 2 * 2 * 2; variant++) {
+        bool same = (variant & 1) != 0;
+        bool late = (variant & 2) != 0;
+        bool cgb = (variant & 4) != 0;
+        unsigned cycle = 1 + variant / 8;
+        uint8_t source = same ? INTERRUPT_TIMER : INTERRUPT_SERIAL;
+        Request request = { &m->interrupts, cycle, 0, source, late };
+
+        load(m, program, sizeof(program));
+        m->cpu.ime = true;
+        m->interrupts.all_late = cgb;
+        m->interrupts.interrupt_enable = INTERRUPT_TIMER;
+        m->interrupts.interrupt_flag = INTERRUPT_TIMER;
+        cpu_set_tick_handler(&m->cpu, request_in_cycle, &request);
+
+        assert(cpu_step(&m->cpu) == 20);
+        assert(m->cpu.registers.pc == 0x0050);
+
+        bool kept = !same || (cycle == 5 && late);
+
+        assert(m->interrupts.interrupt_flag == (kept ? source : 0));
+    }
+
+    m->interrupts.all_late = false;
+    m->interrupts.interrupt_flag = 0;
+    load(m, program, sizeof(program));
+}
+
 int main(void)
 {
     TestMachine machine;
@@ -374,6 +436,7 @@ int main(void)
     test_halt_bug(&machine);
     test_ei_halt_returns_to_halt(&machine);
     test_late_request_wakes_halt_a_cycle_later(&machine);
+    test_request_during_a_dispatch(&machine);
     test_dispatch_with_ie_push(&machine);
     test_if_and_ie_bits(&machine);
 

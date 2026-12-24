@@ -433,27 +433,27 @@ static void test_div_write_clocks_serial(void)
     Emulator *emulator = load_div_writes();
 
     bus_write(&emulator->bus, SERIAL_SC_ADDRESS, 0x81);
-    for (unsigned i = 0; i < 8; i++) {
-        /* 0000 + 8: bit 8 is low at the write, so nothing shifts. */
+    for (unsigned i = 0; i < 16; i++) {
+        /* 0000 + 8: bit 7 is low at the write, so nothing happens. */
         emulator->timer.divider = 0x0000;
         assert(emulator_step(emulator) == EMULATOR_OK);
-        assert(emulator->serial.bits_remaining == 8 - i);
+        assert(emulator->serial.edges_remaining == 16 - i);
 
-        /* 0100 + 8: bit 8 is high at the write, so exactly one bit shifts. */
-        emulator->timer.divider = 0x0100;
+        /* 0080 + 8: bit 7 is high at the write, so the clock turns over once. */
+        emulator->timer.divider = 0x0080;
         assert(emulator_step(emulator) == EMULATOR_OK);
         assert(emulator->timer.divider == 4);
-        assert(emulator->serial.bits_remaining == 7 - i);
-        assert(emulator->serial.transferring == (i != 7));
+        assert(emulator->serial.edges_remaining == 15 - i);
+        assert(emulator->serial.transferring == (i != 15));
     }
     assert(bus_read(&emulator->bus, SERIAL_SB_ADDRESS) == 0xFF);
     assert((emulator->interrupts.interrupt_flag & INTERRUPT_SERIAL) != 0);
 
     /* With the external clock there is no transfer to clock. */
     bus_write(&emulator->bus, SERIAL_SC_ADDRESS, 0x80);
-    emulator->timer.divider = 0x0100;
+    emulator->timer.divider = 0x0080;
     assert(emulator_step(emulator) == EMULATOR_OK);
-    assert(emulator->serial.bits_remaining == 8);
+    assert(emulator->serial.edges_remaining == 16);
     emulator_destroy(emulator);
 }
 
@@ -527,7 +527,7 @@ static void test_apu_power_on_reads_the_counter(void)
  * A fall from counting reaches serial and the APU in the M-cycle it happens
  * in, not the next one: the tick advances the timer before it takes the
  * edges. A NOP is one M-cycle, so with the counter 4 short of 0200 (or
- * 2000) the NOP's own tick is the one in which bit 8 (or 12) falls.
+ * 2000) the NOP's own tick is the one in which bit 7 (or 12) falls.
  */
 static void test_counting_edges_arrive_in_their_m_cycle(void)
 {
@@ -537,10 +537,10 @@ static void test_counting_edges_arrive_in_their_m_cycle(void)
     bus_write(&emulator->bus, SERIAL_SC_ADDRESS, 0x81);
     emulator->timer.divider = 0x01F8;
     assert(emulator_step(emulator) == EMULATOR_OK);   /* 01F8 -> 01FC */
-    assert(emulator->serial.bits_remaining == 8);
+    assert(emulator->serial.edges_remaining == 16);
     assert(emulator_step(emulator) == EMULATOR_OK);   /* 01FC -> 0200 */
     assert(emulator->timer.divider == 0x0200);
-    assert(emulator->serial.bits_remaining == 7);
+    assert(emulator->serial.edges_remaining == 15);
     emulator_destroy(emulator);
 
     emulator = load(&program);

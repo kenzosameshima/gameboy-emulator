@@ -102,6 +102,9 @@ static void test_transfer_with_internal_clock(void)
     assert(serial_read(&serial, SERIAL_SC_ADDRESS) == 0x7F);
     assert(interrupts.interrupt_flag == INTERRUPT_SERIAL);
 
+    /* A counter edge is late in the M-cycle on a DMG. */
+    assert(interrupts.second_half == INTERRUPT_SERIAL);
+
     /* Nothing more happens without a new transfer. */
     interrupts.interrupt_flag = 0;
     step_cycles(&serial, 2 * SERIAL_TRANSFER_CYCLES);
@@ -110,11 +113,10 @@ static void test_transfer_with_internal_clock(void)
 }
 
 /*
- * The serial clock is the system counter divided down: a transfer shifts one
- * bit on each falling edge of counter bit 8, which is every 512 T-cycles at
- * multiples of 512, and completes on the eighth. A transfer started between
- * edges therefore finishes sooner than 4096 cycles after the write, and one
- * started just after an edge almost exactly 4096.
+ * The serial clock turns over on each falling edge of counter bit 7, every 256
+ * T-cycles, and a transfer completes on the sixteenth after the write, wherever
+ * bit 8 is. One started between edges therefore finishes sooner than 4096 cycles
+ * after the write, and one started just after an edge almost exactly 4096.
  */
 static unsigned cycles_to_complete(uint16_t start_divider)
 {
@@ -139,25 +141,27 @@ static unsigned cycles_to_complete(uint16_t start_divider)
 
 static void test_transfer_aligns_to_the_system_counter(void)
 {
-    /* On an edge boundary: the first edge is 512 cycles away. */
+    /* On an edge boundary: the first edge is 256 cycles away. */
     assert(cycles_to_complete(0x0000) == 4096);
+    assert(cycles_to_complete(0x0100) == 4096);
 
     /* Halfway to the next edge. */
-    assert(cycles_to_complete(0x0100) == 4096 - 256);
+    assert(cycles_to_complete(0x0080) == 4096 - 128);
 
     /* Just after an edge, and just before one. */
     assert(cycles_to_complete(0x0004) == 4096 - 4);
-    assert(cycles_to_complete(0x01FC) == 4096 - 508);
+    assert(cycles_to_complete(0x00FC) == 4096 - 252);
+    assert(cycles_to_complete(0x01FC) == 4096 - 252);
 
-    /* The same offsets in another 512-cycle window of the counter. */
-    assert(cycles_to_complete(0x1100) == 4096 - 256);
+    /* The same offsets elsewhere in the counter. */
+    assert(cycles_to_complete(0x1180) == 4096 - 128);
     assert(cycles_to_complete(0xFE00) == 4096);
 
     /* The phase the DMG boot ROM leaves: 0xABCC, 52 cycles before an edge. */
-    assert(cycles_to_complete(0xABCC) == 52 + 7 * 512);
+    assert(cycles_to_complete(0xABCC) == 52 + 15 * 256);
 
     /* The counter wraps. */
-    assert(cycles_to_complete(0xFF00) == 4096 - 256);
+    assert(cycles_to_complete(0xFF80) == 4096 - 128);
 }
 
 static void test_restart_and_external_clock(void)
@@ -183,8 +187,8 @@ static void test_restart_and_external_clock(void)
     assert(capture.bytes[1] == 'i');
 
     /*
-     * The restart counts eight edges again from where the counter is: it
-     * was written at counter 100, so the eighth edge is the one at 4096.
+     * The restart counts sixteen edges again from where the counter is: it
+     * was written at counter 100, so the last edge is the one at 4096.
      */
     step_cycles(&serial, SERIAL_TRANSFER_CYCLES - 100 - 4);
     assert(interrupts.interrupt_flag == 0);
@@ -231,8 +235,50 @@ static void test_reset_keeps_output(void)
     assert(capture.bytes[1] == 'Y');
 }
 
-/* Only a fall of counter bit 8 shifts a bit; falls of the others do not. */
-static void test_only_counter_bit_8_clocks_the_transfer(void)
+/* A restart in the middle of a bit begins with a whole one. */
+static void test_restart_puts_the_clock_back(void)
+{
+    InterruptRegisters interrupts;
+    Serial serial;
+
+    interrupts_init(&interrupts);
+    serial_init(&serial, &interrupts, &hardware);
+    counter_at(0);
+    serial_write(&serial, SERIAL_SC_ADDRESS, 0x81);
+    step_cycles(&serial, 256);
+    serial_write(&serial, SERIAL_SC_ADDRESS, 0x81);
+    step_cycles(&serial, 4096 - 4);
+    assert(interrupts.interrupt_flag == 0);
+    step_one(&serial);
+    assert(interrupts.interrupt_flag == INTERRUPT_SERIAL);
+}
+
+/* SB gives its bits away one at a time and takes in ones. */
+static void test_sb_shifts_bit_by_bit(void)
+{
+    InterruptRegisters interrupts;
+    Serial serial;
+
+    interrupts_init(&interrupts);
+    serial_init(&serial, &interrupts, &hardware);
+    counter_at(0);
+    serial_write(&serial, SERIAL_SB_ADDRESS, 0x24);
+    serial_write(&serial, SERIAL_SC_ADDRESS, 0x81);
+
+    static const uint8_t values[] = {
+        0x24, 0x49, 0x93, 0x27, 0x4F, 0x9F, 0x3F, 0x7F, 0xFF
+    };
+
+    for (unsigned bit = 0; bit < 8; bit++) {
+        step_cycles(&serial, 512 - 4);
+        assert(serial_read(&serial, SERIAL_SB_ADDRESS) == values[bit]);
+        step_one(&serial);
+        assert(serial_read(&serial, SERIAL_SB_ADDRESS) == values[bit + 1]);
+    }
+}
+
+/* Only a fall of counter bit 7 clocks a transfer; falls of the others do not. */
+static void test_only_counter_bit_7_clocks_the_transfer(void)
 {
     InterruptRegisters interrupts;
     Serial serial;
@@ -241,17 +287,17 @@ static void test_only_counter_bit_8_clocks_the_transfer(void)
     serial_init(&serial, &interrupts, &hardware);
     serial_write(&serial, SERIAL_SC_ADDRESS, 0x81);
 
-    for (unsigned i = 0; i < 2 * SERIAL_BITS; i++) {
-        serial_step(&serial, (CounterEdges)~0x0100);
+    for (unsigned i = 0; i < 2 * SERIAL_CLOCK_EDGES; i++) {
+        serial_step(&serial, (CounterEdges)~0x0080);
     }
     assert(interrupts.interrupt_flag == 0);
     assert(serial_read(&serial, SERIAL_SC_ADDRESS) == 0xFF);
 
-    for (unsigned i = 0; i < SERIAL_BITS - 1; i++) {
-        serial_step(&serial, 0x0100);
+    for (unsigned i = 0; i < SERIAL_CLOCK_EDGES - 1; i++) {
+        serial_step(&serial, 0x0080);
     }
     assert(interrupts.interrupt_flag == 0);
-    serial_step(&serial, 0x0100);
+    serial_step(&serial, 0x0080);
     assert(interrupts.interrupt_flag == INTERRUPT_SERIAL);
 }
 
@@ -311,7 +357,9 @@ int main(void)
 {
     test_registers();
     test_fast_clock();
-    test_only_counter_bit_8_clocks_the_transfer();
+    test_only_counter_bit_7_clocks_the_transfer();
+    test_restart_puts_the_clock_back();
+    test_sb_shifts_bit_by_bit();
     test_transfer_with_internal_clock();
     test_transfer_aligns_to_the_system_counter();
     test_restart_and_external_clock();

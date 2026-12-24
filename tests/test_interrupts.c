@@ -311,6 +311,25 @@ static void test_priority_and_vectors(void)
     assert(interrupts_vector(INTERRUPT_JOYPAD) == 0x0060);
 }
 
+/* The timer's and the serial port's edge is in another half on each console. */
+static void test_half_of_a_counter_request(void)
+{
+    InterruptRegisters interrupts;
+
+    interrupts_init(&interrupts);
+    interrupts_request_from_counter(&interrupts, INTERRUPT_TIMER);
+    assert(interrupts.interrupt_flag == INTERRUPT_TIMER);
+    assert(interrupts.late == INTERRUPT_TIMER);
+    assert(interrupts.second_half == INTERRUPT_TIMER);
+
+    interrupts_init(&interrupts);
+    interrupts.all_late = true;
+    interrupts_request_from_counter(&interrupts, INTERRUPT_TIMER);
+    assert(interrupts.interrupt_flag == INTERRUPT_TIMER);
+    assert(interrupts.late == INTERRUPT_TIMER);
+    assert(interrupts.second_half == 0);
+}
+
 /*
  * A CPU is stalled when it is waiting in HALT and nothing in this machine
  * can ever end the wait. STOP is not, because input can end it.
@@ -362,6 +381,7 @@ int main(void)
 {
     test_interrupt_registers();
     test_priority_and_vectors();
+    test_half_of_a_counter_request();
     test_cpu_is_stalled();
     test_pending_interrupts_and_halt();
 

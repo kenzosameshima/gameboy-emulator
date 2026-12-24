@@ -77,7 +77,7 @@ void cpu_tick(CPU *cpu, CpuCycles cycles)
     cpu->step_cycles = (CpuCycles)(cpu->step_cycles + cycles);
 
     /* Only requests made in this M-cycle can be late for it. */
-    cpu->interrupts->late = 0;
+    interrupts_begin_cycle(cpu->interrupts);
 
     if (cpu->tick != NULL) {
         cpu->tick(cpu->tick_context, cycles);
@@ -447,6 +447,17 @@ static void cpu_service_interrupt(CPU *cpu)
     }
 
     cpu_idle(cpu);
+
+    /*
+     * IF is still being cleared in the first half of this M-cycle, and what is
+     * requested there is lost. gambatte's *_late_retrigger_* ROMs show the limit
+     * with every source but the joypad, on a DMG and on a CPU CGB C at both
+     * speeds.
+     */
+    interrupts_acknowledge(
+        cpu->interrupts,
+        (uint8_t)(interrupt_mask & ~cpu->interrupts->second_half)
+    );
 }
 
 

@@ -578,6 +578,13 @@ static bool ppu_hblank_for_stat(const Ppu *ppu)
            ppu->ly == FIRST_VBLANK_LINE - 1;
 }
 
+/* Whether what happened that long ago was in the second half of the M-cycle. */
+static bool ppu_in_second_half(const Ppu *ppu, unsigned dots_ago)
+{
+    return dots_ago <
+           speed_real_cycles(ppu->speed->doubled, CYCLES_PER_MCYCLE / 2);
+}
+
 /*
  * The STAT interrupt line is the OR of every enabled condition, and the
  * interrupt is requested when the line rises, so a condition that stays
@@ -585,8 +592,11 @@ static bool ppu_hblank_for_stat(const Ppu *ppu)
  *
  * While the LCD is off only a STAT write moves it, against the comparison as it
  * was then (gambatte's lycEnable/lcdoff_lycirqen_*).
+ *
+ * What moves the line now happened `dots_ago`: the PPU steps an M-cycle at a time
+ * and can be past it.
  */
-static void ppu_update_stat_line(Ppu *ppu)
+static void ppu_update_stat_line_from(Ppu *ppu, unsigned dots_ago)
 {
     bool lyc = ppu->lyc_match && (ppu->stat & PPU_STAT_LYC_INTERRUPT) != 0;
     bool hblank = ppu_hblank_for_stat(ppu) &&
@@ -603,17 +613,27 @@ static void ppu_update_stat_line(Ppu *ppu)
     bool line = lyc || hblank || vblank || pulse;
 
     if (line && !ppu->stat_line) {
-        /* The pulse edge falls late in its M-cycle; the others do not. */
-        if (hblank && !lyc && !vblank && ppu->hblank_late) {
+        bool late = ppu_in_second_half(ppu, dots_ago);
+
+        /* On a DMG the pulse edge always falls late in its M-cycle, and LYC and
+         * VBlank never do. */
+        if (!hardware_is_cgb(*ppu->hardware)) {
+            late = !lyc && !vblank && (!hblank || late);
+        }
+
+        if (late) {
             interrupts_request_late(ppu->interrupts, INTERRUPT_LCD_STAT);
-        } else if (lyc || hblank || vblank) {
-            interrupts_request(ppu->interrupts, INTERRUPT_LCD_STAT);
         } else {
-            interrupts_request_late(ppu->interrupts, INTERRUPT_LCD_STAT);
+            interrupts_request(ppu->interrupts, INTERRUPT_LCD_STAT);
         }
     }
 
     ppu->stat_line = line;
+}
+
+static void ppu_update_stat_line(Ppu *ppu)
+{
+    ppu_update_stat_line_from(ppu, 0);
 }
 
 /* Starts the log of register writes for the line that begins now. */
@@ -946,7 +966,6 @@ void ppu_reset(Ppu *ppu)
     /* Not used before they are set, but a save state holds them. */
     ppu->drawing_end_dot = 0;
     ppu->hblank_interrupt_dot = 0;
-    ppu->hblank_late = false;
     memset(ppu->sprite_positions, 0, sizeof(ppu->sprite_positions));
     ppu->oam_held = false;
     memset(ppu->writes, 0, sizeof(ppu->writes));
@@ -1423,16 +1442,17 @@ static void ppu_land_write(Ppu *ppu)
 static void ppu_compare_new_line(Ppu *ppu)
 {
     bool last = ppu->ly == PPU_LINES_PER_FRAME - 1;
+    unsigned dots_ago = (unsigned)ppu->line_dot - ppu_line_dots(ppu);
 
     if (ppu->ly < FIRST_VBLANK_LINE - 1) {
         ppu->mode = PPU_MODE_OAM_SCAN;
-        ppu_update_stat_line(ppu);
+        ppu_update_stat_line_from(ppu, dots_ago);
     }
 
     ppu_compare_lyc(ppu, last ? 0 : (uint8_t)(ppu->ly + 1));
-    ppu_update_stat_line(ppu);
+    ppu_update_stat_line_from(ppu, dots_ago);
 
-    if (!ppu->speed->doubled && ppu->line_dot == ppu_line_dots(ppu)) {
+    if (!ppu->speed->doubled && dots_ago == 0) {
         ppu_land_write(ppu);
     }
 }
@@ -1440,6 +1460,8 @@ static void ppu_compare_new_line(Ppu *ppu)
 /* Moves to the next line (or the next frame), picking the new mode. */
 static void ppu_finish_line(Ppu *ppu)
 {
+    unsigned dots_ago = (unsigned)ppu->line_dot - ppu_line_dots(ppu);
+
     if (ppu->ly < FIRST_VBLANK_LINE) {
         ppu_find_window_at_line_end(ppu);
     }
@@ -1460,7 +1482,13 @@ static void ppu_finish_line(Ppu *ppu)
     if (ppu->ly == FIRST_VBLANK_LINE) {
         ppu->mode = PPU_MODE_VBLANK;
         ppu->frames++;
-        interrupts_request(ppu->interrupts, INTERRUPT_VBLANK);
+
+        if (hardware_is_cgb(*ppu->hardware) &&
+            ppu_in_second_half(ppu, dots_ago)) {
+            interrupts_request_late(ppu->interrupts, INTERRUPT_VBLANK);
+        } else {
+            interrupts_request(ppu->interrupts, INTERRUPT_VBLANK);
+        }
     } else if (ppu->ly == PPU_LINES_PER_FRAME) {
         ppu_start_frame(ppu);
         ppu->oam_pulse = true;
@@ -1469,7 +1497,7 @@ static void ppu_finish_line(Ppu *ppu)
     }
 
     ppu_update_lyc_flag(ppu);
-    ppu_update_stat_line(ppu);
+    ppu_update_stat_line_from(ppu, dots_ago);
 }
 
 /* Drawing starts: renders the line and works out when it will end. */
@@ -1501,13 +1529,17 @@ static void ppu_announce_next_line(Ppu *ppu)
         }
     }
 
+    /* Before the pulse this is no time at all, and moves nothing. */
+    unsigned dots_ago = (unsigned)ppu->line_dot + OAM_PULSE_LEAD -
+                        ppu_line_dots(ppu);
+
     if (ppu->line_dot >= ppu_line_dots(ppu) - OAM_PULSE_LEAD) {
         ppu->oam_pulse = ppu_next_line_has_oam_interrupt(ppu);
     }
 
     /* Once for both, so that where they come together the line stays high if
      * the comparison held it. */
-    ppu_update_stat_line(ppu);
+    ppu_update_stat_line_from(ppu, dots_ago);
 }
 
 static unsigned ppu_oam_pulse_end_dot(const Ppu *ppu)
@@ -1552,12 +1584,11 @@ static void ppu_advance(Ppu *ppu, CpuCycles cycles, bool oam_held)
 
             /*
              * The interrupt condition begins at hblank_interrupt_dot, which can
-             * be anywhere in the M-cycle that ends at line_dot; a request in its
-             * last 2 dots is met late by a halted CPU, which in double speed is
-             * any request (gambatte's halt/m0int_m0stat_scx3_ds_2).
+             * be anywhere in the M-cycle that ends at line_dot.
              */
-            ppu->hblank_late = ppu->line_dot - ppu->hblank_interrupt_dot < 2;
-            ppu_update_stat_line(ppu);
+            ppu_update_stat_line_from(
+                ppu, (unsigned)ppu->line_dot - ppu->hblank_interrupt_dot
+            );
 
             if (ppu->line_dot < ppu->drawing_end_dot) {
                 return;
@@ -1576,7 +1607,9 @@ static void ppu_advance(Ppu *ppu, CpuCycles cycles, bool oam_held)
             }
 
             ppu->mode = PPU_MODE_HBLANK;
-            ppu_update_stat_line(ppu);
+            ppu_update_stat_line_from(
+                ppu, (unsigned)ppu->line_dot - ppu->hblank_interrupt_dot
+            );
         } else {
             /* HBlank and VBlank both last until the end of the line. */
             if (ppu->ly == PPU_LINES_PER_FRAME - 1) {
@@ -1594,7 +1627,9 @@ static void ppu_advance(Ppu *ppu, CpuCycles cycles, bool oam_held)
                     ppu->ly153_stage = 2;
                     ppu_update_lyc_flag(ppu);
                     ppu_compare_lyc(ppu, 0);
-                    ppu_update_stat_line(ppu);
+                    ppu_update_stat_line_from(
+                        ppu, ppu->line_dot - LINE_153_COMPARES_0_DOT
+                    );
                 }
             }
 
@@ -1737,7 +1772,6 @@ void ppu_sync_state(Ppu *ppu, StateIo *io)
     state_bool(io, &ppu->lcd_on_line);
     state_bool(io, &ppu->render_pending);
     state_bool(io, &ppu->oam_pulse);
-    state_bool(io, &ppu->hblank_late);
     state_u8(io, &ppu->ly153_stage);
     state_require(io, ppu->ly153_stage <= 2);
     state_u64(io, &ppu->frames);

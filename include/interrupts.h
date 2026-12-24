@@ -33,6 +33,13 @@ typedef struct InterruptRegisters {
     uint8_t late;
 
     /*
+     * Of the M-cycle that just ended: sources requested in its second half on
+     * either console. The last M-cycle of a dispatch takes back a request of the
+     * same source made in its first half.
+     */
+    uint8_t second_half;
+
+    /*
      * Whether every request counts as late, as on a CGB. There a CPU in HALT
      * samples before its M-cycle begins, and a DMG's in the middle of it
      * (SameBoy, Core/sm83_cpu.c). That is what gambatte's halt/ ROMs show, and
@@ -49,6 +56,24 @@ void interrupts_request(InterruptRegisters *interrupts, uint8_t mask);
 
 /* Like interrupts_request() for a source whose edge falls late in the cycle. */
 void interrupts_request_late(InterruptRegisters *interrupts, uint8_t mask);
+
+/*
+ * Raises an interrupt whose edge is one of the system counter's: the timer's and
+ * the serial port's. It falls in the second half of the M-cycle on a DMG and in
+ * the first on a CGB (gambatte's tc00_irq_late_retrigger_2 in tima and
+ * start_wait_trigger_int8_read_if_2 in serial).
+ */
+void interrupts_request_from_counter(
+    InterruptRegisters *interrupts,
+    uint8_t mask
+);
+
+/* Forgets which requests were late, as an M-cycle begins. */
+static inline void interrupts_begin_cycle(InterruptRegisters *interrupts)
+{
+    interrupts->late = 0;
+    interrupts->second_half = 0;
+}
 
 /* Clears the request bits in `mask`, as servicing an interrupt does. */
 void interrupts_acknowledge(InterruptRegisters *interrupts, uint8_t mask);

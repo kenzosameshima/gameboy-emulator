@@ -18,9 +18,8 @@ enum {
     SERIAL_SC_FAST_CLOCK = 0x02,
     /* 8 bits at the usual internal clock, 8192 Hz at normal speed. */
     SERIAL_TRANSFER_CYCLES = 4096,
-    /* One bit is shifted on each falling edge of system counter bit 8. */
-    SERIAL_BIT_CYCLES = 512,
-    SERIAL_BITS = 8
+    /* The clock goes there and back for each of the 8 bits. */
+    SERIAL_CLOCK_EDGES = 16
 };
 
 /* Called with the byte shifted out when a transfer starts. */
@@ -31,7 +30,7 @@ typedef struct Serial {
     uint8_t sc;
 
     bool transferring;
-    uint8_t bits_remaining;
+    uint8_t edges_remaining;    /* of the clock */
 
     InterruptRegisters *interrupts;
     const HardwareMode *hardware;
@@ -43,22 +42,25 @@ typedef struct Serial {
 /*
  * There is no link partner: a transfer started with the internal clock
  * (SC = 0x81) reports its byte to the output callback, then completes
- * with SB = 0xFF, SC bit 7 cleared and a serial interrupt request. Writing
+ * with SB = 0xFF, SC bit 7 cleared and a serial interrupt request. SB takes in
+ * a 1 with each bit it gives away, which can be read meanwhile. Writing
  * SC = 0x81 again restarts the transfer. With the external clock (SC = 0x80)
  * the transfer never completes.
  *
- * The serial clock is the system counter (the timer divider) divided down:
- * one bit is shifted on each falling edge of counter bit 8, every 512
- * T-cycles at a multiple of 512, and the transfer completes on the eighth.
- * It does not start at the SC write but at the next edge, so it takes
- * between 7 * 512 and 8 * 512 cycles from the write, depending on where the
+ * The serial clock turns over on each falling edge of bit 7 of the system
+ * counter (the timer divider), every 256 T-cycles, and the SC write that starts
+ * a transfer puts it back to its beginning. Every second edge from there shifts
+ * a bit, and the sixteenth completes the transfer, which so takes more than
+ * 15 * 256 and up to 16 * 256 cycles from the write, depending on where the
  * counter is. serial_step() is given the counter bits that fell during the
- * M-cycle (see timer_take_falling_edges()), so a DIV write that drops bit 8
- * shifts a bit too.
+ * M-cycle (see timer_take_falling_edges()), so a DIV write that drops bit 7
+ * turns the clock over too. gambatte's ROMs in serial show all of it, on a DMG
+ * and on a CPU CGB C (nopx2_start_*, start_late_div_write_* and
+ * start_wait_read_sb_*).
  *
  * In CGB mode SC bit 1 picks a clock 32 times as fast, 262144 Hz (Pan Docs,
- * "Serial Data Transfer"): a bit every 16 T-cycles, on the falling edges of
- * counter bit 3. The T-cycles are of the CPU's clock, which the counter
+ * "Serial Data Transfer"): a bit every 16 T-cycles, by the falling edges of
+ * counter bit 2 (start83_*). The T-cycles are of the CPU's clock, which the counter
  * follows, so in double speed both clocks are twice as fast without anything
  * to do here.
  */

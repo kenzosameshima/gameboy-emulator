@@ -1254,10 +1254,9 @@ static uint8_t stat_mode(void)
 }
 
 /*
- * An HBlank request in the last 2 dots of the M-cycle is late for a halted
- * CPU, so in double speed, where an M-cycle is 2 dots, it always is (gambatte's
- * halt/m0int_m0stat_scx3_ds_2). Drawing ends at dot 252 + SCX. With steps of 4,
- * SCX 0 to 3 leave 0, 3, 2 and 1 dots of the step after it.
+ * An HBlank request is late when it comes in the second half of the M-cycle,
+ * which in double speed is the last of its 2 dots. Drawing ends at dot 252 + SCX.
+ * With steps of 4, SCX 0 to 3 leave 0, 3, 2 and 1 dots of the step after it.
  */
 static void test_late_hblank_by_step(void)
 {
@@ -1266,17 +1265,21 @@ static void test_late_hblank_by_step(void)
         uint8_t scx;
         bool late;
     } cases[] = {
-        { 2, 0, true }, { 2, 1, true }, { 2, 2, true }, { 2, 3, true },
+        { 2, 0, true }, { 2, 1, false }, { 2, 2, true }, { 2, 3, false },
         { 4, 0, true }, { 4, 1, false }, { 4, 2, false }, { 4, 3, true }
     };
 
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         setup_quiet();
-        speed.doubled = cases[i].step == 2;
+
+        if (cases[i].step == 2) {
+            setup_double_speed();
+        }
+
         ppu_write(&ppu, PPU_SCX_ADDRESS, cases[i].scx);
         ppu_write(&ppu, PPU_STAT_ADDRESS, PPU_STAT_HBLANK_INTERRUPT);
         clear_irqs();
-        interrupts.late = 0;
+        interrupts_begin_cycle(&interrupts);
 
         while (!irq(INTERRUPT_LCD_STAT)) {
             ppu_step(&ppu, cases[i].step);
@@ -1285,7 +1288,91 @@ static void test_late_hblank_by_step(void)
         assert(ppu.ly == 0);
         assert(ppu.line_dot >= 252u + cases[i].scx);
         assert(ppu.line_dot < 252u + cases[i].scx + cases[i].step);
-        assert((interrupts.late != 0) == cases[i].late);
+        assert((interrupts.second_half != 0) == cases[i].late);
+    }
+}
+
+/*
+ * On a CGB the other requests are in the half of the M-cycle that the dot of
+ * their event is in, wherever the PPU is in the M-cycle. On a DMG the mode 2
+ * pulse is always late, and VBlank and LYC never are.
+ */
+static void test_half_of_the_cycle_by_dot(void)
+{
+    static const struct {
+        uint8_t stat;
+        uint8_t lyc;
+        uint8_t source;
+        uint8_t from_line;      /* where the wait begins */
+        uint16_t dot;           /* of the event, from the start of that line */
+        bool late_on_dmg;
+    } cases[] = {
+        { 0x00, 0xFF, INTERRUPT_VBLANK, 143, 456, false },
+        { PPU_STAT_VBLANK_INTERRUPT, 0xFF, INTERRUPT_LCD_STAT, 143, 456, false },
+        { PPU_STAT_LYC_INTERRUPT, 6, INTERRUPT_LCD_STAT, 5, 456, false },
+        { PPU_STAT_LYC_INTERRUPT, 0, INTERRUPT_LCD_STAT, 152, 464, false },
+        { PPU_STAT_OAM_INTERRUPT, 0xFF, INTERRUPT_LCD_STAT, 5, 454, true }
+    };
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        for (unsigned variant = 0; variant < 10; variant++) {
+            /* 0-3 a DMG, 4-7 a CGB, 8-9 a CGB in double speed. */
+            unsigned step = variant < 8 ? 4 : 2;
+            unsigned start = 4 + variant % step;
+
+            setup_quiet();
+            hardware = variant < 4 ? HARDWARE_DMG : HARDWARE_CGB;
+            speed.doubled = variant >= 8;
+
+            while (ppu.ly != cases[i].from_line || ppu.line_dot != start) {
+                ppu_step(&ppu, 1);
+            }
+
+            ppu_write(&ppu, PPU_LYC_ADDRESS, cases[i].lyc);
+            ppu_write(&ppu, PPU_STAT_ADDRESS, cases[i].stat);
+            ppu_step(&ppu, step);
+            clear_irqs();
+
+            unsigned dot = start + step;
+
+            while (!irq(cases[i].source)) {
+                interrupts_begin_cycle(&interrupts);
+                ppu_step(&ppu, step);
+                dot += step;
+                assert(dot < 468);
+            }
+
+            unsigned ago = dot - cases[i].dot;
+
+            assert(ago < step);
+            assert(((interrupts.second_half & cases[i].source) != 0) ==
+                   (variant < 4 ? cases[i].late_on_dmg : ago < step / 2));
+        }
+    }
+}
+
+/* The pulse of line 0, whose dots begin again before the request. */
+static void test_half_of_the_cycle_on_line_0(void)
+{
+    for (unsigned start = 0; start < 4; start++) {
+        setup_quiet();
+        hardware = HARDWARE_CGB;
+
+        while (ppu.ly != 153 || ppu.line_dot != 20 + start) {
+            ppu_step(&ppu, 1);
+        }
+
+        ppu_write(&ppu, PPU_STAT_ADDRESS, PPU_STAT_OAM_INTERRUPT);
+        ppu_step(&ppu, 4);
+        clear_irqs();
+
+        while (!irq(INTERRUPT_LCD_STAT)) {
+            interrupts_begin_cycle(&interrupts);
+            ppu_step(&ppu, 4);
+        }
+
+        assert(ppu.ly == 0 && ppu.line_dot == start);
+        assert((interrupts.second_half != 0) == (start < 2));
     }
 }
 
@@ -1636,6 +1723,8 @@ int main(void)
     test_hblank_interrupt_cycle_after_lcd_on();
     test_mode3_length_rule();
     test_late_hblank_by_step();
+    test_half_of_the_cycle_by_dot();
+    test_half_of_the_cycle_on_line_0();
     test_line_in_double_speed();
     test_oam_read_a_dot_off();
     test_mode_0_in_double_speed();

@@ -26,20 +26,20 @@ enum {
     /* The registers of every component but the cartridge come first, as far
      * as the 32nd write in the PPU's log; the rest of the log is the same
      * again, then come the PPU's memories. See "Save states" in README.md. */
-    REGISTERS_SIZE = 363,
+    REGISTERS_SIZE = 362,
 
     /* SVBK and FF72-FF75, ahead of the work RAM. */
-    MEMORY_AT = 63552,
+    MEMORY_AT = 63551,
     MEMORY_REGISTERS_SIZE = 5,
 
     /* Double speed, and whether a switch is armed. */
-    SPEED_AT = 96452,
+    SPEED_AT = 96451,
 
     /* Source, destination, length, transfer, request, HBlank seen. */
-    HDMA_AT = 96454,
+    HDMA_AT = 96453,
     HDMA_SIZE = 8,
 
-    CARTRIDGE_OFFSET = 96462,
+    CARTRIDGE_OFFSET = 96461,
     CARTRIDGE_REGISTERS_SIZE = 22,      /* the most: the MBC3 and its clock */
 
     ROM_SIZE = 0x200,
@@ -286,21 +286,21 @@ enum {
     CHANNEL_AT = 101,
     CHANNEL_SIZE = 20,
     PPU_AT = 181,
-    VBK_AT = 215,
-    BCPS_AT = 216,
-    OCPS_AT = 217,
-    OPRI_AT = 218,
-    UNSIGNED_BYTE_AT = 219,
-    WINDOW_REACHED_AT = 220,
-    WINDOW_CARRIED_AT = 221,
-    LYC_MATCH_AT = 222,
-    LYC_WAITING_AT = 223,
-    HBLANK_INTERRUPT_DOT_AT = 224,
-    LOG_AT = 234,
+    VBK_AT = 214,
+    BCPS_AT = 215,
+    OCPS_AT = 216,
+    OPRI_AT = 217,
+    UNSIGNED_BYTE_AT = 218,
+    WINDOW_REACHED_AT = 219,
+    WINDOW_CARRIED_AT = 220,
+    LYC_MATCH_AT = 221,
+    LYC_WAITING_AT = 222,
+    HBLANK_INTERRUPT_DOT_AT = 223,
+    LOG_AT = 233,
     LOG_ENTRIES = 115,
-    OAM_EXTRA_AT = 17239,
-    SCANNED_SPRITES_AT = 17343,
-    FRAMEBUFFER_AT = 17472,
+    OAM_EXTRA_AT = 17238,
+    SCANNED_SPRITES_AT = 17342,
+    FRAMEBUFFER_AT = 17471,
     PIXELS = EMULATOR_SCREEN_WIDTH * EMULATOR_SCREEN_HEIGHT,
     LAST_PIXEL_AT = FRAMEBUFFER_AT + 2 * (PIXELS - 1)
 };
@@ -371,8 +371,8 @@ static void test_every_limit(void)
         { "reload_hold", TIMER_AT + 7, 5, 0, 0 },
         { "sc", SERIAL_AT + 1, 0x02, 0, 0 },
         { "transferring", SERIAL_AT + 2, 2, SERIAL_AT + 3, 1 },
-        { "bits_remaining", SERIAL_AT + 3, 9, 0, 0 },
-        { "transfer with no bits", SERIAL_AT + 2, 1, SERIAL_AT + 3, 0 },
+        { "edges_remaining", SERIAL_AT + 3, 17, 0, 0 },
+        { "transfer with no edges", SERIAL_AT + 2, 1, SERIAL_AT + 3, 0 },
         { "select", JOYPAD_AT, 0x40, 0, 0 },
         { "lines", JOYPAD_AT + 1, 0x10, 0, 0 },
         { "copying", DMA_AT + 1, 2, DMA_AT + 3, 0 },
@@ -398,8 +398,7 @@ static void test_every_limit(void)
         { "lcd_on_line", PPU_AT + 21, 2, 0, 0 },
         { "render_pending", PPU_AT + 22, 2, 0, 0 },
         { "oam_pulse", PPU_AT + 23, 2, 0, 0 },
-        { "hblank_late", PPU_AT + 24, 2, 0, 0 },
-        { "ly153_stage", PPU_AT + 25, 3, 0, 0 },
+        { "ly153_stage", PPU_AT + 24, 3, 0, 0 },
         /* A DMG has one bank of each, and none of the CGB's registers. */
         { "vbk on a DMG", VBK_AT, 1, 0, 0 },
         { "bcps on a DMG", BCPS_AT, 1, 0, 0 },
