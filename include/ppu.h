@@ -183,9 +183,9 @@ typedef struct Ppu {
     bool lyc_match;
     bool lyc_waiting;
 
-    /* The CPU has written STAT or LYC on a CGB in the M-cycle under way, whose
-     * ppu_step() lets the interrupt have the new value and clears it. These are
-     * the values from before. */
+    /* The CPU has written LYC, or on a CGB STAT, in the M-cycle under way, whose
+     * ppu_step() lets the interrupt have the new value and clears it. On a CGB
+     * these are the values from before. */
     bool write_landing;
     uint8_t stat_before;
     uint8_t lyc_before;

@@ -34,12 +34,14 @@ static void setup(void)
 /*
  * A reset PPU has LY = LYC = 0, which keeps the STAT line high and makes
  * every STAT write request the interrupt (the write glitch). Tests that are
- * not about that move LYC out of the way.
+ * not about that move LYC out of the way, as if its M-cycle were over.
  */
 static void setup_quiet(void)
 {
     setup();
     ppu_write(&ppu, PPU_LYC_ADDRESS, 0xFF);
+    ppu.write_landing = false;
+    ppu.lyc_match = false;
 }
 
 /* Steps in 4-dot M-cycles, like the machine does. */
@@ -191,8 +193,9 @@ static void test_lyc_flag_and_interrupt(void)
     /* With the interrupt enabled it fires when LY reaches LYC, once. */
     setup();
     ppu_write(&ppu, PPU_LYC_ADDRESS, 5);
+    run(4);
     ppu_write(&ppu, PPU_STAT_ADDRESS, PPU_STAT_LYC_INTERRUPT);
-    run(5 * LINE - 4);   /* dot 452 of line 4: LY already reads 5 */
+    run(5 * LINE - 8);   /* dot 452 of line 4: LY already reads 5 */
     assert(!irq(INTERRUPT_LCD_STAT));
     assert((read(PPU_STAT_ADDRESS) & PPU_STAT_LYC_FLAG) == 0);
     run(4);
@@ -505,6 +508,7 @@ static void test_lyc_flag_across_lcd_off(void)
      * interrupt is requested. */
     setup();
     ppu_write(&ppu, PPU_LYC_ADDRESS, 5);
+    run(4);
     ppu_write(&ppu, PPU_STAT_ADDRESS, PPU_STAT_LYC_INTERRUPT);
     assert((read(PPU_STAT_ADDRESS) & PPU_STAT_LYC_FLAG) == 0);
     clear_irqs();
@@ -581,7 +585,7 @@ static void test_mode2_interrupt_at_vblank_start(void)
 
 /*
  * The mode 2 condition is a pulse, not a level: enabling the interrupt while
- * a line is being scanned does nothing, and only the first M-cycle of line 0
+ * a line is being scanned does nothing, and only the start of line 0
  * announces it, because that line has no line before it to do so.
  */
 static void test_mode2_pulse(void)
@@ -602,23 +606,21 @@ static void test_mode2_pulse(void)
     assert(read(PPU_LY_ADDRESS) == 0);
     assert(!irq(INTERRUPT_LCD_STAT));
 
-    /* Line 0 raises it with the line itself, for one M-cycle. */
+    /* Line 0 raises it with the line itself. */
     run(4);
     assert(ppu.ly == 0 && ppu.line_dot == 0);
     assert(irq(INTERRUPT_LCD_STAT));
 
-    /* Enabling it in that M-cycle fires it; a cycle later it does not. */
-    setup();
+    /* Enabling it on that dot fires it; a cycle later it does not. */
+    setup_quiet();
     run(153 * LINE + LINE);
     clear_irqs();
-    ppu_write(&ppu, PPU_LYC_ADDRESS, 100);
     ppu_write(&ppu, PPU_STAT_ADDRESS, PPU_STAT_OAM_INTERRUPT);
     assert(irq(INTERRUPT_LCD_STAT));
 
-    setup();
+    setup_quiet();
     run(153 * LINE + LINE + 4);
     clear_irqs();
-    ppu_write(&ppu, PPU_LYC_ADDRESS, 100);
     ppu_write(&ppu, PPU_STAT_ADDRESS, PPU_STAT_OAM_INTERRUPT);
     assert(!irq(INTERRUPT_LCD_STAT));
 }
