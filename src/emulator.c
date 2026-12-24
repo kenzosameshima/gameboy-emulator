@@ -316,7 +316,7 @@ EmulatorStatus emulator_step(Emulator *emulator)
     /* The CPU ticks the other components as it consumes M-cycles. */
     cpu_step(&emulator->cpu);
 
-    if (emulator->cpu.step_status == CPU_STEP_UNIMPLEMENTED_OPCODE) {
+    if (emulator->cpu.step_status == CPU_STEP_LOCKED) {
         return EMULATOR_ERROR_ILLEGAL_OPCODE;
     }
 
@@ -381,10 +381,9 @@ EmulatorStatus emulator_run_frame(Emulator *emulator)
             emulator->cycles - start >= 70224) {
             break;
         }
+        /* The only error a step has is a locked CPU, for which the rest of the
+         * machine goes on as for a stalled one. */
         status = emulator_step(emulator);
-        if (status != EMULATOR_OK) {
-            break;
-        }
     }
     if (status == EMULATOR_OK && emulator->cycles != start &&
         emulator_is_stalled(emulator)) {
@@ -492,7 +491,7 @@ size_t emulator_take_audio(
 bool emulator_get_fault(const Emulator *emulator, EmulatorFault *fault)
 {
     if (emulator == NULL || fault == NULL ||
-        emulator->cpu.step_status != CPU_STEP_UNIMPLEMENTED_OPCODE) {
+        emulator->cpu.step_status != CPU_STEP_LOCKED) {
         return false;
     }
 

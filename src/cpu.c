@@ -170,6 +170,11 @@ CpuCycles cpu_step(CPU *cpu)
 
     cpu->step_cycles = 0;
 
+    if (cpu->step_status == CPU_STEP_LOCKED) {
+        cpu_idle(cpu);
+        return cpu->step_cycles;
+    }
+
     uint8_t pending = interrupts_pending(cpu->interrupts);
 
     /*
@@ -215,19 +220,22 @@ CpuCycles cpu_step(CPU *cpu)
 
     cpu->step_status = CPU_STEP_EXECUTED;
 
-    /*
-     * Undefined opcodes are detected before any time is consumed, so PC
-     * keeps pointing at the faulting instruction.
-     */
     uint8_t opcode = cpu->opcode_fetched
         ? cpu->fetched_opcode
         : bus_read(cpu->bus, cpu->registers.pc);
 
+    /*
+     * An undefined opcode locks the CPU once it is read. An interrupt that is
+     * requested later no longer gets it out (gambatte's undef_ops, checked on a
+     * DMG and on a CPU CGB C), and everything else goes on. PC keeps pointing at
+     * the opcode.
+     */
     if (cpu_opcode_is_illegal(opcode)) {
         cpu->fault_pc = cpu->registers.pc;
         cpu->fault_opcode = opcode;
-        cpu->step_status = CPU_STEP_UNIMPLEMENTED_OPCODE;
-        return 0;
+        cpu_idle(cpu);
+        cpu->step_status = CPU_STEP_LOCKED;
+        return cpu->step_cycles;
     }
 
     if (cpu->halt_bug) {
@@ -251,6 +259,10 @@ CpuCycles cpu_step(CPU *cpu)
 
 bool cpu_is_stalled(const CPU *cpu)
 {
+    if (cpu->step_status == CPU_STEP_LOCKED) {
+        return true;
+    }
+
     if (cpu->speed_switch_wait != 0) {
         return false;
     }
@@ -694,12 +706,12 @@ void cpu_sync_state(CPU *cpu, StateIo *io)
     state_u8(io, &cpu->ime_enable_delay);
     state_require(io, cpu->ime_enable_delay <= 2);
 
-    /* Kept, with the two below, for emulator_get_fault(). step_cycles is not:
-     * every step starts it at 0. */
+    /* With it a CPU stays locked, and the two below say by what. step_cycles is
+     * not kept: every step starts it at 0. */
     uint8_t status = (uint8_t)cpu->step_status;
 
     state_u8(io, &status);
-    state_require(io, status <= CPU_STEP_UNIMPLEMENTED_OPCODE);
+    state_require(io, status <= CPU_STEP_LOCKED);
     cpu->step_status = (CpuStepStatus)status;
     state_u16(io, &cpu->fault_pc);
     state_u8(io, &cpu->fault_opcode);

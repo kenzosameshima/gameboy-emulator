@@ -124,10 +124,20 @@ static void test_stalled_cpu(void)
     assert(runs == 1);
 }
 
+static void test_locked_cpu(void)
+{
+    const uint8_t code[] = { 0xFD };         /* undefined */
+
+    write_rom(code, sizeof(code));
+    dump_six_frames();
+    assert(runs == 1);
+}
+
 int main(void)
 {
     test_lcd_on();
     test_stalled_cpu();
+    test_locked_cpu();
     test_lcd_off();
 
     assert(remove(rom_path) == 0);

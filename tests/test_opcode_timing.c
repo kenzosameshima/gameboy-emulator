@@ -217,7 +217,7 @@ static void check_instruction(
     }
 
     assert((int)cycles == expected_cycles);
-    assert(machine->cpu.step_status != CPU_STEP_UNIMPLEMENTED_OPCODE);
+    assert(machine->cpu.step_status != CPU_STEP_LOCKED);
 
     /* All the time is consumed as M-cycles ticked to the machine. */
     assert(machine->ticked_cycles == cycles);
@@ -252,13 +252,14 @@ static void test_unprefixed_opcodes(const OpcodeTable *table)
             );
             prepare_cpu(&machine, 0);
 
-            /* Undefined opcodes take no time and leave PC on the opcode. */
-            assert(cpu_step(&machine.cpu) == 0);
-            assert(machine.cpu.step_status == CPU_STEP_UNIMPLEMENTED_OPCODE);
+            /* Undefined opcodes take the M-cycle that reads them and leave PC
+             * where it is. */
+            assert(cpu_step(&machine.cpu) == 4);
+            assert(machine.cpu.step_status == CPU_STEP_LOCKED);
             assert(machine.cpu.registers.pc == PROGRAM_ADDRESS);
             assert(machine.cpu.fault_pc == PROGRAM_ADDRESS);
             assert(machine.cpu.fault_opcode == (uint8_t)opcode);
-            assert(machine.ticked_cycles == 0);
+            assert(machine.ticked_cycles == 4);
             continue;
         }
 

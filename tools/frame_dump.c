@@ -381,7 +381,7 @@ int main(int argc, char **argv)
     }
 
     /* A CPU that stopped for good just leaves the picture as it is. */
-    if (status != EMULATOR_OK && status != EMULATOR_STALLED) {
+    if (status != EMULATOR_OK && !emulator_is_stalled(emulator)) {
         fprintf(stderr, "%s: %s\n", positional[0],
                 emulator_status_string(status));
         emulator_destroy(emulator);
@@ -405,7 +405,9 @@ int main(int argc, char **argv)
 
     printf("%s: %lu frames, %llu cycles%s\n", positional[0], frame,
            (unsigned long long)emulator_cycles(emulator),
-           status == EMULATOR_STALLED ? " (CPU stalled)" : "");
+           status == EMULATOR_OK ? ""
+           : status == EMULATOR_STALLED ? " (CPU stalled)"
+                                        : " (CPU locked by an undefined opcode)");
 
     emulator_destroy(emulator);
 

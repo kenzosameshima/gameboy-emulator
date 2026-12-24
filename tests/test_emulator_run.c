@@ -242,6 +242,49 @@ static void test_halt_with_wakeup_source_runs_on(void)
     emulator_destroy(emulator);
 }
 
+/*
+ * An undefined opcode locks the CPU for good, but the PPU goes on and asks for
+ * its VBlank interrupts, which do nothing (gambatte's undef_ops). The handler
+ * here would write to C000.
+ */
+static void test_machine_runs_on_with_a_locked_cpu(void)
+{
+    Program program = {0};
+    const uint8_t handler[] = { 0xEA, 0x00, 0xC0, 0x18, 0xFE };
+
+    /* LD A,01 ; LDH [FF],A ; EI ; NOP ; the opcode */
+    const uint8_t code[] = { 0x3E, 0x01, 0xE0, 0xFF, 0xFB, 0x00, 0xED };
+
+    place(&program, 0x0040, handler, sizeof(handler));
+    place(&program, 0x0100, code, sizeof(code));
+
+    Emulator *emulator = load(&program);
+
+    bus_write(&emulator->bus, 0xFF0F, 0x00);
+
+    for (unsigned frame = 0; frame < 3; frame++) {
+        uint64_t before = emulator_cycles(emulator);
+        uint64_t frames = emulator_frame_count(emulator);
+
+        assert(emulator_run_frame(emulator) == EMULATOR_ERROR_ILLEGAL_OPCODE);
+        assert(emulator_frame_count(emulator) == frames + 1);
+        assert(frame == 0 || emulator_cycles(emulator) - before == 70224);
+        assert((bus_read(&emulator->bus, 0xFF0F) & 0x01) != 0);
+        assert(bus_read(&emulator->bus, 0xC000) == 0x00);
+        assert(emulator->cpu.registers.pc == 0x0106);
+    }
+
+    /* A step by hand passes an M-cycle, and a run ends after one. */
+    uint64_t before = emulator_cycles(emulator);
+
+    assert(emulator_step(emulator) == EMULATOR_ERROR_ILLEGAL_OPCODE);
+    assert(emulator_run_cycles(emulator, 1000) ==
+           EMULATOR_ERROR_ILLEGAL_OPCODE);
+    assert(emulator_cycles(emulator) == before + 8);
+
+    emulator_destroy(emulator);
+}
+
 static void test_illegal_opcode_fault(void)
 {
     Program program = {0};
@@ -260,8 +303,9 @@ static void test_illegal_opcode_fault(void)
     assert(fault.pc == 0x0102);
     assert(fault.opcode == 0xDD);
 
-    /* The faulting opcode consumed no time. */
-    assert(emulator_cycles(emulator) == 8);
+    /* Two NOPs and the read of the opcode. */
+    assert(emulator_cycles(emulator) == 12);
+    assert(emulator_is_stalled(emulator));
 
     assert(!emulator_get_fault(NULL, &fault));
     assert(!emulator_get_fault(emulator, NULL));
@@ -592,6 +636,7 @@ int main(void)
     test_halt_without_wakeup_stalls();
     test_halt_with_wakeup_source_runs_on();
     test_illegal_opcode_fault();
+    test_machine_runs_on_with_a_locked_cpu();
     test_serial_output_and_stop();
     test_serial_interrupt_end_to_end();
     test_div_write_clocks_serial();

@@ -192,7 +192,8 @@ int main(int argc, char **argv)
     } else if (use_frames) {
         for (uint64_t frame = 0; frame < frames && !run_failed; frame++) {
             status = emulator_run_frame(emulator);
-            run_failed = status != EMULATOR_OK && status != EMULATOR_STALLED;
+            run_failed = status != EMULATOR_OK &&
+                         !emulator_is_stalled(emulator);
         }
     } else {
         run_failed = run_to_ld_b_b(emulator, max_cycles);
