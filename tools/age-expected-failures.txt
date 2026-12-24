@@ -3,6 +3,3 @@
 # that is not listed here, and reports listed ROMs that now pass.
 #
 # Baseline when the suite was added: 12 of 14 pass.
-
-age-test-roms/oam/oam-write-dmgC.gb
-age-test-roms/stat-mode-window/stat-mode-window-dmgC.gb

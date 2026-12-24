@@ -692,8 +692,8 @@ make blargg      # halt_bug, instr_timing, mem_timing-2, oam_bug: 4 of 4 pass
 make cgb-acid2   # cgb-acid2, and dmg-acid2 on a CGB: 2 of 2 pass
 make blargg-cgb  # interrupt_time and cgb_sound on a CGB: 2 of 2 pass
 make mealybug-dma  # the VRAM DMA on a CGB: 2 of 2 pass
-make age         # the AGE test ROMs on a DMG: 12 of 14 pass
-make age-cgb     # the AGE test ROMs on a CGB: 32 of 35 pass
+make age         # the AGE test ROMs on a DMG: 14 of 14 pass
+make age-cgb     # the AGE test ROMs on a CGB: 33 of 35 pass
 ```
 
 `microtest` runs the gbmicrotest ROMs, which leave a verdict in high RAM (`FF82`, with the value measured and the value expected in `FF80` and `FF81`; `rom_test --microtest` prints them next to a failure). 31 of the 33 failures are visual ROMs that never write a verdict, `halt_op_dupe_delay` expects a placeholder (`DIV = 0x55`) that no DMG can produce, and `stat_write_glitch_l154_d` expects `IF` without the request of a VBlank it has let pass, which its siblings clear first. So none of them is known to be a fault of the emulator. `mealybug` and `blargg` run `screen_test`, which runs a ROM until it executes `LD B,B` (or for a number of frames) and compares the LCD picture with the screenshot of a real DMG, pixel for pixel, each reference pixel taken as the nearest DMG shade (`oam_bug-dmg.png` has a little capture noise on its last line); `--dump` saves the picture it got, one shade (0-3) a byte. With `--model cgb` it compares every channel of the colours exactly, and `--dump` writes three bytes (red, green, blue) a pixel. All 24 mealybug DMG tests and all 4 Blargg screens pass.
@@ -702,7 +702,7 @@ make age-cgb     # the AGE test ROMs on a CGB: 32 of 35 pass
 
 `cgb-acid2` runs the two acid2 ROMs with `--model cgb`: `cgb-acid2` checks attributes, palettes and priorities in CGB mode, and `dmg-acid2` checks the colours of compatibility mode. `blargg-cgb` runs Blargg's `interrupt_time`, which times an interrupt at normal and at double speed, and `cgb_sound`, whose twelve tests include the CGB's own sound rules. `mealybug-dma` runs `hdma_timing-C` and `hdma_during_halt-C`, which send their own verdict over the serial port, so `rom_test` runs them.
 
-`age` and `age-cgb` run the AGE test ROMs that were verified on a DMG CPU C and on a CPU CGB C; the file names list the chip revisions, and `ncm` stands for a CGB running a game without CGB support. Most of them execute `LD B,B` when they are finished and leave the verdict in the registers (`3 5 8 13 21 34` in `B`, `C`, `D`, `E`, `H` and `L` for a pass), which `rom_test --registers` reads; the `m3-bg` ROMs are compared with their pictures by `screen_test`. The five that fail are in `tools/age-expected-failures.txt` and `tools/age-cgb-expected-failures.txt`.
+`age` and `age-cgb` run the AGE test ROMs that were verified on a DMG CPU C and on a CPU CGB C; the file names list the chip revisions, and `ncm` stands for a CGB running a game without CGB support. Most of them execute `LD B,B` when they are finished and leave the verdict in the registers (`3 5 8 13 21 34` in `B`, `C`, `D`, `E`, `H` and `L` for a pass), which `rom_test --registers` reads; the `m3-bg` ROMs are compared with their pictures by `screen_test`. All of the DMG's pass; the two that fail on a CGB are in `tools/age-cgb-expected-failures.txt`.
 
 ## Coverage and Limitations
 
