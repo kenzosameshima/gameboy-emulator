@@ -118,6 +118,14 @@ void cpu_write8(CPU *cpu, uint16_t address, uint8_t value)
     bus_write(cpu->bus, address, value);
 
     cpu_tick(cpu, CYCLES_PER_MCYCLE);
+
+    /* The write to IF also clears what comes right after it: see first_dot. */
+    if (address == INTERRUPT_FLAG_ADDRESS) {
+        interrupts_acknowledge(
+            cpu->interrupts,
+            (uint8_t)(cpu->interrupts->first_dot & ~value)
+        );
+    }
 }
 
 uint8_t cpu_fetch8(CPU *cpu)

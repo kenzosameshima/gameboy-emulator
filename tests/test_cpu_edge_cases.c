@@ -427,6 +427,57 @@ static void test_request_during_a_dispatch(TestMachine *m)
     load(m, program, sizeof(program));
 }
 
+/* Marks LCD STAT as requested in the M-cycle of a write to IF. */
+static void request_in_first_dot(void *context, CpuCycles cycles)
+{
+    Request *request = context;
+
+    request_in_cycle(request, cycles);
+
+    if (request->cycle == request->in_cycle && request->late) {
+        request->interrupts->first_dot |= request->source;
+    }
+}
+
+/*
+ * A write to IF clears what is requested in the first dot of its M-cycle, unless
+ * it sets the bit itself, and nothing that comes later or in another M-cycle.
+ */
+static void test_if_write_and_the_first_dot(TestMachine *m)
+{
+    static const uint8_t program[] = {
+        0xE0, 0x0F,         /* LDH (0F),A : the write is its third M-cycle */
+        0x00
+    };
+
+    for (unsigned variant = 0; variant < 4 * 2 * 2; variant++) {
+        unsigned cycle = 1 + variant / 4;
+        bool first_dot = (variant & 1) != 0;
+        uint8_t value = (variant & 2) != 0
+            ? INTERRUPT_LCD_STAT | INTERRUPT_TIMER : INTERRUPT_TIMER;
+        Request request = {
+            &m->interrupts, cycle, 0, INTERRUPT_LCD_STAT, first_dot
+        };
+
+        load(m, program, sizeof(program));
+        m->cpu.registers.a = value;
+        m->interrupts.interrupt_enable = 0;
+        m->interrupts.interrupt_flag = 0;
+        cpu_set_tick_handler(&m->cpu, request_in_first_dot, &request);
+        cpu_step(&m->cpu);
+        cpu_step(&m->cpu);
+
+        bool kept = cycle > 3 || (cycle == 3 && !first_dot) ||
+                    (value & INTERRUPT_LCD_STAT) != 0;
+
+        assert(m->interrupts.interrupt_flag ==
+               (INTERRUPT_TIMER | (kept ? INTERRUPT_LCD_STAT : 0)));
+    }
+
+    m->interrupts.interrupt_flag = 0;
+    load(m, program, sizeof(program));
+}
+
 /*
  * A source of higher priority takes over the dispatch if it is requested in any
  * of the first four M-cycles, in either half. After that it waits its turn.
@@ -556,6 +607,7 @@ int main(void)
     test_late_request_wakes_halt_a_cycle_later(&machine);
     test_request_during_a_dispatch(&machine);
     test_choice_during_a_dispatch(&machine);
+    test_if_write_and_the_first_dot(&machine);
     test_dispatch_with_ie_push(&machine);
     test_dispatch_pushes_last(&machine);
     test_if_and_ie_bits(&machine);

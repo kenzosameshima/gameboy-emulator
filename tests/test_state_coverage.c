@@ -71,6 +71,7 @@ static const Field left_out[] = {
     FIELD(dma.diverted),
     FIELD(dma.diverted_index),
     FIELD(interrupts.second_half),
+    FIELD(interrupts.first_dot),
 
     /* Follows from the console. */
     FIELD(interrupts.all_late),
