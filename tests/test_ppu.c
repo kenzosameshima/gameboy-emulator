@@ -1298,6 +1298,45 @@ static void test_late_hblank_by_step(void)
 }
 
 /*
+ * A write to IF still decides about what the PPU requests on the next dot, so
+ * that is marked: SCX 3 at either speed, and nothing a dot sooner or later.
+ */
+static void test_request_in_the_first_dot(void)
+{
+    for (unsigned variant = 0; variant < 3 * 8; variant++) {
+        uint8_t scx = variant % 8;
+        bool doubled = variant >= 16;
+        unsigned step = doubled ? 2 : 4;
+
+        setup_quiet();
+        hardware = variant < 8 ? HARDWARE_DMG : HARDWARE_CGB;
+        speed.doubled = doubled;
+        ppu_write(&ppu, PPU_SCX_ADDRESS, scx);
+
+        /* To dot 82 of line 1: the M-cycles of a normal line start 2 dots in. */
+        while (ppu.ly != 1 || ppu.line_dot != 82) {
+            ppu_step(&ppu, 2);
+        }
+
+        ppu_write(&ppu, PPU_STAT_ADDRESS, PPU_STAT_HBLANK_INTERRUPT);
+        ppu_step(&ppu, step);
+        clear_irqs();
+
+        while (!irq(INTERRUPT_LCD_STAT)) {
+            interrupts_begin_cycle(&interrupts);
+            ppu_step(&ppu, step);
+        }
+
+        unsigned into_cycle = (252u + scx - 82) % step;
+
+        assert(interrupts.first_dot ==
+               (into_cycle == 1 ? INTERRUPT_LCD_STAT : 0));
+        interrupts_begin_cycle(&interrupts);
+        assert(interrupts.first_dot == 0);
+    }
+}
+
+/*
  * After drawing VRAM and OAM open when STAT reads mode 0: the dot before the
  * drawing's end at normal speed, and that dot itself in double speed.
  */
@@ -1762,6 +1801,7 @@ int main(void)
     test_hblank_interrupt_cycle_after_lcd_on();
     test_mode3_length_rule();
     test_late_hblank_by_step();
+    test_request_in_the_first_dot();
     test_access_after_drawing();
     test_half_of_the_cycle_by_dot();
     test_half_of_the_cycle_on_line_0();

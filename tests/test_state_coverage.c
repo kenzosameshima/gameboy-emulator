@@ -69,6 +69,7 @@ static const Field left_out[] = {
     FIELD(dma.fetched),
     FIELD(dma.byte),
     FIELD(interrupts.second_half),
+    FIELD(interrupts.first_dot),
 
     /* Follows from the console. */
     FIELD(interrupts.all_late),

@@ -601,6 +601,22 @@ static bool ppu_in_second_half(const Ppu *ppu, unsigned dots_ago)
            speed_real_cycles(ppu->speed->doubled, CYCLES_PER_MCYCLE / 2);
 }
 
+/* Requests an interrupt that came `dots_ago`, in the first dot of the M-cycle
+ * or not: see InterruptRegisters. */
+static void ppu_request(Ppu *ppu, uint8_t source, bool late, unsigned dots_ago)
+{
+    if (late) {
+        interrupts_request_late(ppu->interrupts, source);
+    } else {
+        interrupts_request(ppu->interrupts, source);
+    }
+
+    if (dots_ago + 1 ==
+        speed_real_cycles(ppu->speed->doubled, CYCLES_PER_MCYCLE)) {
+        ppu->interrupts->first_dot |= source;
+    }
+}
+
 /*
  * The STAT interrupt line is the OR of every enabled condition, and the
  * interrupt is requested when the line rises, so a condition that stays
@@ -637,11 +653,7 @@ static void ppu_update_stat_line_from(Ppu *ppu, unsigned dots_ago)
             late = !lyc && !vblank && (!hblank || late);
         }
 
-        if (late) {
-            interrupts_request_late(ppu->interrupts, INTERRUPT_LCD_STAT);
-        } else {
-            interrupts_request(ppu->interrupts, INTERRUPT_LCD_STAT);
-        }
+        ppu_request(ppu, INTERRUPT_LCD_STAT, late, dots_ago);
     }
 
     ppu->stat_line = line;
@@ -1499,12 +1511,9 @@ static void ppu_finish_line(Ppu *ppu)
         ppu->mode = PPU_MODE_VBLANK;
         ppu->frames++;
 
-        if (hardware_is_cgb(*ppu->hardware) &&
-            ppu_in_second_half(ppu, dots_ago)) {
-            interrupts_request_late(ppu->interrupts, INTERRUPT_VBLANK);
-        } else {
-            interrupts_request(ppu->interrupts, INTERRUPT_VBLANK);
-        }
+        ppu_request(ppu, INTERRUPT_VBLANK,
+                    hardware_is_cgb(*ppu->hardware) &&
+                    ppu_in_second_half(ppu, dots_ago), dots_ago);
     } else if (ppu->ly == PPU_LINES_PER_FRAME) {
         ppu_start_frame(ppu);
         ppu->oam_pulse = true;
