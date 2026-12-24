@@ -272,24 +272,116 @@ static void test_palette_write_has_no_glitch(void)
 /* ---- What the fetchers do ---- */
 
 /*
- * A CGB adds the pixel's column to the whole of SCX to find the tile, and a DMG
- * counts tiles from SCX / 8. With SCX 7 until 7 pixels are thrown away, the
- * second tile is for column 1 on, so if SCX is 0 by then, the CGB is still in
- * the map's first column (AGE's four m3-bg-scx pictures of a CGB).
+ * The second tile, for column 8 less the SCX mod 8 the line began with, is the
+ * map's at that column plus the whole of SCX as it is by then, and a DMG is a
+ * pixel ahead (AGE's m3-bg-scx pictures of a DMG and of a CGB). One column of
+ * the map is solid at a time.
  */
 static void test_tile_column_counts_all_of_scx(void)
 {
-    begin(HARDWARE_CGB, false);
-    ppu.vram[MAP_LOW] = SOLID;
-    write(PPU_SCX_ADDRESS, 7);
+    static const struct {
+        HardwareMode mode;
+        uint8_t from;
+        uint8_t to;
+        unsigned column;
+    } cases[] = {
+        { HARDWARE_DMG, 7, 7, 1 }, { HARDWARE_DMG, 7, 6, 1 },
+        { HARDWARE_DMG, 7, 5, 0 }, { HARDWARE_DMG, 7, 0, 0 },
+        { HARDWARE_DMG, 0, 6, 1 }, { HARDWARE_DMG, 0, 7, 2 },
+        { HARDWARE_CGB, 7, 7, 1 }, { HARDWARE_CGB, 7, 6, 0 },
+        { HARDWARE_CGB, 7, 0, 0 }, { HARDWARE_CGB, 0, 7, 1 }
+    };
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        for (unsigned solid = 0; solid < 3; solid++) {
+            unsigned start = 8u - cases[i].from;
+            unsigned want = solid == cases[i].column ? 3 : 0;
+
+            begin(cases[i].mode, false);
+            ppu.vram[MAP_LOW + solid] = SOLID;
+            write(PPU_SCX_ADDRESS, cases[i].from);
+            write(PPU_LCDC_ADDRESS, LCD | BG_ON | TILES_8000);
+            run_to(1, cases[i].mode == HARDWARE_DMG ? 92 : 91);
+            write(PPU_SCX_ADDRESS, cases[i].to);
+            run_to(2, 0);
+            expect(0, 1, solid == 0 ? 3 : 0);
+            expect(start, 1, want);
+            expect(start + 7, 1, want);
+        }
+    }
+}
+
+/*
+ * The same when the window is switched off and the background goes on. The
+ * window starts at column 7, and its second tile, for column 15, is read at dot
+ * 106. A DMG being a pixel ahead there too is assumed: no ROM shows it.
+ */
+static void test_tile_column_after_the_window(void)
+{
+    static const struct {
+        HardwareMode mode;
+        unsigned column;
+    } cases[] = {
+        { HARDWARE_DMG, 2 }, { HARDWARE_CGB, 1 }
+    };
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        uint8_t lcdc = LCD | BG_ON | TILES_8000 | PPU_LCDC_WINDOW_MAP_HIGH;
+
+        begin(cases[i].mode, false);
+        ppu.vram[MAP_LOW + cases[i].column] = SOLID;
+        write(PPU_WX_ADDRESS, 14);
+        write(PPU_LCDC_ADDRESS, lcdc | WINDOW_ON);
+        run_to(1, 104);
+        write(PPU_LCDC_ADDRESS, lcdc);
+        run_to(2, 0);
+        expect(14, 1, 0);
+        expect(15, 1, 3);
+        expect(22, 1, 3);
+        expect(23, 1, 0);
+    }
+}
+
+/*
+ * A DMG's palette is the old and the new value together in the dot before a
+ * write, but the line's first pixel is the new one's already (AGE's m3-bg-bgp;
+ * assumed for the sprites' palettes). With SCX 1 it comes out at dot 93, and
+ * under a sprite at column 0 at dot 103.
+ */
+static void test_first_pixel_has_no_mixed_palette(void)
+{
+    begin(HARDWARE_DMG, false);
+    write(PPU_SCX_ADDRESS, 1);
+    write(PPU_BGP_ADDRESS, 0xFF);
     write(PPU_LCDC_ADDRESS, LCD | BG_ON | TILES_8000);
-    run_to(1, 91);
-    write(PPU_SCX_ADDRESS, 0);
-    run_to(2, 0);
-    expect(0, 1, 3);
-    expect(1, 1, 3);
-    expect(8, 1, 3);
-    expect(9, 1, 0);
+    run_to(1, 94);
+    write(PPU_BGP_ADDRESS, IDENTITY);
+    run_to(1, 400);
+    write(PPU_BGP_ADDRESS, 0xFF);
+    run_to(2, 95);
+    write(PPU_BGP_ADDRESS, IDENTITY);
+    run_to(3, 0);
+    expect(0, 1, 0);
+    expect(1, 1, 0);
+    expect(0, 2, 3);
+    expect(1, 2, 3);
+    expect(2, 2, 0);
+
+    begin(HARDWARE_DMG, false);
+    memcpy(ppu.oam, (const uint8_t[]){ 16, 8, SOLID, 0 }, 4);
+    write(PPU_LCDC_ADDRESS, LCD | BG_ON | TILES_8000 | OBJ_ON);
+    run_to(1, 104);
+    write(PPU_OBP0_ADDRESS, 0x00);
+    run_to(1, 400);
+    write(PPU_OBP0_ADDRESS, IDENTITY);
+    run_to(2, 105);
+    write(PPU_OBP0_ADDRESS, 0x00);
+    run_to(3, 0);
+    expect(0, 1, 0);
+    expect(1, 1, 0);
+    expect(0, 2, 3);
+    expect(1, 2, 3);
+    expect(2, 2, 0);
 }
 
 /* A sprite whose layer is off still takes its 11 dots on a CGB (SameBoy;
@@ -1087,6 +1179,8 @@ int main(void)
     test_background_switched_off();
     test_palette_write_has_no_glitch();
     test_tile_column_counts_all_of_scx();
+    test_tile_column_after_the_window();
+    test_first_pixel_has_no_mixed_palette();
     test_hidden_sprite_is_fetched();
     test_sprite_size_is_read_earlier();
     test_tile_select_cleared_during_a_fetch();

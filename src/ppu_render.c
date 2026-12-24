@@ -364,22 +364,25 @@ PER_CONSOLE static inline void fetch_tile_number(
 
     if (fetcher->window && (lcdc & PPU_LCDC_WINDOW_ENABLE) == 0) {
         fetcher->window = false;
-        fetcher->tile = ((unsigned)pixel + scx) / 8 - scx / 8;
+        fetcher->tile = 1;      /* any but the line's first */
     }
 
     uint8_t map_select = fetcher->window ? PPU_LCDC_WINDOW_MAP_HIGH
                                          : PPU_LCDC_BG_MAP_HIGH;
     size_t map =
         (lcdc & map_select) != 0 ? TILEMAP_HIGH_OFFSET : TILEMAP_LOW_OFFSET;
-    unsigned column = fetcher->window ? fetcher->tile : (scx >> 3) + fetcher->tile;
+    unsigned column = fetcher->tile;
 
     /*
-     * A DMG counts tiles from SCX / 8. A CGB adds the pixel's column to the
-     * whole of SCX each time, so a change of its low 3 bits during the line can
-     * move it to another tile too (SameBoy; AGE's four m3-bg-scx pictures).
+     * The background's column is that of the pixel plus the whole of SCX, so a
+     * change of its low 3 bits during the line can move it to another tile too.
+     * A DMG is a pixel ahead there, but for the line's first tile (AGE's
+     * m3-bg-scx pictures, of a DMG and of a CGB).
      */
-    if (is_cgb && !fetcher->window && fetcher->tile > 0) {
-        column = (scx + (unsigned)pixel) / 8;
+    if (!fetcher->window) {
+        unsigned ahead = !is_cgb && fetcher->tile > 0 ? 1 : 0;
+
+        column = (scx + (unsigned)pixel + ahead) / 8;
     }
 
     unsigned y = fetcher->window
@@ -960,10 +963,40 @@ static bool background_hides_sprite(
            (behind || (pixel & PIXEL_OVER_SPRITES) != 0);
 }
 
-/* The framebuffer value of a sprite's opaque pixel that comes out at `dot`. */
+/*
+ * A palette register for the pixel in column `x`, which comes out at `dot`. In
+ * the dot in which a DMG's palette is the old and the new value together (see
+ * ppu_log_write()) the line's first pixel is the new one's already. AGE's
+ * m3-bg-bgp shows it for BGP; for the sprites' palettes it is assumed.
+ */
+static uint8_t palette_at(
+    const Ppu *ppu,
+    PpuLoggedRegister reg,
+    unsigned x,
+    unsigned dot
+)
+{
+    if (x == 0 && !hardware_is_cgb(*ppu->hardware)) {
+        for (unsigned i = 0; i + 1 < ppu->write_count; i++) {
+            const PpuRegisterWrite *mixed = &ppu->writes[i];
+
+            /* The two entries of one write are next to each other. */
+            if (mixed->reg == reg && mixed->dot == dot &&
+                mixed[1].reg == reg && mixed[1].dot == dot + 1) {
+                return mixed[1].value;
+            }
+        }
+    }
+
+    return ppu_register_at(ppu, reg, dot);
+}
+
+/* The framebuffer value of a sprite's opaque pixel in column `x`, which comes
+ * out at `dot`. */
 static uint16_t sprite_pixel(
     const Ppu *ppu,
     uint8_t flags,
+    unsigned x,
     unsigned dot,
     uint8_t color
 )
@@ -974,8 +1007,8 @@ static uint16_t sprite_pixel(
     }
 
     bool second = (flags & SPRITE_PALETTE_1) != 0;
-    uint8_t palette = ppu_register_at(
-        ppu, second ? PPU_LOGGED_OBP1 : PPU_LOGGED_OBP0, dot);
+    uint8_t palette = palette_at(
+        ppu, second ? PPU_LOGGED_OBP1 : PPU_LOGGED_OBP0, x, dot);
 
     return shade_pixel(*ppu->hardware, ppu->obj_palettes, second ? 1 : 0,
                        palette_shade(palette, color));
@@ -1047,7 +1080,7 @@ static void render_sprites(
                 continue;
             }
 
-            line[x] = sprite_pixel(ppu, sprite->flags, dot, color);
+            line[x] = sprite_pixel(ppu, sprite->flags, (unsigned)x, dot, color);
         }
     }
 }
@@ -1113,7 +1146,7 @@ static uint16_t background_pixel(
                                    dot + enable_delay(ppu_render_timing(ppu),
                                                       x));
     uint8_t shade = (lcdc & PPU_LCDC_BG_ENABLE) != 0
-        ? palette_shade(ppu_register_at(ppu, PPU_LOGGED_BGP, dot), pixel)
+        ? palette_shade(palette_at(ppu, PPU_LOGGED_BGP, x, dot), pixel)
         : 0;
 
     return shade_pixel(mode, ppu->bg_palettes, 0, shade);
