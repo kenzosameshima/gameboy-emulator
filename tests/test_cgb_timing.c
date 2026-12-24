@@ -616,8 +616,10 @@ static unsigned look(View view)
  * a program gets to dots other than 2 past a multiple of 4 only after a switch
  * to double speed and back, as gambatte's ROMs with lcdoffset or offset1 to
  * offset3 in the name do, from which, all checked on a CPU CGB C, the dots come.
- * The others are in lycint_ly/, lycint_lycflag/, ly0/, enable_display/,
- * oam_access/, vram_m3/ and dma/hdma_late_enable_*.
+ * AGE's lcd-align-ly-cgbBC reads LY at all of them; at dot 453, 3 dots off, it
+ * has 0, 2, 80 and 98 for lines 1, 2, 8F and 98. The others are in lycint_ly/,
+ * lycint_lycflag/, ly0/, enable_display/, oam_access/, vram_m3/ and
+ * dma/hdma_late_enable_*.
  */
 static void test_what_the_cpu_sees_by_dot(void)
 {
@@ -638,13 +640,15 @@ static void test_what_the_cpu_sees_by_dot(void)
         unsigned want;
     } cases[] = {
         /* 5 AND 6 is 4. */
-        { false, LY_READS, 5, 452, 5, 4 }, { false, LY_READS, 5, 453, 4, 6 },
+        { false, LY_READS, 5, 452, 5, 4 }, { false, LY_READS, 5, 454, 4, 6 },
+        { false, LY_READS, 1, 454, 0, 2 }, { false, LY_READS, 2, 454, 2, 3 },
+        { false, LY_READS, 0x8F, 454, 0x80, 0x90 },
         { true, LY_READS, 5, 453, 5, 4 }, { true, LY_READS, 5, 454, 4, 6 },
-        { false, LY_READS, 152, 453, 152, 153 },
+        { false, LY_READS, 152, 454, 152, 153 },
         { false, LY_READS, 153, 2, 153, 0 }, { true, LY_READS, 153, 3, 153, 0 },
 
         /* The line after the LCD is switched on ends at dot 454. */
-        { false, LY_READS, 0, 451, 0, 1 }, { true, LY_READS, 0, 452, 0, 1 },
+        { false, LY_READS, 0, 452, 0, 1 }, { true, LY_READS, 0, 452, 0, 1 },
 
         { false, STAT_READS, 5, 454, FLAG | HBLANK, HBLANK },
         { false, STAT_READS, 5, 455, HBLANK, SCAN },
