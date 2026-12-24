@@ -202,8 +202,16 @@ CpuCycles cpu_step(CPU *cpu)
 
     if (cpu->halted) {
         if (awake == 0) {
-            /* After the tick: see cpu_is_deep_in_halt(). */
             cpu_idle(cpu);
+
+            /* In its first M-cycle HALT does not notice any request before the
+             * next one (gambatte's halt/late_m0irq_halt_m0stat_scx3_2b and
+             * late_m0int_.., against _1b, where HALT begins a cycle sooner). */
+            if (!cpu_is_deep_in_halt(cpu)) {
+                cpu->interrupts->late |= interrupts_pending(cpu->interrupts);
+            }
+
+            /* After the tick: see cpu_is_deep_in_halt(). */
             cpu->step_status = CPU_STEP_HALTED;
             cpu_advance_speed_switch(cpu);
             return cpu->step_cycles;

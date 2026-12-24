@@ -1035,6 +1035,51 @@ static void test_halt_notices_a_request_later(void)
     remove(path);
 }
 
+/*
+ * On a DMG HALT notices a request made early in an M-cycle at once, but not one in
+ * the first M-cycle it waits. VBlank comes early.
+ */
+static void test_halt_waits_two_cycles(void)
+{
+    static const char *path = "test_cgb_timing_rom.gb";
+    static const struct {
+        uint16_t dot;           /* as HALT begins, on line 143 */
+        unsigned waited;        /* M-cycles */
+    } cases[] = { { 450, 2 }, { 446, 2 }, { 442, 3 }, { 438, 4 } };
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        static uint8_t rom[0x8000];
+        Emulator *emulator = emulator_create();
+        unsigned waited = 0;
+
+        rom[0x0100] = 0x76;     /* HALT */
+        test_write_file(path, rom, sizeof(rom));
+        assert(emulator != NULL);
+        emulator_set_model(emulator, EMULATOR_MODEL_DMG);
+        assert(emulator_load_rom(emulator, path) == EMULATOR_OK);
+
+        while (emulator->ppu.ly != 143 ||
+               emulator->ppu.mode != PPU_MODE_HBLANK) {
+            ppu_step(&emulator->ppu, 4);
+        }
+
+        emulator->ppu.line_dot = cases[i].dot;
+        emulator->interrupts.interrupt_flag = 0;
+        emulator->interrupts.interrupt_enable = INTERRUPT_VBLANK;
+        cpu_step(&emulator->cpu);
+        assert(emulator->cpu.halted);
+
+        while (cpu_step(&emulator->cpu), emulator->cpu.halted) {
+            waited++;
+        }
+
+        assert(waited == cases[i].waited);
+        emulator_destroy(emulator);
+    }
+
+    remove(path);
+}
+
 int main(void)
 {
     test_write_and_the_fetch_of_a_tile_number();
@@ -1058,6 +1103,7 @@ int main(void)
     test_stat_write_with_the_lcd_off();
     test_boot_phase_does_not_match();
     test_halt_notices_a_request_later();
+    test_halt_waits_two_cycles();
 
     printf("CGB timing tests passed!\n");
 

@@ -233,6 +233,7 @@ static void test_late_request_wakes_halt_a_cycle_later(TestMachine *m)
 
     assert(cpu_step(&m->cpu) == 4);
     assert(m->cpu.halted);
+    cpu_step(&m->cpu);      /* the first M-cycle of the wait is another matter */
 
     m->interrupts.interrupt_flag = INTERRUPT_SERIAL;
     m->interrupts.late = INTERRUPT_SERIAL;
@@ -245,11 +246,12 @@ static void test_late_request_wakes_halt_a_cycle_later(TestMachine *m)
     assert(m->cpu.step_status == CPU_STEP_INTERRUPT_SERVICED);
     assert(m->cpu.registers.pc == 0x0058);
 
-    /* An early request is seen in the first cycle. */
+    /* An early request is seen in the next cycle. */
     load(m, program, sizeof(program));
     m->interrupts.interrupt_enable = INTERRUPT_SERIAL;
     m->interrupts.interrupt_flag = 0;
     m->cpu.ime = true;
+    cpu_step(&m->cpu);
     cpu_step(&m->cpu);
 
     m->interrupts.interrupt_flag = INTERRUPT_SERIAL;
@@ -260,6 +262,7 @@ static void test_late_request_wakes_halt_a_cycle_later(TestMachine *m)
     load(m, program, sizeof(program));
     m->interrupts.interrupt_enable = INTERRUPT_SERIAL;
     m->interrupts.interrupt_flag = 0;
+    cpu_step(&m->cpu);
     cpu_step(&m->cpu);
 
     m->interrupts.interrupt_flag = INTERRUPT_SERIAL;
