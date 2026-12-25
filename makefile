@@ -160,8 +160,10 @@ $(SCREEN_TEST): $(BUILD)/tools/screen_test.o $(BUILD)/tools/png_read.o $(CORE_LI
 
 
 $(SDL_TEST_SRC:%.c=$(BUILD)/%.o): CPPFLAGS += $(SDL_CFLAGS)
+# On Windows SDL links GUI programs, whose failed assert() opens a box and
+# waits for a click. The tests are console programs, which print it and stop.
 $(SDL_TEST_SRC:%.c=$(BUILD)/%$(EXE)): $(BUILD)/%$(EXE): $(BUILD)/%.o $(LINK_OBJ) $(CORE_LIB) $(WIN_RES)
-	$(CC) $(LDFLAGS) $^ $(SDL_LIBS) $(LINK_LIBS) -o $@
+	$(CC) $(LDFLAGS) $^ $(filter-out -mwindows,$(SDL_LIBS)) $(LINK_LIBS) -o $@
 
 # This one runs two copies of the program.
 $(BUILD)/tests/test_sdl_link$(EXE): | $(SDL_FRONTEND)
@@ -209,6 +211,13 @@ $(BUILD)/%.o: %.c
 # Tests rely on assert(), so they are always built with assertions on, even
 # if NDEBUG sneaks in through CFLAGS.
 $(BUILD)/tests/%.o: CFLAGS += -UNDEBUG
+
+# With MinGW's headers the analyzer does not see that a failed assert() stops
+# the program, and takes every pointer a test has checked for NULL. On Linux it
+# does, and there the tests are analysed.
+ifeq ($(OS),Windows_NT)
+$(BUILD)/tests/%.o: CFLAGS += $(if $(ANALYZER),-fno-analyzer)
+endif
 
 
 test: $(TEST_BIN)
