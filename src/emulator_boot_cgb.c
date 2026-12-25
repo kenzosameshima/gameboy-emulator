@@ -1,5 +1,6 @@
 #include <stdint.h>
 
+#include "boot_palettes.h"
 #include "emulator_internal.h"
 
 /*
@@ -41,6 +42,7 @@ enum {
 
     HEADER_TITLE = 0x0134,
     HEADER_TITLE_SIZE = 16,
+    HEADER_FOURTH_LETTER = HEADER_TITLE + 3,
     HEADER_NEW_LICENSEE = 0x0144,
     HEADER_OLD_LICENSEE = 0x014B,
 
@@ -70,19 +72,20 @@ static void set_palette(
  * so that every run is the same.
  *
  * For a DMG game it then writes background palette 0 and sprite palettes 0
- * and 1. It picks them by the title; that is left out, and every game gets
- * the ones of a title it does not know (disassembly, combination 0: palette
- * 29 for the background and 4 for both kinds of sprites). The pictures of the
- * collection show the same colours.
+ * and 1, picked by the title (boot_palettes.c). The pictures of the collection
+ * show those of a game it does not know. A player can also pick them with the
+ * buttons while the logo shows; that is left out.
  *
  * The index registers are left where those writes ended (disassembly; Mooneye
  * boot_hwio-C for compatibility mode, C8 and D0 with the unused bit).
  */
-static void load_boot_palettes(Ppu *ppu, HardwareMode mode)
+static void load_boot_palettes(
+    Ppu *ppu,
+    HardwareMode mode,
+    BootPalettes game
+)
 {
     static const uint16_t white[4] = { 0x7FFF, 0x7FFF, 0x7FFF, 0x7FFF };
-    static const uint16_t background[4] = { 0x7FFF, 0x1BEF, 0x6180, 0x0000 };
-    static const uint16_t sprites[4] = { 0x7FFF, 0x421F, 0x1CF2, 0x0000 };
 
     for (unsigned palette = 0; palette < 8; palette++) {
         set_palette(ppu->bg_palettes, palette, white);
@@ -93,9 +96,9 @@ static void load_boot_palettes(Ppu *ppu, HardwareMode mode)
     ppu->ocps = 0x81;
 
     if (!hardware_in_cgb_mode(mode)) {
-        set_palette(ppu->bg_palettes, 0, background);
-        set_palette(ppu->obj_palettes, 0, sprites);
-        set_palette(ppu->obj_palettes, 1, sprites);
+        set_palette(ppu->bg_palettes, 0, game.background);
+        set_palette(ppu->obj_palettes, 0, game.sprites[0]);
+        set_palette(ppu->obj_palettes, 1, game.sprites[1]);
         ppu->bcps = 0x88;
         ppu->ocps = 0x90;
     }
@@ -159,6 +162,9 @@ void emulator_apply_cgb_boot_state(Emulator *emulator)
     registers->b = 0x00;
     registers->c = 0x00;
 
+    /* Stays 0 in CGB mode, which gets no palettes of a game. */
+    uint8_t checksum = 0;
+
     if (hardware_in_cgb_mode(emulator->hardware)) {
         /* Pan Docs. */
         registers->d = 0xFF;
@@ -171,7 +177,7 @@ void emulator_apply_cgb_boot_state(Emulator *emulator)
         emulator->timer.divider = CGB_BOOT_DIVIDER;
         ppu_enter_cgb_boot_phase(&emulator->ppu);
     } else {
-        uint8_t checksum = title_checksum(emulator);
+        checksum = title_checksum(emulator);
 
         /* Pan Docs; Mooneye boot_regs-cgb for a checksum of 0. */
         registers->b = checksum;
@@ -196,7 +202,9 @@ void emulator_apply_cgb_boot_state(Emulator *emulator)
         emulator->timer.divider = COMPATIBILITY_BOOT_DIVIDER;
     }
 
-    load_boot_palettes(&emulator->ppu, emulator->hardware);
+    load_boot_palettes(&emulator->ppu, emulator->hardware,
+                       boot_palettes_pick(checksum,
+                           header_byte(emulator, HEADER_FOURTH_LETTER)));
 
     /* Pan Docs. Mooneye's boot_hwio-C has 00 too, but does not check it. */
     emulator->dma.register_value = 0x00;
