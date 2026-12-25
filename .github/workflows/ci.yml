@@ -65,6 +65,58 @@ jobs:
       - name: Front-end link cable test
         run: make -j"$(nproc)" build/tests/test_sdl_link && build/tests/test_sdl_link
 
+  # Windows with MSYS2's UCRT64 toolchain, as the README describes it. The code
+  # for Windows (Winsock, UTF-8 paths, replacing a file) is built and run only
+  # here. The runner image has MSYS2 but not on the PATH.
+  windows:
+    name: Windows
+    runs-on: windows-latest
+    env:
+      MSYSTEM: UCRT64
+      # Keeps the login shell in the checkout.
+      CHERE_INVOKING: '1'
+      SDL_VIDEODRIVER: dummy
+      SDL_AUDIODRIVER: dummy
+    defaults:
+      run:
+        shell: C:\msys64\usr\bin\bash.exe --login -eo pipefail {0}
+    steps:
+      - name: Keep line endings as committed
+        shell: pwsh
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v4
+
+      - name: Install the toolchain and SDL2
+        run: >-
+          pacman -Sy --needed --noconfirm
+          mingw-w64-ucrt-x86_64-gcc
+          mingw-w64-ucrt-x86_64-make
+          mingw-w64-ucrt-x86_64-pkgconf
+          mingw-w64-ucrt-x86_64-SDL2
+
+      - name: Build the front end
+        run: mingw32-make -j"$(nproc)" sdl
+
+      # With SDL2 installed this has the front end's tests too, and with them
+      # the link cable over Winsock.
+      - name: make check
+        run: mingw32-make -j"$(nproc)" check
+
+      - name: Run a few frames headless
+        run: build/gameboy-sdl roms/dmg-acid2.gb --frames 60 --scale 2
+
+      # test_sdl_link starts two copies with fork() and is skipped here.
+      - name: Join two copies with the link cable
+        run: |
+          cp roms/dmg-acid2.gb "$RUNNER_TEMP/other.gb"
+          build/gameboy-sdl roms/dmg-acid2.gb --frames 600 --link-listen 5000 >one.txt 2>&1 &
+          build/gameboy-sdl "$RUNNER_TEMP/other.gb" --frames 600 --link-connect 5000 >two.txt 2>&1
+          wait
+          cat one.txt two.txt
+          grep -q 'Link cable: connected' one.txt
+          grep -q 'Link cable: connected' two.txt
+
   # The Mooneye acceptance ROMs for the DMG. Known failures are listed in
   # tools/mooneye-expected-failures.txt; a new failure fails the job.
   mooneye:
