@@ -55,7 +55,10 @@ typedef struct ApuChannel {
     int32_t timer;              /* T-cycles until the frequency timer fires */
     uint8_t position;           /* duty step (pulse) or sample index (wave) */
     uint8_t volume;             /* envelope volume, 0-15 */
-    uint8_t envelope_timer;     /* frame sequencer steps until it changes */
+    uint8_t envelope_timer;     /* envelope clocks until it changes, 1-9; 0 once
+                                   it stopped, 10 or 11 if the next step or the
+                                   one after clocks it (see
+                                   change_envelope_period()) */
     uint16_t lfsr;              /* noise generator */
     uint16_t shadow_frequency;  /* channel 1 sweep */
     uint8_t sweep_timer;        /* sweep steps until it calculates; 0 with the

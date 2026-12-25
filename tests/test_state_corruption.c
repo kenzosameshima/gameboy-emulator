@@ -487,7 +487,7 @@ static void test_every_limit(void)
             { "negative timer", base + 6, 0xFF, 0, 0 },
             { "position", base + 7, wave ? 32 : 8, 0, 0 },
             { "volume", base + 8, 16, 0, 0 },
-            { "envelope_timer", base + 9, 10, 0, 0 },
+            { "envelope_timer", base + 9, 12, 0, 0 },
             { "lfsr", base + 11, 0x80, 0, 0 },
             { "shadow_frequency", base + 13, 8, 0, 0 },
             { "sweep_timer", base + 14, 10, 0, 0 },
