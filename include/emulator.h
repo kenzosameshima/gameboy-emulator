@@ -444,6 +444,59 @@ void emulator_set_serial_output(
 
 
 /**
+ * The other end of a link cable: called with each bit this console's own
+ * serial clock shifts out, highest first, it returns the bit that comes in. It
+ * is called in the middle of a step, so it must not run this emulator nor save
+ * or load its state.
+ */
+typedef bool (*EmulatorLinkFn)(void *context, bool bit);
+
+/**
+ * Puts a link cable in the serial port, or takes it out if `link` is NULL, as
+ * it is at first. Without one every bit that comes in is a 1. Like the serial
+ * output callback it stays through loads of a ROM or of a state.
+ */
+void emulator_set_link(
+    Emulator *emulator,
+    EmulatorLinkFn link,
+    void *context
+);
+
+
+/**
+ * The clock of the console at the other end shifts one bit: `bit` comes in, and
+ * the one that goes out is returned. The 8th ends a transfer that waits for it
+ * (SC = 80) and requests its interrupt. A port that does not wait for it keeps
+ * its byte: it gives a 0, or a 1 if it uses its own clock. Not to be called
+ * while this emulator is in a step.
+ */
+bool emulator_link_clock(Emulator *emulator, bool bit);
+
+
+/**
+ * T-cycles until this console's own clock ends the transfer in progress, if the
+ * program lets it: more than 3840 and at most 4096 from its start with the
+ * usual clock, half of that in double speed. 0 with no such transfer.
+ */
+uint64_t emulator_transfer_cycles_left(const Emulator *emulator);
+
+
+/**
+ * Runs two consoles joined by a link cable for at least `cycles` T-cycles each,
+ * or until emulator_stop() is called on either. The one that is behind always
+ * takes the next step, so they stay within a step of each other and the same
+ * machines always do the same. The cable is there for this call only; what
+ * emulator_set_link() set comes back after it.
+ *
+ * A console whose CPU is stalled or locked goes on, as in emulator_run_frame().
+ *
+ * @return EMULATOR_OK, EMULATOR_ERROR_NO_ROM, or EMULATOR_ERROR_INVALID_ARGUMENT
+ *         also when both are the same emulator.
+ */
+EmulatorStatus emulator_run_linked(Emulator *a, Emulator *b, uint64_t cycles);
+
+
+/**
  * Destroys an emulator instance and releases its resources.
  *
  * @param emulator Emulator instance.

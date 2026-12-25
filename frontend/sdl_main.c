@@ -5,6 +5,7 @@
  *
  * Usage: gameboy-sdl [<rom>] [--scale N] [--gray] [--frames N] [--no-save]
  *                    [--mute] [--model auto|dmg|cgb]
+ *                    [--link-listen [ADDRESS:]PORT | --link-connect [HOST:]PORT]
  *
  * Without a ROM the window waits for one: drop a ROM file on it. A ROM
  * dropped while a game runs replaces it, after the old game's battery save
@@ -18,6 +19,11 @@
  *   --mute      no sound
  *   --model M   the console: dmg, cgb for a Game Boy Color, or auto (the
  *               default) for the one the ROM's header asks for
+ *   --link-listen [ADDRESS:]PORT
+ *               a link cable: wait for another copy of the program there. Only
+ *               this computer can connect, unless ADDRESS is another one's own
+ *   --link-connect [HOST:]PORT
+ *               the other end of the cable; HOST is this computer if left out
  *
  * Sound is played through SDL's audio queue, and the machine is paced by how
  * much is queued, so picture and sound stay together. Without an audio device
@@ -44,7 +50,8 @@
  * Errors go to stderr and to a message box: on Windows the front end is a
  * GUI program with no console, so stderr is lost there.
  *
- * Only the emulator.h interface is used; SDL stays out of the core.
+ * Only the emulator.h interface is used; SDL stays out of the core. The link
+ * cable is in link.c.
  */
 
 #include <errno.h>
@@ -60,6 +67,8 @@
 
 #include <emulator.h>
 
+#include "link.h"
+
 enum {
     DEFAULT_SCALE = 4,
     SAVE_INTERVAL_MS = 30000,
@@ -73,6 +82,8 @@ enum {
     AUDIO_FRAME_BYTES = 2 * sizeof(int16_t),
 
     FAST_FORWARD_SPEED = 4,         /* emulated frames per shown one */
+    LINK_WAIT_MS = 10,              /* for the partner, between two looks at
+                                       the window's events */
 
     MAX_PADS = 4,
     STICK_DEAD_ZONE = 16000         /* of 32767: a lean is not a press */
@@ -412,6 +423,8 @@ typedef struct Options {
     int save;               /* load and write the battery save */
     int audio;              /* play sound */
     EmulatorModel model;
+    LinkRole link_role;
+    const char *link_address;   /* NULL for no link cable */
 } Options;
 
 static int parse_options(int argc, char **argv, Options *options)
@@ -423,6 +436,8 @@ static int parse_options(int argc, char **argv, Options *options)
     options->save = 1;
     options->audio = 1;
     options->model = EMULATOR_MODEL_AUTO;
+    options->link_role = LINK_LISTEN;
+    options->link_address = NULL;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--scale") == 0 && i + 1 < argc) {
@@ -443,6 +458,12 @@ static int parse_options(int argc, char **argv, Options *options)
             if (!emulator_model_from_name(argv[++i], &options->model)) {
                 return 0;
             }
+        } else if ((strcmp(argv[i], "--link-listen") == 0 ||
+                    strcmp(argv[i], "--link-connect") == 0) &&
+                   i + 1 < argc && options->link_address == NULL) {
+            options->link_role = strcmp(argv[i], "--link-listen") == 0
+                ? LINK_LISTEN : LINK_CONNECT;
+            options->link_address = argv[++i];
         } else if (argv[i][0] != '-' && options->rom == NULL) {
             options->rom = argv[i];
         } else {
@@ -698,12 +719,12 @@ static bool back_up_battery(Game *game, SDL_Window *window)
 /*
  * A state holds the cartridge RAM too, so after a load the battery save gets
  * the old contents. What the player has now is written first and then kept
- * aside.
+ * aside. Returns whether the state was loaded.
  */
-static void load_state(Emulator *emulator, Game *game, SDL_Window *window)
+static bool load_state(Emulator *emulator, Game *game, SDL_Window *window)
 {
     if (!has_state_path(game, window)) {
-        return;
+        return false;
     }
 
     if (game->saving) {
@@ -714,7 +735,7 @@ static void load_state(Emulator *emulator, Game *game, SDL_Window *window)
         if (written != EMULATOR_OK) {
             report(window, "Could not write %s: %s; the save state was not "
                    "loaded", game->save_path, emulator_status_string(written));
-            return;
+            return false;
         }
     }
 
@@ -733,6 +754,8 @@ static void load_state(Emulator *emulator, Game *game, SDL_Window *window)
             game->saving = false;
         }
     }
+
+    return status == EMULATOR_OK;
 }
 
 static void set_title(SDL_Window *window, const char *rom, bool needs_cgb)
@@ -751,42 +774,68 @@ static void set_title(SDL_Window *window, const char *rom, bool needs_cgb)
 }
 
 #define PAUSED_MARK " (paused)"
+#define LINKED_MARK " (linked)"
+
+/* Puts `mark` at the end of the title, or takes it out. */
+static void mark_title(SDL_Window *window, const char *mark, bool shown)
+{
+    char title[256];
+    snprintf(title, sizeof(title), "%s", SDL_GetWindowTitle(window));
+
+    char *old = strstr(title, mark);
+    if (old != NULL) {
+        const char *rest = old + strlen(mark);
+        memmove(old, rest, strlen(rest) + 1);
+    }
+    if (shown) {
+        size_t length = strlen(title);
+        snprintf(title + length, sizeof(title) - length, "%s", mark);
+    }
+    SDL_SetWindowTitle(window, title);
+}
 
 /* Shows the pause in the title and holds the sound queue where it is, so it
  * neither drains into an underrun nor plays out while the machine stands. */
 static void show_paused(SDL_Window *window, SDL_AudioDeviceID device,
                         bool paused)
 {
-    char title[256];
-    snprintf(title, sizeof(title), "%s", SDL_GetWindowTitle(window));
-
-    char *mark = strstr(title, PAUSED_MARK);
-    if (mark != NULL) {
-        *mark = '\0';
-    }
-    if (paused) {
-        size_t length = strlen(title);
-        snprintf(title + length, sizeof(title) - length, PAUSED_MARK);
-    }
-    SDL_SetWindowTitle(window, title);
+    mark_title(window, PAUSED_MARK, paused);
 
     if (device != 0) {
         SDL_PauseAudioDevice(device, paused);
     }
 }
 
+/* Shows in the title that a partner has come or gone, if one has. */
+static void show_link(SDL_Window *window, const Link *link, bool *shown)
+{
+    bool up = link != NULL && link_is_up(link);
+
+    if (up != *shown) {
+        fprintf(stderr, "Link cable: %s\n",
+                up ? "connected" : "the other side is gone");
+        mark_title(window, LINKED_MARK, up);
+        *shown = up;
+    }
+}
+
 /* A ROM dropped on the window. The old game's battery is written first, so
- * its progress is kept whether or not the new ROM loads. */
-static void change_game(Emulator *emulator, Game *game, const char *rom,
+ * its progress is kept whether or not the new ROM loads. Returns whether it
+ * did. */
+static bool change_game(Emulator *emulator, Game *game, const char *rom,
                         const Options *options, SDL_Window *window)
 {
     if (game->saving) {
         save_battery(emulator, game->save_path, window, true);
     }
 
-    if (load_game(emulator, game, rom, options, window)) {
-        set_title(window, rom, lacks_cgb(emulator));
+    if (!load_game(emulator, game, rom, options, window)) {
+        return false;
     }
+
+    set_title(window, rom, lacks_cgb(emulator));
+
+    return true;
 }
 
 /* A CGB pixel, RGB555 with red lowest, as the texture's ARGB8888. */
@@ -899,27 +948,37 @@ static bool audio_queue(Audio *audio, Emulator *emulator)
  * fast-forwarding. Only the last one's sound is left to be queued, so the
  * queue fills as at normal speed. The pacing stays as it is, nothing backs
  * up, and letting go brings no burst or silence.
+ *
+ * Returns how many frames were completed. With a link cable (`link` is not
+ * NULL) that is fewer than `count` when the partner is not as far yet; the rest
+ * of the frame then comes with the next call.
  */
-static EmulatorStatus run_frames(Emulator *emulator, unsigned long count)
+static unsigned long run_frames(Emulator *emulator, Link *link,
+                                unsigned long count, EmulatorStatus *status)
 {
     static int16_t skipped[2 * AUDIO_CHUNK_FRAMES];
-    EmulatorStatus status = EMULATOR_OK;
+
+    *status = EMULATOR_OK;
 
     for (unsigned long i = 0; i < count; i++) {
         if (i != 0) {
             emulator_take_audio(emulator, skipped, AUDIO_CHUNK_FRAMES);
         }
 
-        status = emulator_run_frame(emulator);
+        if (link == NULL) {
+            *status = emulator_run_frame(emulator);
+        } else if (!link_run_frame(link, LINK_WAIT_MS, status)) {
+            return i;
+        }
 
         /* A stalled or locked CPU still clocks the frame; anything else ends
          * it. */
-        if (status != EMULATOR_OK && !emulator_is_stalled(emulator)) {
-            break;
+        if (*status != EMULATOR_OK && !emulator_is_stalled(emulator)) {
+            return i;
         }
     }
 
-    return status;
+    return count;
 }
 
 /* Waits until the speakers have played the queue down to the latency
@@ -938,11 +997,13 @@ static bool audio_wait(const Audio *audio)
     return true;
 }
 
+/* `link` is NULL without a link cable. */
 static int run(
     Emulator *emulator,
     const Options *options,
     Audio *audio,
-    Game *game
+    Game *game,
+    Link *link
 )
 {
     SDL_Window *window = SDL_CreateWindow(
@@ -1002,6 +1063,7 @@ static int run(
     bool paused = false;
     bool paused_by_focus = false;   /* resumes when the window is back */
     bool told_locked = false;       /* about the lock the CPU is in */
+    bool shown_linked = false;
     unsigned long frame = 0;
     uint64_t frame_ticks =
         SDL_GetPerformanceFrequency() * FRAME_NANOSECONDS / 1000000000ull;
@@ -1020,18 +1082,23 @@ static int run(
             if (event.type == SDL_QUIT) {
                 running = 0;
             } else if (event.type == SDL_DROPFILE) {
-                change_game(emulator, game, event.drop.file, options, window);
+                if (change_game(emulator, game, event.drop.file, options,
+                                window) && link != NULL) {
+                    link_machine_changed(link);
+                }
                 told_locked = false;
                 SDL_free(event.drop.file);
                 show_paused(window, audio->device, paused);
+                mark_title(window, LINKED_MARK, shown_linked);
             } else if (event.type == SDL_WINDOWEVENT) {
                 if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
                     /* Releases go elsewhere while unfocused. */
                     release_all(&input);
                 }
 
+                /* Of two linked windows one is always out of focus. */
                 if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST &&
-                    game->loaded && !paused) {
+                    game->loaded && !paused && link == NULL) {
                     paused = paused_by_focus = true;
                     show_paused(window, audio->device, paused);
                 } else if (event.window.event ==
@@ -1063,8 +1130,9 @@ static int run(
                         game->loaded) {
                         if (event.key.keysym.sym == SDLK_F5) {
                             save_state(emulator, game, window);
-                        } else {
-                            load_state(emulator, game, window);
+                        } else if (load_state(emulator, game, window) &&
+                                   link != NULL) {
+                            link_machine_changed(link);
                         }
                     }
                     continue;
@@ -1087,14 +1155,25 @@ static int run(
         unsigned long frames_now = 0;
 
         if (!paused) {
-            frames_now = input_fast(&input) ? FAST_FORWARD_SPEED : 1;
+            /* A partner at the usual speed would only be waited for. */
+            frames_now = input_fast(&input) && !shown_linked
+                ? FAST_FORWARD_SPEED : 1;
 
             if (options->frames != 0 && frames_now > options->frames - frame) {
                 frames_now = options->frames - frame;
             }
         }
 
-        EmulatorStatus status = run_frames(emulator, frames_now);
+        EmulatorStatus status;
+        unsigned long frames_done = run_frames(emulator, link, frames_now,
+                                               &status);
+
+        if (link != NULL) {
+            if (paused) {
+                link_idle(link);
+            }
+            show_link(window, link, &shown_linked);
+        }
 
         /* A CPU that never runs again just leaves the picture as it is. */
         if (status != EMULATOR_OK && !emulator_is_stalled(emulator)) {
@@ -1106,7 +1185,7 @@ static int run(
 
         /* The player is told once why the game hangs, as it would on a
          * console. */
-        if (frames_now != 0) {
+        if (frames_done != 0) {
             EmulatorFault fault;
             bool locked = emulator_get_fault(emulator, &fault);
 
@@ -1137,10 +1216,15 @@ static int run(
         SDL_RenderCopy(renderer, texture, NULL, NULL);
         SDL_RenderPresent(renderer);
 
-        frame += frames_now;
+        frame += frames_done;
 
         if (options->frames != 0 && frame >= options->frames) {
             break;
+        }
+
+        /* The wait for the partner was in place of the one below. */
+        if (frames_done < frames_now) {
+            continue;
         }
 
         /* A paused device does not drain, so a pause paces by the clock. */
@@ -1185,7 +1269,9 @@ int main(int argc, char **argv)
 
     if (!parse_options(argc, argv, &options)) {
         report(NULL, "Usage: %s [<rom>] [--scale N] [--gray] [--frames N] "
-               "[--no-save] [--mute] [--model auto|dmg|cgb]", argv[0]);
+               "[--no-save] [--mute] [--model auto|dmg|cgb] "
+               "[--link-listen [ADDRESS:]PORT | --link-connect [HOST:]PORT]",
+               argv[0]);
         return 1;
     }
 
@@ -1219,6 +1305,27 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    Link *link = NULL;
+
+    if (options.link_address != NULL) {
+        char error[256];
+
+        link = link_open(options.link_role, options.link_address, emulator,
+                         SDL_GetTicks, error, sizeof(error));
+
+        if (link == NULL) {
+            report(NULL, "No link cable: %s", error);
+            SDL_Quit();
+            emulator_destroy(emulator);
+            return 1;
+        }
+
+        fprintf(stderr, "Link cable: %s port %u\n",
+                options.link_role == LINK_LISTEN ? "listening on"
+                                                 : "connecting to",
+                link_port(link));
+    }
+
     controllers_open();
 
     Audio audio = { 0 };
@@ -1227,8 +1334,9 @@ int main(int argc, char **argv)
         audio_open(&audio, emulator);
     }
 
-    int exit_code = run(emulator, &options, &audio, &game);
+    int exit_code = run(emulator, &options, &audio, &game, link);
 
+    link_close(link);
     audio_close(&audio);
     SDL_Quit();
     emulator_destroy(emulator);

@@ -42,12 +42,20 @@ void serial_init(
     serial->hardware = hardware;
     serial->output = NULL;
     serial->output_context = NULL;
+    serial->link = NULL;
+    serial->link_context = NULL;
 }
 
 void serial_set_output(Serial *serial, SerialOutputFn output, void *context)
 {
     serial->output = output;
     serial->output_context = context;
+}
+
+void serial_set_link(Serial *serial, SerialLinkFn link, void *context)
+{
+    serial->link = link;
+    serial->link_context = context;
 }
 
 uint8_t serial_read(const Serial *serial, uint16_t address)
@@ -94,17 +102,62 @@ void serial_write(Serial *serial, uint16_t address, uint8_t value)
     }
 }
 
-void serial_step(Serial *serial, CounterEdges fell)
+/* The counter bit that clocks. Bit 1 of SC is never set where it does not
+ * exist. */
+static CounterEdges serial_clock_bit(const Serial *serial)
 {
-    if (!serial->transferring) {
-        return;
+    return (serial->sc & SERIAL_SC_FAST_CLOCK) != 0
+        ? SERIAL_FAST_CLOCK_BIT : SERIAL_CLOCK_BIT;
+}
+
+/* Gives the highest bit away and takes `bit` in at the other end. */
+static void serial_shift(Serial *serial, bool bit)
+{
+    serial->sb = (uint8_t)(serial->sb << 1 | (bit ? 1 : 0));
+}
+
+bool serial_clock(Serial *serial, bool bit)
+{
+    if ((serial->sc & SERIAL_SC_START) == 0) {
+        return false;
     }
 
-    /* Bit 1 is never set where it does not exist. */
-    CounterEdges clock = (serial->sc & SERIAL_SC_FAST_CLOCK) != 0
-        ? SERIAL_FAST_CLOCK_BIT : SERIAL_CLOCK_BIT;
+    if ((serial->sc & SERIAL_SC_INTERNAL_CLOCK) != 0) {
+        return true;
+    }
 
-    if ((fell & clock) == 0) {
+    bool out = (serial->sb & 0x80) != 0;
+
+    serial_shift(serial, bit);
+
+    if (serial->edges_remaining > 2) {
+        serial->edges_remaining = (uint8_t)(serial->edges_remaining - 2);
+        return out;
+    }
+
+    serial->edges_remaining = 0;
+    serial->sc = (uint8_t)(serial->sc & ~SERIAL_SC_START);
+    interrupts_request(serial->interrupts, INTERRUPT_SERIAL);
+
+    return out;
+}
+
+CpuCycles serial_cycles_left(const Serial *serial, uint16_t counter)
+{
+    if (!serial->transferring) {
+        return 0;
+    }
+
+    /* The bit falls when it and those below it wrap. */
+    CpuCycles period = 2u * serial_clock_bit(serial);
+    CpuCycles first = period - (counter & (period - 1));
+
+    return first + (serial->edges_remaining - 1u) * period;
+}
+
+void serial_step(Serial *serial, CounterEdges fell)
+{
+    if (!serial->transferring || (fell & serial_clock_bit(serial)) == 0) {
         return;
     }
 
@@ -115,7 +168,8 @@ void serial_step(Serial *serial, CounterEdges fell)
         return;
     }
 
-    serial->sb = (uint8_t)(serial->sb << 1 | 0x01);
+    serial_shift(serial, serial->link == NULL ||
+                 serial->link(serial->link_context, (serial->sb & 0x80) != 0));
 
     if (serial->edges_remaining != 0) {
         return;

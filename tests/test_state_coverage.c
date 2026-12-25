@@ -80,6 +80,8 @@ static const Field left_out[] = {
     FIELD(model),
     FIELD(serial.output),
     FIELD(serial.output_context),
+    FIELD(serial.link),
+    FIELD(serial.link_context),
     FIELD(joypad.pressed),
     FIELD(audio_output),
     FIELD(running),

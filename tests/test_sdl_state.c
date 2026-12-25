@@ -241,7 +241,7 @@ static bool play(const char *rom, int save, const Step *steps, size_t count)
     messages = 0;
     last_message[0] = '\0';
 
-    assert(run(machine, &options, &audio, &game) == 0);
+    assert(run(machine, &options, &audio, &game, NULL) == 0);
     assert(script_next == script_length);
 
     emulator_destroy(machine);

@@ -342,7 +342,7 @@ static void play(const Step *steps, size_t count, unsigned long frames)
     memset(frames_at, 0, sizeof(frames_at));
     memset(sound_at, 0, sizeof(sound_at));
 
-    assert(run(emulator, &options, &audio, &game) == 0);
+    assert(run(emulator, &options, &audio, &game, NULL) == 0);
     assert(script_next == script_length);
     assert(audio.device != 0); /* never gave up on the sound */
     assert(emulator_frame_count(emulator) == frames);

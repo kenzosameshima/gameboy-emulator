@@ -62,6 +62,9 @@ jobs:
       - name: Front-end model test
         run: make -j"$(nproc)" build/tests/test_sdl_model && build/tests/test_sdl_model
 
+      - name: Front-end link cable test
+        run: make -j"$(nproc)" build/tests/test_sdl_link && build/tests/test_sdl_link
+
   # The Mooneye acceptance ROMs for the DMG. Known failures are listed in
   # tools/mooneye-expected-failures.txt; a new failure fails the job.
   mooneye:
