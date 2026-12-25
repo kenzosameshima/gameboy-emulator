@@ -124,6 +124,7 @@ ALL_OBJ = $(CORE_OBJ) \
 	      $(BUILD)/src/main.o \
 	      $(BUILD)/tools/rom_test.o \
 	      $(BUILD)/tools/frame_dump.o 	      $(BUILD)/tools/screen_test.o 	      $(BUILD)/tools/png_read.o \
+	      $(BUILD)/tools/png_write.o \
 	      $(BUILD)/frontend/sdl_main.o $(LINK_OBJ) \
 	      $(TEST_SRC:%.c=$(BUILD)/%.o)
 
@@ -154,7 +155,7 @@ $(ROM_TEST): $(BUILD)/tools/rom_test.o $(CORE_LIB) $(WIN_RES)
 	$(CC) $(LDFLAGS) $^ -o $@
 
 
-$(FRAME_DUMP): $(BUILD)/tools/frame_dump.o $(CORE_LIB) $(WIN_RES)
+$(FRAME_DUMP): $(BUILD)/tools/frame_dump.o $(BUILD)/tools/png_write.o $(CORE_LIB) $(WIN_RES)
 	$(CC) $(LDFLAGS) $^ -o $@
 
 
@@ -173,6 +174,9 @@ $(BUILD)/tests/test_sdl_link$(EXE): | $(SDL_FRONTEND)
 
 $(BUILD)/tests/test_link$(EXE): $(BUILD)/tests/test_link.o $(LINK_OBJ) $(CORE_LIB) $(WIN_RES)
 	$(CC) $(LDFLAGS) $^ $(LINK_LIBS) -o $@
+
+# The tool's own code is in the test.
+$(BUILD)/tests/test_frame_dump$(EXE): $(BUILD)/tools/png_write.o
 
 # SDL include flags apply to the front end only.
 $(BUILD)/frontend/sdl_main.o: CPPFLAGS += $(SDL_CFLAGS)
