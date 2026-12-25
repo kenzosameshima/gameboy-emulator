@@ -5,7 +5,8 @@
  *
  * Usage: gameboy-sdl [<rom>] [--scale N] [--gray] [--frames N] [--no-save]
  *                    [--mute] [--model auto|dmg|cgb]
- *                    [--link-listen [ADDRESS:]PORT | --link-connect [HOST:]PORT]
+ *                    [--link-listen [ADDRESS:]PORT | --link-connect [HOST:]PORT |
+ *                     --printer]
  *
  * Without a ROM the window waits for one: drop a ROM file on it. A ROM
  * dropped while a game runs replaces it, after the old game's battery save
@@ -24,6 +25,8 @@
  *               this computer can connect, unless ADDRESS is another one's own
  *   --link-connect [HOST:]PORT
  *               the other end of the cable; HOST is this computer if left out
+ *   --printer   a Game Boy Printer at the end of the link cable, instead of
+ *               another console; prints are saved as PNG files next to the ROM
  *
  * Sound is played through SDL's audio queue, and the machine is paced by how
  * much is queued, so picture and sound stay together. Without an audio device
@@ -56,7 +59,7 @@
  * GUI program with no console, so stderr is lost there.
  *
  * Only the emulator.h interface is used; SDL stays out of the core. The link
- * cable is in link.c.
+ * cable is in link.c, the printer in printer.c and its files in prints.c.
  */
 
 #include <errno.h>
@@ -73,6 +76,8 @@
 #include <emulator.h>
 
 #include "link.h"
+#include "printer.h"
+#include "prints.h"
 
 enum {
     DEFAULT_SCALE = 4,
@@ -89,6 +94,8 @@ enum {
     FAST_FORWARD_SPEED = 4,         /* emulated frames per shown one */
     LINK_WAIT_MS = 10,              /* for the partner, between two looks at
                                        the window's events */
+
+    PRINTED_MS = 3000,              /* how long the title says so */
 
     MAX_PADS = 4,
     STICK_DEAD_ZONE = 16000,        /* of 32767: a lean is not a press */
@@ -561,6 +568,7 @@ typedef struct Options {
     EmulatorModel model;
     LinkRole link_role;
     const char *link_address;   /* NULL for no link cable */
+    bool printer;               /* there is one instead */
 } Options;
 
 static int parse_options(int argc, char **argv, Options *options)
@@ -574,6 +582,7 @@ static int parse_options(int argc, char **argv, Options *options)
     options->model = EMULATOR_MODEL_AUTO;
     options->link_role = LINK_LISTEN;
     options->link_address = NULL;
+    options->printer = false;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--scale") == 0 && i + 1 < argc) {
@@ -600,6 +609,8 @@ static int parse_options(int argc, char **argv, Options *options)
             options->link_role = strcmp(argv[i], "--link-listen") == 0
                 ? LINK_LISTEN : LINK_CONNECT;
             options->link_address = argv[++i];
+        } else if (strcmp(argv[i], "--printer") == 0) {
+            options->printer = true;
         } else if (argv[i][0] != '-' && options->rom == NULL) {
             options->rom = argv[i];
         } else {
@@ -607,7 +618,8 @@ static int parse_options(int argc, char **argv, Options *options)
         }
     }
 
-    return 1;
+    /* There is one port, and one cable goes in it. */
+    return !options->printer || options->link_address == NULL;
 }
 
 static void report(SDL_Window *window, SDL_PRINTF_FORMAT_STRING const char *format,
@@ -709,6 +721,62 @@ static void save_battery(Emulator *emulator, const char *save_path,
     }
 }
 
+/* A printer in the link port, and what the player is to be told of it. */
+typedef struct PrinterCable {
+    Printer printer;
+    Prints prints;
+    const Emulator *emulator;
+    bool printed;               /* a file was saved: not told yet */
+    bool failed;                /* one was not */
+    bool told_failed;           /* once is enough */
+    char failed_path[SAVE_PATH_CAPACITY + 16];
+    bool marked;                /* the title says that something was printed */
+    uint32_t marked_at;
+} PrinterCable;
+
+static void on_print_file(void *context, const char *path, bool saved)
+{
+    PrinterCable *cable = context;
+
+    if (saved) {
+        fprintf(stderr, "Printer: saved %s\n", path);
+        cable->printed = true;
+    } else if (!cable->failed) {
+        cable->failed = true;
+        snprintf(cable->failed_path, sizeof(cable->failed_path), "%s", path);
+    }
+}
+
+static void on_print(void *context, const PrinterPicture *picture)
+{
+    PrinterCable *cable = context;
+
+    prints_add(&cable->prints, picture);
+
+    if (cable->prints.lines != 0) {
+        fprintf(stderr, "Printer: %zu lines so far, without a margin after "
+                "them; waiting for the rest\n", cable->prints.lines);
+    }
+}
+
+/* Given to emulator_set_link(). */
+static bool printer_cable_clock(void *context, bool bit)
+{
+    PrinterCable *cable = context;
+
+    return printer_clock(&cable->printer, bit,
+                         emulator_cycles(cable->emulator));
+}
+
+static void printer_cable_open(PrinterCable *cable, Emulator *emulator)
+{
+    memset(cable, 0, sizeof(*cable));
+    cable->emulator = emulator;
+    printer_init(&cable->printer, on_print, cable);
+    prints_init(&cable->prints, on_print_file, cable);
+    emulator_set_link(emulator, printer_cable_clock, cable);
+}
+
 /* The game in the machine, its battery save and its save state. */
 typedef struct Game {
     bool loaded;
@@ -717,6 +785,7 @@ typedef struct Game {
     char state_path[SAVE_PATH_CAPACITY];    /* empty if it does not fit */
     char backup_path[SAVE_PATH_CAPACITY];   /* empty if it does not fit */
     bool backed_up;         /* backup_path has the save from before a load */
+    PrinterCable *printer;  /* NULL without one; stays from game to game */
 } Game;
 
 /* The game is made for a Game Boy Color only, and the machine is not one. */
@@ -757,6 +826,20 @@ static bool load_game(Emulator *emulator, Game *game, const char *rom,
     if (!save_path_for(rom, ".state", game->state_path,
                        sizeof(game->state_path))) {
         game->state_path[0] = '\0';
+    }
+
+    if (game->printer != NULL) {
+        char prefix[SAVE_PATH_CAPACITY];
+
+        if (!save_path_for(rom, "-print-", prefix, sizeof(prefix))) {
+            prefix[0] = '\0';
+            report(window, "ROM path too long for prints: they will not be "
+                   "saved");
+        }
+
+        prints_set_prefix(&game->printer->prints, prefix);
+        printer_console_changed(&game->printer->printer,
+                                emulator_cycles(emulator));
     }
 
     /* Not a message box: the game still runs, and a smoke test must not
@@ -891,6 +974,11 @@ static bool load_state(Emulator *emulator, Game *game, SDL_Window *window)
         }
     }
 
+    if (status == EMULATOR_OK && game->printer != NULL) {
+        printer_console_changed(&game->printer->printer,
+                                emulator_cycles(emulator));
+    }
+
     return status == EMULATOR_OK;
 }
 
@@ -911,6 +999,7 @@ static void set_title(SDL_Window *window, const char *rom, bool needs_cgb)
 
 #define PAUSED_MARK " (paused)"
 #define LINKED_MARK " (linked)"
+#define PRINTED_MARK " (printed)"
 
 /* Puts `mark` at the end of the title, or takes it out. */
 static void mark_title(SDL_Window *window, const char *mark, bool shown)
@@ -952,6 +1041,28 @@ static void show_link(SDL_Window *window, const Link *link, bool *shown)
                 up ? "connected" : "the other side is gone");
         mark_title(window, LINKED_MARK, up);
         *shown = up;
+    }
+}
+
+/* Tells of what was printed since the last call: in the title for a while, or
+ * in a box the first time it could not be written. */
+static void show_prints(SDL_Window *window, PrinterCable *cable)
+{
+    if (cable->printed) {
+        cable->printed = false;
+        cable->marked = true;
+        cable->marked_at = SDL_GetTicks();
+        mark_title(window, PRINTED_MARK, true);
+    } else if (cable->marked &&
+               SDL_GetTicks() - cable->marked_at >= PRINTED_MS) {
+        cable->marked = false;
+        mark_title(window, PRINTED_MARK, false);
+    }
+
+    if (cable->failed && !cable->told_failed) {
+        cable->told_failed = true;
+        report(window, "Could not write %s: the print is lost, and the next "
+               "ones may be too", cable->failed_path);
     }
 }
 
@@ -1328,6 +1439,10 @@ static int run(
             show_link(window, link, &shown_linked);
         }
 
+        if (game->printer != NULL) {
+            show_prints(window, game->printer);
+        }
+
         /* A CPU that never runs again just leaves the picture as it is. */
         if (status != EMULATOR_OK && !emulator_is_stalled(emulator)) {
             report(window, "Emulation stopped: %s",
@@ -1409,6 +1524,11 @@ static int run(
     /* Before the last save, which may show a box. */
     rumble(&input, 0);
 
+    if (game->printer != NULL) {
+        prints_finish(&game->printer->prints);
+        show_prints(window, game->printer);
+    }
+
     if (game->saving) {
         save_battery(emulator, game->save_path, window, true);
     }
@@ -1428,7 +1548,8 @@ int main(int argc, char **argv)
     if (!parse_options(argc, argv, &options)) {
         report(NULL, "Usage: %s [<rom>] [--scale N] [--gray] [--frames N] "
                "[--no-save] [--mute] [--model auto|dmg|cgb] "
-               "[--link-listen [ADDRESS:]PORT | --link-connect [HOST:]PORT]",
+               "[--link-listen [ADDRESS:]PORT | --link-connect [HOST:]PORT | "
+               "--printer]",
                argv[0]);
         return 1;
     }
@@ -1444,6 +1565,12 @@ int main(int argc, char **argv)
     emulator_set_model(emulator, options.model);
 
     Game game = { 0 };
+    static PrinterCable printer;
+
+    if (options.printer) {
+        printer_cable_open(&printer, emulator);
+        game.printer = &printer;
+    }
 
     if (options.rom != NULL &&
         !load_game(emulator, &game, options.rom, &options, NULL)) {
@@ -1495,6 +1622,7 @@ int main(int argc, char **argv)
     int exit_code = run(emulator, &options, &audio, &game, link);
 
     link_close(link);
+    prints_close(&printer.prints);
     audio_close(&audio);
     SDL_Quit();
     emulator_destroy(emulator);
