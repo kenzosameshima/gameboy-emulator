@@ -435,8 +435,9 @@ static void test_switch_with_a_button_held(void)
     emulator_destroy(emulator);
 }
 
-/* With an interrupt waiting the speed changes at once: no second byte, no
- * pause. DIV is still reset. */
+/* With an interrupt waiting there is no second byte and no pause. DIV is still
+ * reset: at once with IME off, and after the first M-cycle of the dispatch with
+ * IME on, which therefore runs at the old speed. */
 static void test_switch_with_an_interrupt_waiting(void)
 {
     static const uint8_t code[] = { 0xFB, 0x10, 0x3C };     /* EI, STOP */
@@ -465,12 +466,93 @@ static void test_switch_with_an_interrupt_waiting(void)
     bus_write(bus, KEY1, 0x01);
     step(emulator);
     assert(step(emulator) == 2);
+    assert(bus_read(bus, KEY1) == 0xFF);
+    assert(step(emulator) == 2 + 4 * 4);
     assert(bus_read(bus, KEY1) == 0x7E);
-    assert(step(emulator) == 20);
+    assert(emulator->timer.divider == 4 * 4);
     assert(emulator->cpu.registers.pc == 0x0050);
     assert(bus_read(bus, 0xFFFC) == ((CODE + 2) & 0xFF));
     assert(bus_read(bus, 0xFFFD) == (CODE + 2) >> 8);
+
+    /* The other way. The next interrupt finds nothing left to switch. */
+    emulator->cpu.registers.pc = CODE;
+    bus_write(bus, 0xFF0F, INTERRUPT_TIMER);
+    bus_write(bus, KEY1, 0x01);
+    step(emulator);
+    assert(step(emulator) == 4);
+    assert(step(emulator) == 4 + 4 * 2);
+    assert(bus_read(bus, KEY1) == 0xFE);
+
+    bus_write(bus, 0xFF0F, INTERRUPT_TIMER);
+    bus_write(bus, KEY1, 0x01);
+    emulator->cpu.ime = true;
+    assert(step(emulator) == 5 * 2);
+    assert(bus_read(bus, KEY1) == 0xFF);
     emulator_destroy(emulator);
+}
+
+/*
+ * What the handler of an interrupt that was waiting at the STOP reads from the
+ * timer register `address`, `nops` NOPs after the PUSH DE and the RET that lead
+ * to it in AGE's spsw-interrupts. DIV and TIMA start 31 M-cycles before the
+ * end of the STOP, as in its switches to normal speed, so that the reset of DIV
+ * counts in TIMA.
+ */
+static uint8_t read_in_handler(
+    bool to_normal_speed,
+    unsigned source,
+    unsigned nops,
+    uint8_t address
+)
+{
+    const uint8_t code[] = {
+        0xAF, 0xE0, 0x07, 0xE0, 0x05, 0xE0, 0x0F, 0xE0, 0x04,
+        0x3E, 0x07, 0xE0, 0x07,                 /* TAC */
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x3E, (uint8_t)(1 << source), 0xE0, 0x0F, 0xE0, 0xFF,
+        0x3E, 0x30, 0xE0, 0x00,                 /* no button selected */
+        0x3E, 0x01, 0xE0, 0x4D,
+        0xFB, 0x10, 0x00                        /* EI, STOP */
+    };
+    Emulator *emulator = boot(code, sizeof(code));
+
+    if (to_normal_speed) {
+        to_double(emulator);
+        emulator->cpu.registers.pc = CODE;
+    }
+
+    while (emulator->cpu.registers.pc != 0x0040 + 8 * source) {
+        assert(emulator->cpu.registers.pc < CODE + sizeof(code));
+        step(emulator);
+    }
+
+    emulator->cpu.registers.pc = NOPS;
+
+    /* PUSH DE, RET, the NOPs, and LDH up to its read. */
+    for (unsigned i = 0; i < 4 + 4 + nops + 2; i++) {
+        step(emulator);
+    }
+
+    uint8_t result = bus_read(&emulator->bus, (uint16_t)(0xFF00 | address));
+
+    emulator_destroy(emulator);
+
+    return result;
+}
+
+/* AGE spsw-interrupts-cgbBC: the NOPs between which DIV and TIMA move on, the
+ * same for every interrupt and in both directions. It reads TIMA after 44 and 45
+ * NOPs, but has 5 M-cycles of other code before them. */
+static void test_handler_after_a_switch(void)
+{
+    for (unsigned source = 0; source < 5; source++) {
+        for (unsigned i = 0; i < 2; i++) {
+            assert(read_in_handler(i != 0, source, 49, 0x04) == 0);
+            assert(read_in_handler(i != 0, source, 50, 0x04) == 1);
+            assert(read_in_handler(i != 0, source, 49, 0x05) == 1);
+            assert(read_in_handler(i != 0, source, 50, 0x05) == 2);
+        }
+    }
 }
 
 /*
@@ -1009,6 +1091,7 @@ int main(void)
     test_reset_counts_in_tima();
     test_switch_with_a_button_held();
     test_switch_with_an_interrupt_waiting();
+    test_handler_after_a_switch();
     test_interrupt_ends_the_pause();
     test_dma_waits_for_the_switch();
     test_cpu_and_timer_rate();

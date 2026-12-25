@@ -29,7 +29,10 @@ typedef enum {
      * and only cpu_init() ends it. PC stays at the opcode; see fault_pc and
      * fault_opcode.
      */
-    CPU_STEP_LOCKED
+    CPU_STEP_LOCKED,
+    /* A STOP has met an interrupt: the speed changes in the first M-cycle of
+     * the dispatch, which is next. See cpu_stop(). */
+    CPU_STEP_SWITCHING
 } CpuStepStatus;
 
 enum {

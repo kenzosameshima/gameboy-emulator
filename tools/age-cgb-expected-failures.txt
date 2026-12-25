@@ -3,5 +3,3 @@
 # that is not listed here, and reports listed ROMs that now pass.
 #
 # Baseline when the suite was added: 32 of 35 pass.
-
-age-test-roms/speed-switch/caution/spsw-interrupts-cgbBC.gb

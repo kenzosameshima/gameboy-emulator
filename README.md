@@ -120,7 +120,7 @@ The sources are Pan Docs and Mooneye's `boot_hwio-C` and `unused_hwio-C`, and Sa
 
 - `STOP` with the switch armed follows the flowchart in Pan Docs. With no interrupt pending it is 2 bytes long, resets `DIV`, changes the speed, disarms the switch and leaves the CPU in `HALT` for 32,769 M-cycles of the new speed: 65,546 T-cycles in all going to double speed and 131,080 going back. That length is the one the AGE test ROMs `spsw-div` measure on a CGB; Pan Docs' own text gives 2050 M-cycles, marked as unverified.
 - During the pause the timer and `DIV` count at the new speed (AGE `spsw-div`, `spsw-tima`), the PPU, the APU and Serial go on, and the OAM DMA stands still. An enabled interrupt ends the pause.
-- With an enabled interrupt already pending, `STOP` is 1 byte long and the speed changes with no pause.
+- With an enabled interrupt already pending, `STOP` is 1 byte long and there is no pause. The speed changes, and `DIV` is reset, in the first M-cycle of the interrupt's dispatch. AGE `spsw-interrupts-cgbBC` shows with `DIV` and `TIMA` that the handler starts 4 M-cycles after the reset on a CPU CGB C, for every interrupt and in both directions; on a CPU CGB E it is 5. That this M-cycle still runs at the old speed is assumed.
 - With a button held that `P1` selects, the speed does not change, `DIV` is not reset and the switch stays armed: `STOP` is then a `HALT`, or nothing at all with an interrupt pending.
 - With no switch armed, and on the other two machines, `STOP` does what it does on a DMG.
 - The `DIV` reset counts in `TIMA` and clocks the APU's sequencer if the bit they watch was set, like a write to `DIV` does, but a bit of the upper 8, the ones `DIV` shows, must have been set for an M-cycle. That matters to the slowest `TIMA` rate and the sequencer (gambatte `speedchange`, AGE `spsw-tima` and `spsw-ch2-lc-delay`).
@@ -128,7 +128,7 @@ The sources are Pan Docs and Mooneye's `boot_hwio-C` and `unused_hwio-C`, and Sa
 - The APU runs on a clock of 4 T-cycles of its own, and those lost T-cycles shift the CPU's M-cycles against it (`Apu.phase`). While the shift is odd, the sequencer's ticks, and so the length counters, are an M-cycle late at double speed: the first time after the APU was switched on that the CPU goes there, but not the second, and so on. The numbers are fitted; all 242 `speedchange` ROMs of gambatte that run on a CPU CGB C pass with them.
 - At double speed the CPU sees some of the PPU's events on other dots: `src/ppu.c` has them in a table, with the ROMs that show each.
 
-Not modelled: the picture that the pause can spoil, because the PPU keeps the access to VRAM and OAM it had at the `STOP`; and, with an interrupt pending, the CPU CGB C's handler running one M-cycle earlier than on the CPU CGB E, which is what happens here (AGE `spsw-interrupts`).
+Not modelled: the picture that the pause can spoil, because the PPU keeps the access to VRAM and OAM it had at the `STOP`.
 
 The boot ROM picks the palettes of a DMG game by its title. That choice is not made here: every DMG game gets the palettes of a title the boot ROM does not know, green and blue for the background and red for the sprites.
 
@@ -693,7 +693,7 @@ make cgb-acid2   # cgb-acid2, and dmg-acid2 on a CGB: 2 of 2 pass
 make blargg-cgb  # interrupt_time and cgb_sound on a CGB: 2 of 2 pass
 make mealybug-dma  # the VRAM DMA on a CGB: 2 of 2 pass
 make age         # the AGE test ROMs on a DMG: 14 of 14 pass
-make age-cgb     # the AGE test ROMs on a CGB: 34 of 35 pass
+make age-cgb     # the AGE test ROMs on a CGB: 35 of 35 pass
 ```
 
 `microtest` runs the gbmicrotest ROMs, which leave a verdict in high RAM (`FF82`, with the value measured and the value expected in `FF80` and `FF81`; `rom_test --microtest` prints them next to a failure). 31 of the 33 failures are visual ROMs that never write a verdict, `halt_op_dupe_delay` expects a placeholder (`DIV = 0x55`) that no DMG can produce, and `stat_write_glitch_l154_d` expects `IF` without the request of a VBlank it has let pass, which its siblings clear first. So none of them is known to be a fault of the emulator. `mealybug` and `blargg` run `screen_test`, which runs a ROM until it executes `LD B,B` (or for a number of frames) and compares the LCD picture with the screenshot of a real DMG, pixel for pixel, each reference pixel taken as the nearest DMG shade (`oam_bug-dmg.png` has a little capture noise on its last line); `--dump` saves the picture it got, one shade (0-3) a byte. With `--model cgb` it compares every channel of the colours exactly, and `--dump` writes three bytes (red, green, blue) a pixel. All 24 mealybug DMG tests and all 4 Blargg screens pass.
@@ -702,7 +702,7 @@ make age-cgb     # the AGE test ROMs on a CGB: 34 of 35 pass
 
 `cgb-acid2` runs the two acid2 ROMs with `--model cgb`: `cgb-acid2` checks attributes, palettes and priorities in CGB mode, and `dmg-acid2` checks the colours of compatibility mode. `blargg-cgb` runs Blargg's `interrupt_time`, which times an interrupt at normal and at double speed, and `cgb_sound`, whose twelve tests include the CGB's own sound rules. `mealybug-dma` runs `hdma_timing-C` and `hdma_during_halt-C`, which send their own verdict over the serial port, so `rom_test` runs them.
 
-`age` and `age-cgb` run the AGE test ROMs that were verified on a DMG CPU C and on a CPU CGB C; the file names list the chip revisions, and `ncm` stands for a CGB running a game without CGB support. Most of them execute `LD B,B` when they are finished and leave the verdict in the registers (`3 5 8 13 21 34` in `B`, `C`, `D`, `E`, `H` and `L` for a pass), which `rom_test --registers` reads; the `m3-bg` ROMs are compared with their pictures by `screen_test`. All of the DMG's pass; the one that fails on a CGB is in `tools/age-cgb-expected-failures.txt`.
+`age` and `age-cgb` run the AGE test ROMs that were verified on a DMG CPU C and on a CPU CGB C; the file names list the chip revisions, and `ncm` stands for a CGB running a game without CGB support. Most of them execute `LD B,B` when they are finished and leave the verdict in the registers (`3 5 8 13 21 34` in `B`, `C`, `D`, `E`, `H` and `L` for a pass), which `rom_test --registers` reads; the `m3-bg` ROMs are compared with their pictures by `screen_test`. All of them pass; a failure would be listed in `tools/age-expected-failures.txt` or `tools/age-cgb-expected-failures.txt`.
 
 ## Coverage and Limitations
 
