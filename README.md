@@ -131,7 +131,26 @@ The sources are Pan Docs and Mooneye's `boot_hwio-C` and `unused_hwio-C`, and Sa
 
 Not modelled: the picture that the pause can spoil, because the PPU keeps the access to VRAM and OAM it had at the `STOP`.
 
-The boot ROM picks the palettes of a DMG game by its title, and so does this (`src/boot_palettes.c`). For a game of Nintendo's it adds up the 16 bytes of the title and looks the sum up in a table; where several titles share a sum, the fourth letter tells them apart. Any other game, and any title not in the table, gets green and blue for the background and red for the sprites. A real console also lets the player pick other palettes by holding buttons while the logo shows; that is not modelled.
+The boot ROM picks the palettes of a DMG game by its title, and so does this (`src/boot_palettes.c`). For a game of Nintendo's it adds up the 16 bytes of the title and looks the sum up in a table; where several titles share a sum, the fourth letter tells them apart. Any other game, and any title not in the table, gets green and blue for the background and red for the sprites.
+
+A real console also lets the player pick other palettes by holding buttons while the logo shows. `emulator_set_boot_buttons()` says which are held during the boot of the next ROM load and of those after it, and the SDL front end has `--palette` for it. A direction, alone or with A or B, gives one of 12 palettes to any DMG game, whoever published it. Any other mask picks none: the boot ROM compares all the held buttons with those 12, so Start or Select, two directions or A with B leave the title's palettes. `B`, `HL` and the logo on the map still go by the title; a held button leaves the joypad interrupt requested (`IF` `11`). A DMG, and a CGB running a game made for it, ignore the setting.
+
+| Buttons | Background | Sprite palette 0 | Sprite palette 1 |
+| --- | --- | --- | --- |
+| Up | brown | brown | brown |
+| Up + A | red | green | blue |
+| Up + B | dark brown | brown | brown |
+| Left | blue | red | green |
+| Left + A | dark blue | red | brown |
+| Left + B | gray | gray | gray |
+| Down | pastel | pastel | pastel |
+| Down + A | yellow and red | yellow and red | yellow and red |
+| Down + B | yellow | blue | green |
+| Right | green | green | green |
+| Right + A | green and blue | red | red |
+| Right + B | inverted | inverted | inverted |
+
+The names of the colours only tell them apart; the values are in `tests/test_boot_palettes.c`.
 
 Its boot state is in `src/emulator_boot_cgb.c`, with the source of each value:
 
@@ -144,8 +163,8 @@ Its boot state is in `src/emulator_boot_cgb.c`, with the source of each value:
 | `DMA` (`FF46`) | `00` | `00` |
 | Wave RAM | `00 FF 00 FF ...` | `00 FF 00 FF ...` |
 | Channel 1 | on at volume 0, frequency `7C1`, length 64, 148 T-cycles before duty step 7 | the same (its place in the waveform assumed) |
-| Background palettes | all white | palette 0 by the title (`7FFF` `1BEF` `6180` `0000` for an unknown one), the others white |
-| Sprite palettes | first byte `00`, the others random; here `00` | palettes 0 and 1 by the title (`7FFF` `421F` `1CF2` `0000` for an unknown one), the others random; here `00` |
+| Background palettes | all white | palette 0 by the title or the buttons held (`7FFF` `1BEF` `6180` `0000` for an unknown one), the others white |
+| Sprite palettes | first byte `00`, the others random; here `00` | palettes 0 and 1 by the title or the buttons held (`7FFF` `421F` `1CF2` `0000` for an unknown one), the others random; here `00` |
 | `BCPS`, `OCPS` | `C0`, `C1` | `C8`, `D0` |
 | `OPRI` | `FE` | `FF` |
 | Logo in the tile map | no | only when `B` is `43` or `58`; `HL` is then `991A` |
@@ -587,7 +606,7 @@ A game with a tilt sensor (Kirby Tilt 'n' Tumble, Command Master) is played by t
 
 The motor of a rumble cartridge shakes every controller that has one, as strongly as the game pulsed it during the frame (averaged over all of them while fast-forwarding). It stops while the game is paused or out of focus, when another game is dropped on the window and at the end.
 
-Options: `--scale N` (window size as a multiple of 160x144, default 4), `--gray` (grayscale instead of the classic green; it has no effect on a Game Boy Color, which has its own colours) and `--frames N` (exit after N frames, used for smoke tests; with `SDL_VIDEODRIVER=dummy` it needs no display), `--no-save`, `--mute` `--model auto|dmg|cgb` (the console, for every game of the session, default `auto`; see [Models](#models)), and `--link-listen` or `--link-connect` (a link cable; see [Two players](#two-players)). The window can be resized; the picture keeps its shape and grows in whole steps, so every pixel is the same size, with a border around it. On Windows displays scaled above 100% the window size is in scaled points, so it keeps its size on the screen and the picture stays sharp. `P` pauses and resumes, and the game also pauses while the window is out of focus and resumes when it is back; the title says so. While paused the machine stands still, the sound queue is held rather than drained, and battery saves go on. Sound plays through SDL's audio queue at 48 kHz, and the machine is paced by how much is queued, so picture and sound stay together; without an audio device it says so and paces by the clock. Fast-forward runs at up to four times the normal speed and plays the sound of one frame in four, so it does not fall behind. A cartridge with a battery keeps its RAM (and its clock) in a `.sav` file next to the ROM, with the same name: it is loaded at start, written every 30 seconds and when the program ends. `--no-save` turns that off.
+Options: `--scale N` (window size as a multiple of 160x144, default 4), `--gray` (grayscale instead of the classic green; it has no effect on a Game Boy Color, which has its own colours) and `--frames N` (exit after N frames, used for smoke tests; with `SDL_VIDEODRIVER=dummy` it needs no display), `--no-save`, `--mute` `--model auto|dmg|cgb` (the console, for every game of the session, default `auto`; see [Models](#models)), `--palette NAME` (the colours of a DMG game on a Game Boy Color, as if buttons were held while it boots: `up`, `down`, `left` or `right`, alone or with `+a` or `+b`, such as `up+a` or `left+b`, or `auto`, the default, for the colours by title; for every game of the session, no effect on a DMG or a CGB game; see [Models](#models)), and `--link-listen` or `--link-connect` (a link cable; see [Two players](#two-players)). The window can be resized; the picture keeps its shape and grows in whole steps, so every pixel is the same size, with a border around it. On Windows displays scaled above 100% the window size is in scaled points, so it keeps its size on the screen and the picture stays sharp. `P` pauses and resumes, and the game also pauses while the window is out of focus and resumes when it is back; the title says so. While paused the machine stands still, the sound queue is held rather than drained, and battery saves go on. Sound plays through SDL's audio queue at 48 kHz, and the machine is paced by how much is queued, so picture and sound stay together; without an audio device it says so and paces by the clock. Fast-forward runs at up to four times the normal speed and plays the sound of one frame in four, so it does not fall behind. A cartridge with a battery keeps its RAM (and its clock) in a `.sav` file next to the ROM, with the same name: it is loaded at start, written every 30 seconds and when the program ends. `--no-save` turns that off.
 
 `F5` saves the whole machine and `F8` goes back to it, also while paused. Every game has one [save state](#save-states), a `.state` file next to the ROM with the same name, which the next `F5` replaces. A load brings back the cartridge RAM of that moment too, and the battery save takes it on. So that in-game saves made since are not lost, the battery is written before a load, and the first load since the game was started keeps that `.sav` as `.sav.bak`, replacing an older one; later loads leave it alone. To go back to it, quit and rename it to `.sav`. If the battery cannot be written, the state is not loaded; if the `.sav` cannot be moved, the battery is no longer saved, so that the file stays as it is. `--no-save` leaves all battery files alone, and save states still work.
 
@@ -691,7 +710,7 @@ The test suite includes:
 - `test_cpu_edge_cases`: the cases the Mooneye ROMs found, as unit tests: an `EI` while an enable is pending, HALT waking with no extra cycle, the HALT bug, a late request waking a halted CPU a cycle later, the M-cycles in which a dispatch pushes PC, also into an OAM DMA, a dispatch whose push lands on `IE`, the same interrupt requested again in each M-cycle of a dispatch, and the `IF`/`IE` register bits.
 - `test_timer_reload`: the M-cycles after a TIMA overflow, where TIMA reads 0, is reloaded, and then ignores writes while a TMA write also reaches it.
 - `test_emulator_boot_state`: what a ROM sees at its entry point, checked with real programs: the divider the boot ROM leaves (DIV reads 0xAB), the I/O registers, and the logo in VRAM.
-- `test_boot_palettes`: the palettes of a DMG game on a CGB by its title: sums of one title and of several, fourth letters that match none, licensee codes, a CGB game, and that the tables stay within each other. Titles are made up or short names; expected colours are from the disassembly.
+- `test_boot_palettes`: the palettes of a DMG game on a CGB by its title: sums of one title and of several, fourth letters that match none, licensee codes, a CGB game, and that the tables stay within each other; also the choice by buttons: all 256 masks, a game that is not Nintendo's, a DMG and a CGB game left as they are, and the setting across loads and save states. Titles are made up or short names; expected colours are from the disassembly.
 - `test_emulator_model`: which console `emulator_set_model()` gives each kind of ROM and when, and what a program finds after the CGB's boot ROM in both modes: the CPU registers (with the title sum of Nintendo's games), `P1`, `DIV`, `DMA`, wave RAM, the logo, palette memory, the note channel 1 still plays, and the bank, palette, sound and undocumented registers.
 - `test_cgb_banks`: on all three machines, the VRAM and work RAM banks through the CPU's accesses, echo RAM and OAM DMA, what the bank and undocumented registers read before and after writes, the memory behind OAM and when it is closed, and that a reset clears every bank.
 - `test_cgb_colors`: on all three machines, what the palette registers and `OPRI` read, palette memory through its index, closed while the PPU draws and locked outside CGB mode, every tile attribute on the background and the window, the shades and colours a DMG game gets, `LCDC` bit 0, the eight cases of background and sprite priority, the sprites' palettes, banks and order, and writes during and right after a line. Expected pixels are worked out by hand.
@@ -737,7 +756,7 @@ The test suite includes:
 - `test_sdl_input`: the keys and controllers of the SDL front end, with made-up events: which button each gives, how sources combine, fast-forward, what a pause and a lost focus let go of, and the tilt, which only a cartridge with the sensor gets. Built only where SDL2 is installed.
 - `test_sdl_state`: the save state keys of the SDL front end, driven through its loop with scripted key events: a load puts the machine back, the newest battery save stays in `.sav.bak`, and what happens with no state, a damaged one, `--no-save`, a pause, or a file that cannot be written or moved. Built only where SDL2 is installed.
 - `test_sdl_link`: two copies of the program, linked, whose games swap 200 bytes and leave them in their battery saves, on a DMG and on a CGB with the fast clock; and in one window's loop what the cable does to the focus, fast-forward, pause and title, and that a silent partner does not stop its events. Built only where SDL2 is installed, and skipped on Windows.
-- `test_sdl_model`: the whole SDL front end run for a frame on each model, and whether the window title and stderr say that the game needs a Game Boy Color; also the colours it turns a DMG's and a CGB's picture into. Built only where SDL2 is installed.
+- `test_sdl_model`: the whole SDL front end run for a frame on each model, and whether the window title and stderr say that the game needs a Game Boy Color; also the colours it turns a DMG's and a CGB's picture into, the names `--palette` takes, and that its choice reaches the first game and a dropped one. Built only where SDL2 is installed.
 - `test_sdl_rumble` (with SDL2): what the front end tells made-up controllers: once a frame, over all frames of fast-forward, and stopped on pause, focus loss, another game, a removed controller, before a message box and at the end.
 
 ### Test ROMs

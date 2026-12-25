@@ -1,6 +1,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <emulator.h>
+
 #include "boot_palettes.h"
 
 /*
@@ -148,14 +150,40 @@ static size_t find_entry(uint8_t checksum, uint8_t fourth_letter)
     return 0;
 }
 
+/*
+ * JoypadCombos and JoypadCombosTripletIDsAndFlags: the 12 choices by buttons,
+ * each with an entry as in `entries`. SameBoy's table gives the same colours.
+ * The ROM compares every held button with these, so Start, Select, a second
+ * direction or A with B match none. (SameBoy differs there: it ignores Start
+ * and Select, takes one of two directions and has palettes of its own for A
+ * with B.)
+ */
+static const struct {
+    uint8_t buttons;
+    uint8_t entry;
+} combinations[] = {
+    { EMULATOR_BUTTON_UP, 0x12 },
+    { EMULATOR_BUTTON_UP | EMULATOR_BUTTON_A, 0xB0 },
+    { EMULATOR_BUTTON_UP | EMULATOR_BUTTON_B, 0x79 },
+    { EMULATOR_BUTTON_LEFT, 0xB8 },
+    { EMULATOR_BUTTON_LEFT | EMULATOR_BUTTON_A, 0xAD },
+    { EMULATOR_BUTTON_LEFT | EMULATOR_BUTTON_B, 0x16 },
+    { EMULATOR_BUTTON_DOWN, 0x17 },
+    { EMULATOR_BUTTON_DOWN | EMULATOR_BUTTON_A, 0x07 },
+    { EMULATOR_BUTTON_DOWN | EMULATOR_BUTTON_B, 0xBA },
+    { EMULATOR_BUTTON_RIGHT, 0x05 },
+    { EMULATOR_BUTTON_RIGHT | EMULATOR_BUTTON_A, 0x7C },
+    { EMULATOR_BUTTON_RIGHT | EMULATOR_BUTTON_B, 0x13 }
+};
+
 static const uint16_t *palette_at(uint8_t byte_offset)
 {
     return &colors[byte_offset / sizeof(colors[0])];
 }
 
-BootPalettes boot_palettes_pick(uint8_t checksum, uint8_t fourth_letter)
+/* The palettes of an entry: a triplet and which of it the sprites use. */
+static BootPalettes palettes_of(uint8_t entry)
 {
-    uint8_t entry = entries[find_entry(checksum, fourth_letter)];
     const uint8_t *triplet = triplets[entry & ((1U << TRIPLET_INDEX_BITS) - 1)];
     unsigned flags = entry >> TRIPLET_INDEX_BITS;
     uint8_t background = triplet[2];
@@ -167,4 +195,22 @@ BootPalettes boot_palettes_pick(uint8_t checksum, uint8_t fourth_letter)
         .background = palette_at(background),
         .sprites = { palette_at(obj0), palette_at(obj1) }
     };
+}
+
+BootPalettes boot_palettes_pick(uint8_t checksum, uint8_t fourth_letter)
+{
+    return palettes_of(entries[find_entry(checksum, fourth_letter)]);
+}
+
+bool boot_palettes_pick_by_buttons(uint8_t buttons, BootPalettes *palettes)
+{
+    for (size_t i = 0;
+         i < sizeof(combinations) / sizeof(combinations[0]); i++) {
+        if (combinations[i].buttons == buttons) {
+            *palettes = palettes_of(combinations[i].entry);
+            return true;
+        }
+    }
+
+    return false;
 }

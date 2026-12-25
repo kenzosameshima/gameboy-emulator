@@ -72,9 +72,8 @@ static void set_palette(
  * so that every run is the same.
  *
  * For a DMG game it then writes background palette 0 and sprite palettes 0
- * and 1, picked by the title (boot_palettes.c). The pictures of the collection
- * show those of a game it does not know. A player can also pick them with the
- * buttons while the logo shows; that is left out.
+ * and 1, picked by the title or by the buttons held (boot_palettes.c). The
+ * pictures of the collection show those of a game it does not know.
  *
  * The index registers are left where those writes ended (disassembly; Mooneye
  * boot_hwio-C for compatibility mode, C8 and D0 with the unused bit).
@@ -151,6 +150,30 @@ static uint8_t title_checksum(const Emulator *emulator)
     return sum;
 }
 
+/*
+ * While the logo of a DMG game shows, the boot ROM reads P1 once a step of
+ * the animation and takes the palettes the held buttons stand for, in place
+ * of the title's (Pan Docs; disassembly, PickDMGPalette). Its other work goes
+ * by the title as before. A held button pulls a line of P1 low as its group is
+ * selected, which requests the joypad interrupt, and the boot ROM never clears
+ * that request (disassembly). That the time the boot takes, and so DIV, stays
+ * the same is assumed.
+ */
+static BootPalettes choose_palettes(Emulator *emulator, uint8_t checksum)
+{
+    BootPalettes palettes = boot_palettes_pick(checksum,
+        header_byte(emulator, HEADER_FOURTH_LETTER));
+
+    /* A game for the CGB is not asked: it gets none of these. */
+    if (!hardware_in_cgb_mode(emulator->hardware) &&
+        emulator->boot_buttons != 0) {
+        (void)boot_palettes_pick_by_buttons(emulator->boot_buttons, &palettes);
+        interrupts_request(&emulator->interrupts, INTERRUPT_JOYPAD);
+    }
+
+    return palettes;
+}
+
 void emulator_apply_cgb_boot_state(Emulator *emulator)
 {
     Registers *registers = &emulator->cpu.registers;
@@ -203,8 +226,7 @@ void emulator_apply_cgb_boot_state(Emulator *emulator)
     }
 
     load_boot_palettes(&emulator->ppu, emulator->hardware,
-                       boot_palettes_pick(checksum,
-                           header_byte(emulator, HEADER_FOURTH_LETTER)));
+                       choose_palettes(emulator, checksum));
 
     /* Pan Docs. Mooneye's boot_hwio-C has 00 too, but does not check it. */
     emulator->dma.register_value = 0x00;

@@ -78,6 +78,7 @@ static const Field left_out[] = {
 
     /* The host's side. */
     FIELD(model),
+    FIELD(boot_buttons),
     FIELD(serial.output),
     FIELD(serial.output_context),
     FIELD(serial.link),

@@ -1,6 +1,7 @@
 /* Run the whole SDL front end on a game that needs a Game Boy Color, and look
  * at its window title and what it writes to stderr on each model. Then check
- * the colours it turns the picture into. */
+ * the colours it turns the picture into, and the names --palette takes and what
+ * they give a DMG game on a Game Boy Color. */
 #include <assert.h>
 #include <SDL.h>
 #include <stdbool.h>
@@ -11,6 +12,7 @@
 #include "test_util.h"
 
 #define ROM "test_sdl_model.gb"
+#define DMG_ROM "test_sdl_model_dmg.gb"
 #define NOTE "(needs Game Boy Color)"
 
 static FILE *messages;
@@ -34,6 +36,35 @@ static int fake_message_box(Uint32 flags, const char *box_title,
     return 0;
 }
 
+/* Set for the next window: a ROM to drop on it, and what every load gave. */
+static const char *rom_to_drop;
+static unsigned loads;
+static uint16_t loaded_colors[4];   /* colour 1 of background palette 0 */
+
+static EmulatorStatus fake_load_rom(Emulator *emulator, const char *path)
+{
+    EmulatorStatus status = emulator_load_rom(emulator, path);
+
+    assert(loads < 4);
+    loaded_colors[loads++] = (uint16_t)(emulator->ppu.bg_palettes[2] |
+                                        emulator->ppu.bg_palettes[3] << 8);
+    return status;
+}
+
+static SDL_Window *fake_create_window(const char *title, int x, int y,
+                                      int width, int height, Uint32 flags)
+{
+    if (rom_to_drop != NULL) {
+        SDL_Event event = { .type = SDL_DROPFILE };
+
+        event.drop.file = SDL_strdup(rom_to_drop);
+        assert(SDL_PushEvent(&event) == 1);
+        rom_to_drop = NULL;
+    }
+
+    return SDL_CreateWindow(title, x, y, width, height, flags);
+}
+
 int sdl_frontend_main(int argc, char **argv);
 #undef stderr
 #define stderr messages
@@ -42,8 +73,11 @@ int sdl_frontend_main(int argc, char **argv);
 #define main sdl_frontend_main
 #define SDL_SetWindowTitle fake_set_title
 #define SDL_ShowSimpleMessageBox fake_message_box
+#define SDL_CreateWindow fake_create_window
+#define emulator_load_rom fake_load_rom
 #include "../frontend/sdl_main.c"
 #undef main
+#undef emulator_load_rom
 
 static const char *messages_path = "test_sdl_model_messages.txt";
 static char output[1024];
@@ -80,6 +114,108 @@ static int run_program(const char *model)
     return exit_code;
 }
 
+static int run_palette(const char *name)
+{
+    char arguments[][32] = {
+        "gameboy-sdl", DMG_ROM, "--frames", "2", "--no-save", "--mute",
+        "--model", "cgb", "--palette", ""
+    };
+    enum { COUNT = sizeof(arguments) / sizeof(arguments[0]) };
+    char *argv[COUNT + 1] = { NULL };
+    int argc = name == NULL ? COUNT - 2 : COUNT;
+
+    if (name != NULL) {
+        snprintf(arguments[COUNT - 1], sizeof(arguments[0]), "%s", name);
+    }
+    for (int i = 0; i < argc; i++) {
+        argv[i] = arguments[i];
+    }
+
+    boxes = 0;
+    loads = 0;
+    messages = fopen(messages_path, "wb");
+    assert(messages != NULL);
+    int exit_code = sdl_frontend_main(argc, argv);
+    assert(fclose(messages) == 0);
+    return exit_code;
+}
+
+/* The buttons --palette `name` holds at boot, or -1 if it is refused. */
+static int parsed_palette(const char *name)
+{
+    char program[] = "gameboy-sdl";
+    char option[] = "--palette";
+    char value[32];
+    char *argv[] = { program, option, value, NULL };
+    Options options;
+
+    snprintf(value, sizeof(value), "%s", name);
+    return parse_options(3, argv, &options) ? options.boot_buttons : -1;
+}
+
+static void test_palette_names(void)
+{
+    static const struct {
+        const char *name;
+        int buttons;
+    } names[] = {
+        { "auto", 0 },
+        { "up", EMULATOR_BUTTON_UP },
+        { "up+a", EMULATOR_BUTTON_UP | EMULATOR_BUTTON_A },
+        { "up+b", EMULATOR_BUTTON_UP | EMULATOR_BUTTON_B },
+        { "left", EMULATOR_BUTTON_LEFT },
+        { "left+a", EMULATOR_BUTTON_LEFT | EMULATOR_BUTTON_A },
+        { "left+b", EMULATOR_BUTTON_LEFT | EMULATOR_BUTTON_B },
+        { "down", EMULATOR_BUTTON_DOWN },
+        { "down+a", EMULATOR_BUTTON_DOWN | EMULATOR_BUTTON_A },
+        { "down+b", EMULATOR_BUTTON_DOWN | EMULATOR_BUTTON_B },
+        { "right", EMULATOR_BUTTON_RIGHT },
+        { "right+a", EMULATOR_BUTTON_RIGHT | EMULATOR_BUTTON_A },
+        { "right+b", EMULATOR_BUTTON_RIGHT | EMULATOR_BUTTON_B }
+    };
+    static const char *const wrong[] = {
+        "", "a", "b", "up+", "up+c", "up+a+b", "up+left", "a+up", "Up",
+        "upa", "up ", "start", "gray", "autos"
+    };
+    char program[] = "gameboy-sdl";
+    char option[] = "--palette";
+    char *argv[] = { program, option, NULL };
+    Options options;
+
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        assert(parsed_palette(names[i].name) == names[i].buttons);
+    }
+
+    for (size_t i = 0; i < sizeof(wrong) / sizeof(wrong[0]); i++) {
+        assert(parsed_palette(wrong[i]) == -1);
+    }
+
+    /* No name after it, and none given at all. */
+    assert(!parse_options(2, argv, &options));
+    assert(parse_options(1, argv, &options) && options.boot_buttons == 0);
+}
+
+/* The choice reaches the first game and one dropped on the window. A game the
+ * boot ROM does not know has green and blue without it. */
+static void test_palette_option(void)
+{
+    rom_to_drop = DMG_ROM;
+    assert(run_palette("up") == 0);
+    assert(loads == 2);
+    assert(loaded_colors[0] == 0x32BF && loaded_colors[1] == 0x32BF);
+
+    assert(run_palette("down") == 0);
+    assert(loads == 1 && loaded_colors[0] == 0x4A5F);
+
+    assert(run_palette(NULL) == 0);
+    assert(loads == 1 && loaded_colors[0] == 0x1BEF);
+    assert(run_palette("auto") == 0);
+    assert(loads == 1 && loaded_colors[0] == 0x1BEF);
+
+    assert(run_palette("up+c") == 1);
+    assert(boxes == 1 && loads == 0);
+}
+
 static void write_rom(void)
 {
     static uint8_t rom[0x8000];
@@ -88,6 +224,8 @@ static void write_rom(void)
     rom[0x0101] = 0xFE;
     rom[0x0143] = 0xC0;     /* for the Game Boy Color only */
     test_write_file(ROM, rom, sizeof(rom));
+    rom[0x0143] = 0x00;
+    test_write_file(DMG_ROM, rom, sizeof(rom));
 }
 
 static void assert_note(const char *model, bool expected)
@@ -161,8 +299,11 @@ int main(void)
     assert(boxes == 1 && strstr(output, "Usage:") != NULL);
 
     test_picture_colors();
+    test_palette_names();
+    test_palette_option();
 
     assert(remove(ROM) == 0);
+    assert(remove(DMG_ROM) == 0);
     assert(remove(messages_path) == 0);
     puts("SDL model tests passed!");
     return 0;

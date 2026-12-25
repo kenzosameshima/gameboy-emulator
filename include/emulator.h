@@ -131,6 +131,28 @@ bool emulator_is_cgb(const Emulator *emulator);
 
 
 /**
+ * Says which buttons, a mask of EMULATOR_BUTTON_* bits, the player holds
+ * while the next emulator_load_rom() boots. The machine that runs now does not
+ * change. The choice stays for every later load, until this is called again;
+ * the default is 0, none.
+ *
+ * On a Game Boy Color running a DMG game, whoever published it, a direction,
+ * alone or with A or B, picks one of 12 palettes in place of the one picked by
+ * the title. Any other mask (A, B, Start or Select without one of these, two
+ * directions, A with B, or Start or Select added) picks none, as on a console.
+ * Either way a held button leaves the joypad interrupt requested. A DMG, and a
+ * CGB running a game made for it, ignore the setting.
+ *
+ * It only tells how the boot went: the buttons are not held in the machine
+ * that starts, which gets them from emulator_set_buttons(), and what that call
+ * holds at the time of a load has no effect on the boot. It is a setting of
+ * the host, so a save state neither holds nor changes it; the state has the
+ * colours of the machine that was saved.
+ */
+void emulator_set_boot_buttons(Emulator *emulator, uint8_t pressed);
+
+
+/**
  * Loads a Game Boy ROM into the emulator.
  *
  * @param emulator Emulator instance.
@@ -264,7 +286,8 @@ bool emulator_get_unsupported_cartridge_type(
  * - on a CGB, in either mode, a colour as its palette memory has it, RGB555:
  *   red in bits 0-4, green in 5-9, blue in 10-14 and bit 15 zero.
  *   emulator_rgb555_channel() widens one channel to 8 bits. A DMG game gets
- *   the colours the boot ROM gives a game it does not know.
+ *   the colours the boot ROM gives it, by its title or by
+ *   emulator_set_boot_buttons().
  *
  * It is drawn line by line as the machine runs, so a complete picture is
  * there once emulator_frame_count() has gone up. A new machine, or one with
