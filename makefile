@@ -210,6 +210,13 @@ $(BUILD)/%.o: %.c
 # if NDEBUG sneaks in through CFLAGS.
 $(BUILD)/tests/%.o: CFLAGS += -UNDEBUG
 
+# With MinGW's headers the analyzer does not see that a failed assert() stops
+# the program, and takes every pointer a test has checked for NULL. On Linux it
+# does, and there the tests are analysed.
+ifeq ($(OS),Windows_NT)
+$(BUILD)/tests/%.o: CFLAGS += $(if $(ANALYZER),-fno-analyzer)
+endif
+
 
 test: $(TEST_BIN)
 	@for test in $(TEST_BIN); do \
