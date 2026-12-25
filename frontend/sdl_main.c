@@ -4,7 +4,7 @@
  * frame rate.
  *
  * Usage: gameboy-sdl [<rom>] [--scale N] [--gray] [--frames N] [--no-save]
- *                    [--mute] [--model auto|dmg|cgb]
+ *                    [--mute] [--model auto|dmg|cgb] [--palette NAME]
  *                    [--link-listen [ADDRESS:]PORT | --link-connect [HOST:]PORT]
  *
  * Without a ROM the window waits for one: drop a ROM file on it. A ROM
@@ -19,6 +19,11 @@
  *   --mute      no sound
  *   --model M   the console: dmg, cgb for a Game Boy Color, or auto (the
  *               default) for the one the ROM's header asks for
+ *   --palette NAME
+ *               the colours of a DMG game on a Game Boy Color, as if these
+ *               buttons were held while it boots: up, down, left or right,
+ *               alone or with +a or +b (up+a, left+b), or auto (the default)
+ *               for those of the title; no effect otherwise
  *   --link-listen [ADDRESS:]PORT
  *               a link cable: wait for another copy of the program there. Only
  *               this computer can connect, unless ADDRESS is another one's own
@@ -541,6 +546,53 @@ static void controllers_open(void)
     }
 }
 
+/*
+ * The buttons a --palette name stands for: "auto" for none, or a direction,
+ * alone or with "+a" or "+b".
+ */
+static bool boot_buttons_from_name(const char *name, uint8_t *buttons)
+{
+    static const struct {
+        const char *name;
+        uint8_t button;
+    } directions[] = {
+        { "up", EMULATOR_BUTTON_UP },
+        { "down", EMULATOR_BUTTON_DOWN },
+        { "left", EMULATOR_BUTTON_LEFT },
+        { "right", EMULATOR_BUTTON_RIGHT }
+    };
+
+    if (strcmp(name, "auto") == 0) {
+        *buttons = 0;
+        return true;
+    }
+
+    for (size_t i = 0; i < sizeof(directions) / sizeof(directions[0]); i++) {
+        size_t length = strlen(directions[i].name);
+
+        if (strncmp(name, directions[i].name, length) != 0) {
+            continue;
+        }
+
+        const char *rest = name + length;
+        uint8_t button = directions[i].button;
+
+        if (strcmp(rest, "+a") == 0) {
+            *buttons = (uint8_t)(button | EMULATOR_BUTTON_A);
+        } else if (strcmp(rest, "+b") == 0) {
+            *buttons = (uint8_t)(button | EMULATOR_BUTTON_B);
+        } else if (*rest == '\0') {
+            *buttons = button;
+        } else {
+            return false;
+        }
+
+        return true;
+    }
+
+    return false;
+}
+
 static int parse_count(const char *text, unsigned long *value)
 {
     char *end = NULL;
@@ -559,6 +611,7 @@ typedef struct Options {
     int save;               /* load and write the battery save */
     int audio;              /* play sound */
     EmulatorModel model;
+    uint8_t boot_buttons;   /* held while a game boots, for its colours */
     LinkRole link_role;
     const char *link_address;   /* NULL for no link cable */
 } Options;
@@ -572,6 +625,7 @@ static int parse_options(int argc, char **argv, Options *options)
     options->save = 1;
     options->audio = 1;
     options->model = EMULATOR_MODEL_AUTO;
+    options->boot_buttons = 0;
     options->link_role = LINK_LISTEN;
     options->link_address = NULL;
 
@@ -592,6 +646,10 @@ static int parse_options(int argc, char **argv, Options *options)
             options->audio = 0;
         } else if (strcmp(argv[i], "--model") == 0 && i + 1 < argc) {
             if (!emulator_model_from_name(argv[++i], &options->model)) {
+                return 0;
+            }
+        } else if (strcmp(argv[i], "--palette") == 0 && i + 1 < argc) {
+            if (!boot_buttons_from_name(argv[++i], &options->boot_buttons)) {
                 return 0;
             }
         } else if ((strcmp(argv[i], "--link-listen") == 0 ||
@@ -1428,6 +1486,7 @@ int main(int argc, char **argv)
     if (!parse_options(argc, argv, &options)) {
         report(NULL, "Usage: %s [<rom>] [--scale N] [--gray] [--frames N] "
                "[--no-save] [--mute] [--model auto|dmg|cgb] "
+               "[--palette auto|up|down|left|right[+a|+b]] "
                "[--link-listen [ADDRESS:]PORT | --link-connect [HOST:]PORT]",
                argv[0]);
         return 1;
@@ -1442,6 +1501,7 @@ int main(int argc, char **argv)
 
     /* For every game, also those dropped on the window later. */
     emulator_set_model(emulator, options.model);
+    emulator_set_boot_buttons(emulator, options.boot_buttons);
 
     Game game = { 0 };
 

@@ -234,6 +234,7 @@ Emulator *emulator_create(void)
     emulator->unsupported_cartridge = false;
     emulator->unsupported_cartridge_type = 0;
     emulator->model = EMULATOR_MODEL_AUTO;
+    emulator->boot_buttons = 0;
     emulator->hardware = HARDWARE_DMG;
     cartridge_init(&emulator->cartridge);
     interrupts_init(&emulator->interrupts);
@@ -564,6 +565,16 @@ void emulator_set_model(Emulator *emulator, EmulatorModel model)
     }
 
     emulator->model = model;
+}
+
+
+void emulator_set_boot_buttons(Emulator *emulator, uint8_t pressed)
+{
+    if (emulator == NULL) {
+        return;
+    }
+
+    emulator->boot_buttons = pressed;
 }
 
 
