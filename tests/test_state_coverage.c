@@ -109,6 +109,14 @@ static const Field left_out[] = {
 static const Field mbc1_left_out = FIELD(cartridge.state.mbc1.multicart);
 static const Field mbc3_left_out = FIELD(cartridge.state.mbc3.has_clock);
 
+/* Only rumble cartridges have a motor. What was measured of it is the
+ * host's, which a load starts over. */
+static const Field mbc5_left_out = FIELD(cartridge.state.mbc5.motor);
+static const Field rumble_left_out[] = {
+    FIELD(cartridge.state.mbc5.on_cycles),
+    FIELD(cartridge.state.mbc5.period_cycles)
+};
+
 /* 1 for each byte that must come from the state. */
 static uint8_t must_load[sizeof(Emulator)];
 
@@ -125,6 +133,8 @@ static void find_fields(CartridgeMapper mapper)
     Mbc3State mbc3;
     Mbc5State mbc5;
     Mbc7State mbc7;
+    Huc1State huc1;
+    Huc3State huc3;
 
     memset(&filled, 0xFF, sizeof(filled));
     memset(&mbc1, 0xFF, sizeof(mbc1));
@@ -132,12 +142,16 @@ static void find_fields(CartridgeMapper mapper)
     memset(&mbc3, 0xFF, sizeof(mbc3));
     memset(&mbc5, 0xFF, sizeof(mbc5));
     memset(&mbc7, 0xFF, sizeof(mbc7));
+    memset(&huc1, 0xFF, sizeof(huc1));
+    memset(&huc3, 0xFF, sizeof(huc3));
     __builtin_clear_padding(&filled);
     __builtin_clear_padding(&mbc1);
     __builtin_clear_padding(&mbc2);
     __builtin_clear_padding(&mbc3);
     __builtin_clear_padding(&mbc5);
     __builtin_clear_padding(&mbc7);
+    __builtin_clear_padding(&huc1);
+    __builtin_clear_padding(&huc3);
 
     /* The registers share a union, whose padding depends on the mapper. */
     uint8_t *state = (uint8_t *)&filled.cartridge.state;
@@ -161,11 +175,20 @@ static void find_fields(CartridgeMapper mapper)
             break;
 
         case CARTRIDGE_MAPPER_MBC5:
+        case CARTRIDGE_MAPPER_MBC5_RUMBLE:
             memcpy(state, &mbc5, sizeof(mbc5));
             break;
 
         case CARTRIDGE_MAPPER_MBC7:
             memcpy(state, &mbc7, sizeof(mbc7));
+            break;
+
+        case CARTRIDGE_MAPPER_HUC1:
+            memcpy(state, &huc1, sizeof(huc1));
+            break;
+
+        case CARTRIDGE_MAPPER_HUC3:
+            memcpy(state, &huc3, sizeof(huc3));
             break;
     }
 
@@ -183,6 +206,13 @@ static void find_fields(CartridgeMapper mapper)
         leave_out(&mbc1_left_out);
     } else if (mapper == CARTRIDGE_MAPPER_MBC3) {
         leave_out(&mbc3_left_out);
+    } else if (mapper == CARTRIDGE_MAPPER_MBC5) {
+        leave_out(&mbc5_left_out);
+        leave_out(&rumble_left_out[0]);
+        leave_out(&rumble_left_out[1]);
+    } else if (mapper == CARTRIDGE_MAPPER_MBC5_RUMBLE) {
+        leave_out(&rumble_left_out[0]);
+        leave_out(&rumble_left_out[1]);
     }
 }
 
@@ -278,7 +308,10 @@ int main(void)
     test_mapper(0x06, CARTRIDGE_MAPPER_MBC2);
     test_mapper(0x10, CARTRIDGE_MAPPER_MBC3);
     test_mapper(0x1B, CARTRIDGE_MAPPER_MBC5);
+    test_mapper(0x1E, CARTRIDGE_MAPPER_MBC5_RUMBLE);
     test_mapper(0x22, CARTRIDGE_MAPPER_MBC7);
+    test_mapper(0xFF, CARTRIDGE_MAPPER_HUC1);
+    test_mapper(0xFE, CARTRIDGE_MAPPER_HUC3);
 
     printf("Save state coverage tests passed!\n");
 

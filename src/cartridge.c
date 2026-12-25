@@ -28,6 +28,8 @@ enum {
     CARTRIDGE_TYPE_MBC5_RUMBLE_RAM = 0x1D,
     CARTRIDGE_TYPE_MBC5_RUMBLE_RAM_BATTERY = 0x1E,
     CARTRIDGE_TYPE_MBC7 = 0x22,
+    CARTRIDGE_TYPE_HUC3 = 0xFE,
+    CARTRIDGE_TYPE_HUC1_RAM_BATTERY = 0xFF,
 
     /* The CGB flag: made for a Game Boy Color but runs on a DMG too, or only
      * runs on a Game Boy Color. */
@@ -90,13 +92,17 @@ static const CartridgeType CARTRIDGE_TYPES[] = {
     { CARTRIDGE_TYPE_MBC5_RAM_BATTERY,
       CARTRIDGE_MAPPER_MBC5, RAM_FROM_HEADER, true },
     { CARTRIDGE_TYPE_MBC5_RUMBLE,
-      CARTRIDGE_MAPPER_MBC5, RAM_NONE, false },
+      CARTRIDGE_MAPPER_MBC5_RUMBLE, RAM_NONE, false },
     { CARTRIDGE_TYPE_MBC5_RUMBLE_RAM,
-      CARTRIDGE_MAPPER_MBC5, RAM_FROM_HEADER, false },
+      CARTRIDGE_MAPPER_MBC5_RUMBLE, RAM_FROM_HEADER, false },
     { CARTRIDGE_TYPE_MBC5_RUMBLE_RAM_BATTERY,
-      CARTRIDGE_MAPPER_MBC5, RAM_FROM_HEADER, true },
+      CARTRIDGE_MAPPER_MBC5_RUMBLE, RAM_FROM_HEADER, true },
     { CARTRIDGE_TYPE_MBC7,
-      CARTRIDGE_MAPPER_MBC7, RAM_MBC7_EEPROM, true }
+      CARTRIDGE_MAPPER_MBC7, RAM_MBC7_EEPROM, true },
+    { CARTRIDGE_TYPE_HUC3,
+      CARTRIDGE_MAPPER_HUC3, RAM_FROM_HEADER, true },
+    { CARTRIDGE_TYPE_HUC1_RAM_BATTERY,
+      CARTRIDGE_MAPPER_HUC1, RAM_FROM_HEADER, true }
 };
 
 static size_t cartridge_ram_size_from_header(uint8_t code)
@@ -202,7 +208,10 @@ static const MapperOps *const MAPPER_TABLE[] = {
     [CARTRIDGE_MAPPER_MBC2] = &MAPPER_MBC2,
     [CARTRIDGE_MAPPER_MBC3] = &MAPPER_MBC3,
     [CARTRIDGE_MAPPER_MBC5] = &MAPPER_MBC5,
-    [CARTRIDGE_MAPPER_MBC7] = &MAPPER_MBC7
+    [CARTRIDGE_MAPPER_MBC5_RUMBLE] = &MAPPER_MBC5_RUMBLE,
+    [CARTRIDGE_MAPPER_MBC7] = &MAPPER_MBC7,
+    [CARTRIDGE_MAPPER_HUC1] = &MAPPER_HUC1,
+    [CARTRIDGE_MAPPER_HUC3] = &MAPPER_HUC3
 };
 
 const MapperOps *cartridge_mapper_ops(CartridgeMapper mapper)
@@ -403,6 +412,19 @@ void cartridge_step(Cartridge *cartridge, CpuCycles cycles)
     if (ops->step != NULL) {
         ops->step(cartridge, cycles);
     }
+}
+
+bool cartridge_has_rumble(const Cartridge *cartridge)
+{
+    return cartridge != NULL &&
+           cartridge_mapper_ops(cartridge->mapper)->take_rumble != NULL;
+}
+
+uint16_t cartridge_take_rumble(Cartridge *cartridge)
+{
+    return cartridge_has_rumble(cartridge)
+        ? cartridge_mapper_ops(cartridge->mapper)->take_rumble(cartridge)
+        : 0;
 }
 
 bool cartridge_has_tilt_sensor(const Cartridge *cartridge)

@@ -14,7 +14,10 @@ typedef enum {
     CARTRIDGE_MAPPER_MBC2,
     CARTRIDGE_MAPPER_MBC3,
     CARTRIDGE_MAPPER_MBC5,
-    CARTRIDGE_MAPPER_MBC7
+    CARTRIDGE_MAPPER_MBC5_RUMBLE,   /* MBC5 with a rumble motor */
+    CARTRIDGE_MAPPER_MBC7,
+    CARTRIDGE_MAPPER_HUC1,
+    CARTRIDGE_MAPPER_HUC3
 } CartridgeMapper;
 
 enum {
@@ -36,7 +39,12 @@ typedef struct Mbc2State {
 typedef struct Mbc5State {
     bool ram_enabled;
     uint16_t rom_bank;  /* 9 bits; unlike the others, 0 is a real bank */
-    uint8_t ram_bank;   /* 4 bits */
+    uint8_t ram_bank;   /* 4 bits; 3 with a rumble motor */
+
+    /* Rumble cartridges only. */
+    bool motor;
+    uint64_t on_cycles;     /* with the motor on, of period_cycles */
+    uint64_t period_cycles; /* since cartridge_take_rumble() */
 } Mbc5State;
 
 /* One set of MBC3 real-time clock registers. */
@@ -106,6 +114,30 @@ typedef struct Mbc7State {
     Mbc7Eeprom eeprom;
 } Mbc7State;
 
+/* HuC1 registers. Private to the HuC1 mapper (src/mapper_huc1.c). */
+typedef struct Huc1State {
+    bool infrared_selected;   /* A000-BFFF is the infrared port, not RAM */
+    uint8_t rom_bank;         /* 6 bits; 0 is a real bank */
+    uint8_t ram_bank;         /* 3 bits */
+} Huc1State;
+
+enum {
+    HUC3_MEMORY_SIZE = 256
+};
+
+/* HuC3 registers and the memory of its microcontroller, which has the clock.
+ * Private to the HuC3 mapper (src/mapper_huc3.c). */
+typedef struct Huc3State {
+    uint8_t select;           /* 4 bits: what A000-BFFF shows */
+    uint8_t rom_bank;         /* 7 bits; 0 is a real bank */
+    uint8_t ram_bank;         /* 4 bits */
+    uint8_t command;          /* 7 bits: the command and its argument */
+    uint8_t answer;           /* 4 bits */
+    uint8_t index;            /* into the memory */
+    uint32_t minute_cycles;   /* T-cycles into the current minute */
+    uint8_t memory[HUC3_MEMORY_SIZE];   /* 4 bits each */
+} Huc3State;
+
 /*
  * A Cartridge initialized with cartridge_init() and given a ROM buffer
  * behaves as a ROM-only cartridge, mapped directly at 0000-7FFF.
@@ -137,6 +169,8 @@ typedef struct Cartridge {
         Mbc3State mbc3;
         Mbc5State mbc5;
         Mbc7State mbc7;
+        Huc1State huc1;
+        Huc3State huc3;
     } state;
 } Cartridge;
 
@@ -157,11 +191,11 @@ typedef enum {
  * Loads a ROM file and configures the mapper from the header.
  * Supported cartridge types: 00 (ROM only), 01-03 (MBC1, +RAM, +BATTERY),
  * 05-06 (MBC2, +BATTERY), 0F-13 (MBC3, +TIMER, +RAM, +BATTERY), 19-1E
- * (MBC5, +RUMBLE, +RAM, +BATTERY; rumble is ignored) and 22 (MBC7, with an
- * accelerometer and an EEPROM, which is its RAM here). Loading a ROM does not
- * load its battery save; see cartridge_save_battery() and
- * cartridge_load_battery(). Files too small to contain a header are loaded as
- * ROM only.
+ * (MBC5, +RUMBLE, +RAM, +BATTERY), 22 (MBC7, with an accelerometer and an
+ * EEPROM, which is its RAM here), FE (HuC3) and FF (HuC1+RAM+BATTERY).
+ * Loading a ROM does not load its battery save; see cartridge_save_battery()
+ * and cartridge_load_battery(). Files too small to contain a header are loaded
+ * as ROM only.
  *
  * A failed load leaves the cartridge unchanged. For
  * CARTRIDGE_LOAD_UNSUPPORTED_TYPE, `unsupported_type` (which may be NULL)
@@ -194,6 +228,9 @@ typedef enum {
  * of the save as a 64-bit value. Loading adds the time that has passed since
  * then to the running clock, unless it is halted. An MBC7 cartridge saves its
  * EEPROM, 256 bytes, each 16-bit word with its high byte first.
+ * A HuC3 cartridge adds the 136 bytes that mGBA writes: the memory of its
+ * microcontroller, two half-bytes to a byte, and the time at which the minute
+ * in it began.
  *
  * The core has no clock of its own: the caller passes `unix_time` (seconds
  * since 1970). A save is written to a temporary file and renamed into place,
@@ -217,10 +254,20 @@ uint8_t cartridge_read(const Cartridge *cartridge, uint16_t address);
 void cartridge_write(Cartridge *cartridge, uint16_t address, uint8_t value);
 
 /*
- * Advances what takes time in the cartridge, the MBC3 real-time clock and the
- * MBC7's EEPROM, by `cycles` T-cycles. Other cartridges ignore it.
+ * Advances what takes time in the cartridge by `cycles` T-cycles: the MBC3 or
+ * HuC3 clock, a rumble motor and the MBC7's EEPROM. Others ignore it.
  */
 void cartridge_step(Cartridge *cartridge, CpuCycles cycles);
+
+/* Whether there is a rumble motor. */
+bool cartridge_has_rumble(const Cartridge *cartridge);
+
+/*
+ * The share of the time stepped since the last call that the motor was on,
+ * from 0 to 65535 for all of it, and starts a new period. 0 when no time was
+ * stepped and for a cartridge without a motor.
+ */
+uint16_t cartridge_take_rumble(Cartridge *cartridge);
 
 /* Whether the cartridge has an accelerometer (MBC7). */
 bool cartridge_has_tilt_sensor(const Cartridge *cartridge);
@@ -238,7 +285,7 @@ uint8_t cartridge_read_ram(const Cartridge *cartridge, uint16_t address);
 void cartridge_write_ram(Cartridge *cartridge, uint16_t address, uint8_t value);
 
 /*
- * The mapper registers, the MBC3 clock and the RAM. The rest of a Cartridge
+ * The mapper registers, the clock and the RAM. The rest of a Cartridge
  * follows from its ROM, which must be the one the state was saved with.
  */
 void cartridge_sync_state(Cartridge *cartridge, StateIo *io);

@@ -612,6 +612,18 @@ bool emulator_has_battery(const Emulator *emulator)
 }
 
 
+bool emulator_has_rumble(const Emulator *emulator)
+{
+    return emulator != NULL && cartridge_has_rumble(&emulator->cartridge);
+}
+
+
+uint16_t emulator_take_rumble(Emulator *emulator)
+{
+    return emulator == NULL ? 0 : cartridge_take_rumble(&emulator->cartridge);
+}
+
+
 EmulatorStatus emulator_save_battery(
     const Emulator *emulator,
     const char *path,
@@ -668,7 +680,7 @@ const char *emulator_status_string(EmulatorStatus status)
             return "ROM file could not be read or is empty";
 
         case EMULATOR_ERROR_UNSUPPORTED_CARTRIDGE:
-            return "unsupported cartridge type (supported: ROM-only, MBC1, MBC2, MBC3, MBC5)";
+            return "unsupported cartridge type (supported: ROM-only, MBC1, MBC2, MBC3, MBC5, MBC7, HuC1, HuC3)";
 
         case EMULATOR_ERROR_OUT_OF_MEMORY:
             return "out of memory";

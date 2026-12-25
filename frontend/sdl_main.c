@@ -30,7 +30,7 @@
  * it falls back to pacing by the clock. The emulator's raw mix is high-pass
  * filtered here, as the hardware does, to take the DC offset out.
  *
- * A cartridge with a battery keeps its RAM (and an MBC3 clock) in a .sav file
+ * A cartridge with a battery keeps its RAM (and its clock) in a .sav file
  * next to the ROM, with the same name: it is loaded at start, written every
  * 30 seconds and when the program ends.
  *
@@ -49,6 +49,8 @@
  * Controllers: D-pad or left stick = directions, right face button = A, lower
  * face button = B, Start = Start, Back = Select, right shoulder =
  * fast-forward. They can be plugged in and removed at any time.
+ *
+ * A rumble cartridge's motor shakes the controllers that can.
  *
  * Errors go to stderr and to a message box: on Windows the front end is a
  * GUI program with no console, so stderr is lost there.
@@ -90,7 +92,10 @@ enum {
 
     MAX_PADS = 4,
     STICK_DEAD_ZONE = 16000,        /* of 32767: a lean is not a press */
-    TILT_DEAD_ZONE = 3000           /* the same, where a lean is a tilt */
+    TILT_DEAD_ZONE = 3000,          /* the same, where a lean is a tilt */
+
+    RUMBLE_MS = 50                  /* more than a frame: it is renewed each
+                                       one, and runs out if none comes */
 };
 
 /* In g: a key leans the console 30 degrees, a stick up to its side. */
@@ -221,6 +226,7 @@ typedef struct Input {
     bool tilts;             /* the game does: the sticks are not the D-pad */
     bool fast_key;          /* Tab */
     Pad pads[MAX_PADS];
+    bool rumbling;          /* the controllers were last told to */
 } Input;
 
 static Pad *find_pad(Input *input, SDL_JoystickID id)
@@ -232,6 +238,30 @@ static Pad *find_pad(Input *input, SDL_JoystickID id)
     }
 
     return NULL;
+}
+
+/*
+ * Passes a cartridge's rumble on to every controller, 0 to
+ * EMULATOR_RUMBLE_MAX, for the frame to come. A controller without a motor
+ * refuses, which is fine. 0 is only said once, to end what was asked before.
+ */
+static void rumble(Input *input, uint16_t strength)
+{
+    if (strength == 0 && !input->rumbling) {
+        return;
+    }
+
+    for (size_t i = 0; i < MAX_PADS; i++) {
+        SDL_GameController *controller = input->pads[i].controller;
+
+        if (controller != NULL) {
+            /* One motor in the cartridge, two in most controllers. */
+            SDL_GameControllerRumble(controller, strength, strength,
+                                     strength != 0 ? RUMBLE_MS : 0);
+        }
+    }
+
+    input->rumbling = strength != 0;
 }
 
 /* SDL reports every controller this way, also those there at the start. */
@@ -267,6 +297,10 @@ static void remove_pad(Input *input, SDL_JoystickID id)
     Pad *pad = find_pad(input, id);
 
     if (pad != NULL) {
+        if (input->rumbling) {
+            SDL_GameControllerRumble(pad->controller, 0, 0, 0);
+        }
+
         SDL_GameControllerClose(pad->controller);
         memset(pad, 0, sizeof(*pad));
     }
@@ -484,6 +518,8 @@ static bool input_fast(const Input *input)
 
 static void input_close(Input *input)
 {
+    rumble(input, 0);
+
     for (size_t i = 0; i < MAX_PADS; i++) {
         if (input->pads[i].controller != NULL) {
             SDL_GameControllerClose(input->pads[i].controller);
@@ -1182,6 +1218,8 @@ static int run(
             if (event.type == SDL_QUIT) {
                 running = 0;
             } else if (event.type == SDL_DROPFILE) {
+                /* A message box may hold up the loop. */
+                rumble(&input, 0);
                 if (change_game(emulator, game, event.drop.file, options,
                                 window) && link != NULL) {
                     link_machine_changed(link);
@@ -1228,6 +1266,8 @@ static int run(
                     event.key.keysym.sym == SDLK_F8) {
                     if (event.type == SDL_KEYDOWN && !event.key.repeat &&
                         game->loaded) {
+                        rumble(&input, 0);     /* as for a dropped ROM */
+
                         if (event.key.keysym.sym == SDLK_F5) {
                             save_state(emulator, game, window);
                         } else if (load_state(emulator, game, window) &&
@@ -1278,6 +1318,9 @@ static int run(
         unsigned long frames_done = run_frames(emulator, link, frames_now,
                                                &status);
 
+        /* One strength for all the frames behind the shown one. */
+        rumble(&input, paused ? 0 : emulator_take_rumble(emulator));
+
         if (link != NULL) {
             if (paused) {
                 link_idle(link);
@@ -1300,6 +1343,7 @@ static int run(
             bool locked = emulator_get_fault(emulator, &fault);
 
             if (locked && !told_locked) {
+                rumble(&input, 0);
                 report(window, "The game has hung: %s 0x%02X at PC=0x%04X",
                        emulator_status_string(status),
                        (unsigned)fault.opcode, (unsigned)fault.pc);
@@ -1310,6 +1354,7 @@ static int run(
 
         if (game->saving &&
             SDL_GetTicks() - last_save >= SAVE_INTERVAL_MS) {
+            rumble(&input, 0);
             save_battery(emulator, game->save_path, window, false);
             last_save = SDL_GetTicks();
         }
@@ -1360,6 +1405,9 @@ static int run(
 
         wait_until(next_frame);
     }
+
+    /* Before the last save, which may show a box. */
+    rumble(&input, 0);
 
     if (game->saving) {
         save_battery(emulator, game->save_path, window, true);

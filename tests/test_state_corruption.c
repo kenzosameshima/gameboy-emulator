@@ -40,7 +40,9 @@ enum {
     HDMA_SIZE = 8,
 
     CARTRIDGE_OFFSET = 96461,
-    CARTRIDGE_REGISTERS_SIZE = 23,      /* the most: the MBC7 */
+    /* The most: the MBC7. A HuC3 has 10 bytes of registers and then its
+     * memory, whose bytes are all alike but one. */
+    CARTRIDGE_REGISTERS_SIZE = 23,
     MBC7_SIZE = 23,
 
     ROM_SIZE = 0x200,
@@ -470,12 +472,31 @@ static void test_every_limit(void)
         { "rom_bank", CARTRIDGE_OFFSET + 2, 2, 0, 0 },
         { "ram_bank", CARTRIDGE_OFFSET + 3, 0x10, 0, 0 }
     };
+    static const BadField huc1[] = {
+        { "infrared_selected", CARTRIDGE_OFFSET, 2, 0, 0 },
+        { "rom_bank", CARTRIDGE_OFFSET + 1, 0x40, 0, 0 },
+        { "ram_bank", CARTRIDGE_OFFSET + 2, 8, 0, 0 }
+    };
+    static const BadField huc3[] = {
+        { "select", CARTRIDGE_OFFSET, 0x10, 0, 0 },
+        { "rom_bank", CARTRIDGE_OFFSET + 1, 0x80, 0, 0 },
+        { "ram_bank", CARTRIDGE_OFFSET + 2, 0x10, 0, 0 },
+        { "command", CARTRIDGE_OFFSET + 3, 0x80, 0, 0 },
+        { "answer", CARTRIDGE_OFFSET + 4, 0x10, 0, 0 },
+        /* A minute is 0F000000 cycles. */
+        { "minute_cycles", CARTRIDGE_OFFSET + 9, 0x0F, 0, 0 },
+        { "first of the memory", CARTRIDGE_OFFSET + 10, 0x10, 0, 0 },
+        { "07 of the memory", CARTRIDGE_OFFSET + 17, 2, 0, 0 },
+        { "last of the memory", CARTRIDGE_OFFSET + 265, 0x10, 0, 0 }
+    };
 
     assert_all_refused(0x00, machine, sizeof(machine) / sizeof(machine[0]));
     assert_all_refused(0x03, mbc1, sizeof(mbc1) / sizeof(mbc1[0]));
     assert_all_refused(0x06, mbc2, sizeof(mbc2) / sizeof(mbc2[0]));
     assert_all_refused(0x10, mbc3, sizeof(mbc3) / sizeof(mbc3[0]));
     assert_all_refused(0x1B, mbc5, sizeof(mbc5) / sizeof(mbc5[0]));
+    assert_all_refused(0xFF, huc1, sizeof(huc1) / sizeof(huc1[0]));
+    assert_all_refused(0xFE, huc3, sizeof(huc3) / sizeof(huc3[0]));
 
     /* The channels: pulse, pulse, wave and noise. */
     for (size_t channel = 0; channel < 4; channel++) {
@@ -909,6 +930,8 @@ int main(void)
     test_random_damage(0x10);
     test_random_damage(0x1B);
     test_random_damage(0x22);
+    test_random_damage(0xFF);
+    test_random_damage(0xFE);
 
     remove(rom_path);
     remove(state_path);
