@@ -27,6 +27,7 @@ enum {
     CARTRIDGE_TYPE_MBC5_RUMBLE = 0x1C,
     CARTRIDGE_TYPE_MBC5_RUMBLE_RAM = 0x1D,
     CARTRIDGE_TYPE_MBC5_RUMBLE_RAM_BATTERY = 0x1E,
+    CARTRIDGE_TYPE_MBC7 = 0x22,
     CARTRIDGE_TYPE_HUC3 = 0xFE,
     CARTRIDGE_TYPE_HUC1_RAM_BATTERY = 0xFF,
 
@@ -36,14 +37,21 @@ enum {
     CGB_FLAG_CGB_ONLY = 0xC0,
 
     /* MBC2 has 512 half-bytes of RAM inside the chip, whatever the header says. */
-    MBC2_RAM_SIZE = 0x200
+    MBC2_RAM_SIZE = 0x200,
+
+    /* The MBC7's EEPROM, which the header says nothing about. */
+    MBC7_EEPROM_SIZE = 0x100
 };
+
+/* What the ADXL202E of an MBC7 can measure, in g either way. */
+#define TILT_LIMIT 2.0
 
 /* Where a cartridge type gets its RAM from. */
 typedef enum {
     RAM_NONE,
     RAM_FROM_HEADER,    /* the size the RAM size byte names */
-    RAM_MBC2_BUILT_IN
+    RAM_MBC2_BUILT_IN,
+    RAM_MBC7_EEPROM
 } RamSource;
 
 typedef struct CartridgeType {
@@ -89,6 +97,8 @@ static const CartridgeType CARTRIDGE_TYPES[] = {
       CARTRIDGE_MAPPER_MBC5_RUMBLE, RAM_FROM_HEADER, false },
     { CARTRIDGE_TYPE_MBC5_RUMBLE_RAM_BATTERY,
       CARTRIDGE_MAPPER_MBC5_RUMBLE, RAM_FROM_HEADER, true },
+    { CARTRIDGE_TYPE_MBC7,
+      CARTRIDGE_MAPPER_MBC7, RAM_MBC7_EEPROM, true },
     { CARTRIDGE_TYPE_HUC3,
       CARTRIDGE_MAPPER_HUC3, RAM_FROM_HEADER, true },
     { CARTRIDGE_TYPE_HUC1_RAM_BATTERY,
@@ -171,6 +181,10 @@ static bool cartridge_configure(
         case RAM_MBC2_BUILT_IN:
             *ram_size = MBC2_RAM_SIZE;
             break;
+
+        case RAM_MBC7_EEPROM:
+            *ram_size = MBC7_EEPROM_SIZE;
+            break;
     }
 
     return true;
@@ -195,6 +209,7 @@ static const MapperOps *const MAPPER_TABLE[] = {
     [CARTRIDGE_MAPPER_MBC3] = &MAPPER_MBC3,
     [CARTRIDGE_MAPPER_MBC5] = &MAPPER_MBC5,
     [CARTRIDGE_MAPPER_MBC5_RUMBLE] = &MAPPER_MBC5_RUMBLE,
+    [CARTRIDGE_MAPPER_MBC7] = &MAPPER_MBC7,
     [CARTRIDGE_MAPPER_HUC1] = &MAPPER_HUC1,
     [CARTRIDGE_MAPPER_HUC3] = &MAPPER_HUC3
 };
@@ -224,6 +239,8 @@ void cartridge_init(Cartridge *cartridge)
     cartridge->has_battery = false;
     cartridge->supports_cgb = false;
     cartridge->requires_cgb = false;
+    cartridge->tilt_x = 0.0;
+    cartridge->tilt_y = 0.0;
     memset(&cartridge->state, 0, sizeof(cartridge->state));
 }
 
@@ -408,6 +425,35 @@ uint16_t cartridge_take_rumble(Cartridge *cartridge)
     return cartridge_has_rumble(cartridge)
         ? cartridge_mapper_ops(cartridge->mapper)->take_rumble(cartridge)
         : 0;
+}
+
+bool cartridge_has_tilt_sensor(const Cartridge *cartridge)
+{
+    return cartridge != NULL && cartridge->mapper == CARTRIDGE_MAPPER_MBC7;
+}
+
+/* `g` within what the sensor measures. A NaN, which compares as neither, is 0. */
+static double tilt_in_range(double g)
+{
+    if (g > TILT_LIMIT) {
+        return TILT_LIMIT;
+    }
+
+    if (g < -TILT_LIMIT) {
+        return -TILT_LIMIT;
+    }
+
+    return g >= -TILT_LIMIT ? g : 0.0;
+}
+
+void cartridge_set_tilt(Cartridge *cartridge, double x, double y)
+{
+    if (!cartridge_has_tilt_sensor(cartridge)) {
+        return;
+    }
+
+    cartridge->tilt_x = tilt_in_range(x);
+    cartridge->tilt_y = tilt_in_range(y);
 }
 
 uint8_t cartridge_read_ram(

@@ -452,6 +452,22 @@ void emulator_set_buttons(Emulator *emulator, uint8_t pressed)
 }
 
 
+bool emulator_has_tilt_sensor(const Emulator *emulator)
+{
+    return emulator != NULL && cartridge_has_tilt_sensor(&emulator->cartridge);
+}
+
+
+void emulator_set_tilt(Emulator *emulator, double x, double y)
+{
+    if (emulator == NULL) {
+        return;
+    }
+
+    cartridge_set_tilt(&emulator->cartridge, x, y);
+}
+
+
 const uint16_t *emulator_framebuffer(const Emulator *emulator)
 {
     return emulator == NULL ? NULL : emulator->ppu.framebuffer;
@@ -664,7 +680,7 @@ const char *emulator_status_string(EmulatorStatus status)
             return "ROM file could not be read or is empty";
 
         case EMULATOR_ERROR_UNSUPPORTED_CARTRIDGE:
-            return "unsupported cartridge type (supported: ROM-only, MBC1, MBC2, MBC3, MBC5, HuC1, HuC3)";
+            return "unsupported cartridge type (supported: ROM-only, MBC1, MBC2, MBC3, MBC5, MBC7, HuC1, HuC3)";
 
         case EMULATOR_ERROR_OUT_OF_MEMORY:
             return "out of memory";

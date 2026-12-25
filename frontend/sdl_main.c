@@ -43,6 +43,9 @@
  * Backspace = Select, Tab = fast-forward while held, P = pause or resume,
  * F5 = save state, F8 = load state, Escape = quit.
  *
+ * A game whose cartridge has a tilt sensor (MBC7) is tilted with I, J, K and L
+ * (up, left, down, right) or the left stick, which then is not the directions.
+ *
  * Controllers: D-pad or left stick = directions, right face button = A, lower
  * face button = B, Start = Start, Back = Select, right shoulder =
  * fast-forward. They can be plugged in and removed at any time.
@@ -89,10 +92,15 @@ enum {
 
     MAX_PADS = 4,
     STICK_DEAD_ZONE = 16000,        /* of 32767: a lean is not a press */
+    TILT_DEAD_ZONE = 3000,          /* the same, where a lean is a tilt */
 
     RUMBLE_MS = 50                  /* more than a frame: it is renewed each
                                        one, and runs out if none comes */
 };
+
+/* In g: a key leans the console 30 degrees, a stick up to its side. */
+#define KEY_TILT 0.5
+#define STICK_TILT 1.0
 
 /*
  * The DMG's output capacitor keeps 0.999958 of its charge each clock. At 48 kHz
@@ -144,6 +152,27 @@ static uint8_t button_for_key(SDL_Keycode key)
     }
 }
 
+/* The tilt keys, as the direction the console leans in. */
+static uint8_t tilt_for_key(SDL_Keycode key)
+{
+    switch (key) {
+        case SDLK_l:
+            return EMULATOR_BUTTON_RIGHT;
+
+        case SDLK_j:
+            return EMULATOR_BUTTON_LEFT;
+
+        case SDLK_i:
+            return EMULATOR_BUTTON_UP;
+
+        case SDLK_k:
+            return EMULATOR_BUTTON_DOWN;
+
+        default:
+            return 0;
+    }
+}
+
 /* By position, as on a Game Boy: the right-hand face button is A and the
  * lower one B, which SDL calls B and A. */
 static uint8_t button_for_pad(Uint8 button)
@@ -185,12 +214,16 @@ typedef struct Pad {
     uint8_t buttons;
     uint8_t stick;          /* apart, so it and the D-pad do not undo
                                each other */
+    Sint16 stick_x;         /* the same stick, for a game that tilts */
+    Sint16 stick_y;
     bool fast;              /* right shoulder */
 } Pad;
 
 /* What the player holds, kept by source and combined when read. */
 typedef struct Input {
     uint8_t keys;
+    uint8_t tilt_keys;      /* as directions */
+    bool tilts;             /* the game does: the sticks are not the D-pad */
     bool fast_key;          /* Tab */
     Pad pads[MAX_PADS];
     bool rumbling;          /* the controllers were last told to */
@@ -288,6 +321,7 @@ static void move_stick(Pad *pad, Sint16 value, uint8_t low, uint8_t high)
 static void key_event(Input *input, const SDL_KeyboardEvent *key)
 {
     uint8_t button = button_for_key(key->keysym.sym);
+    uint8_t tilt = tilt_for_key(key->keysym.sym);
 
     /* Alt+Tab is for switching windows. */
     if (key->keysym.sym == SDLK_TAB) {
@@ -297,8 +331,10 @@ static void key_event(Input *input, const SDL_KeyboardEvent *key)
 
     if (key->type == SDL_KEYDOWN) {
         input->keys |= button;
+        input->tilt_keys |= tilt;
     } else {
         input->keys = (uint8_t)(input->keys & ~button);
+        input->tilt_keys = (uint8_t)(input->tilt_keys & ~tilt);
     }
 }
 
@@ -349,9 +385,11 @@ static void input_event(Input *input, const SDL_Event *event)
             }
 
             if (event->caxis.axis == SDL_CONTROLLER_AXIS_LEFTX) {
+                pad->stick_x = event->caxis.value;
                 move_stick(pad, event->caxis.value, EMULATOR_BUTTON_LEFT,
                            EMULATOR_BUTTON_RIGHT);
             } else if (event->caxis.axis == SDL_CONTROLLER_AXIS_LEFTY) {
+                pad->stick_y = event->caxis.value;
                 move_stick(pad, event->caxis.value, EMULATOR_BUTTON_UP,
                            EMULATOR_BUTTON_DOWN);
             }
@@ -367,6 +405,8 @@ static void release_pads(Input *input)
     for (size_t i = 0; i < MAX_PADS; i++) {
         input->pads[i].buttons = 0;
         input->pads[i].stick = 0;
+        input->pads[i].stick_x = 0;
+        input->pads[i].stick_y = 0;
         input->pads[i].fast = false;
     }
 }
@@ -374,6 +414,7 @@ static void release_pads(Input *input)
 static void release_all(Input *input)
 {
     input->keys = 0;
+    input->tilt_keys = 0;
     input->fast_key = false;
     release_pads(input);
 }
@@ -391,7 +432,11 @@ static uint8_t input_buttons(const Input *input)
     uint8_t held = input->keys;
 
     for (size_t i = 0; i < MAX_PADS; i++) {
-        held |= input->pads[i].buttons | input->pads[i].stick;
+        held |= input->pads[i].buttons;
+
+        if (!input->tilts) {
+            held |= input->pads[i].stick;
+        }
     }
 
     if ((held & horizontal) == horizontal) {
@@ -403,6 +448,61 @@ static uint8_t input_buttons(const Input *input)
     }
 
     return held;
+}
+
+/* How far a stick tilts the console: none in the dead zone, then evenly up to
+ * STICK_TILT. */
+static double stick_tilt(Sint16 value)
+{
+    int beyond = abs(value) - TILT_DEAD_ZONE;
+
+    if (beyond <= 0) {
+        return 0.0;
+    }
+
+    double tilt = STICK_TILT * beyond / (INT16_MAX - TILT_DEAD_ZONE);
+
+    return value < 0 ? -tilt : tilt;
+}
+
+static double tilt_limit(double tilt)
+{
+    return tilt > STICK_TILT ? STICK_TILT
+         : tilt < -STICK_TILT ? -STICK_TILT
+         : tilt;
+}
+
+/* The tilt for emulator_set_tilt(): the keys and all sticks together. */
+static void input_tilt(const Input *input, double *x, double *y)
+{
+    uint8_t keys = input->tilt_keys;
+
+    *x = 0.0;
+    *y = 0.0;
+
+    if ((keys & EMULATOR_BUTTON_RIGHT) != 0) {
+        *x += KEY_TILT;
+    }
+
+    if ((keys & EMULATOR_BUTTON_LEFT) != 0) {
+        *x -= KEY_TILT;
+    }
+
+    if ((keys & EMULATOR_BUTTON_DOWN) != 0) {
+        *y += KEY_TILT;
+    }
+
+    if ((keys & EMULATOR_BUTTON_UP) != 0) {
+        *y -= KEY_TILT;
+    }
+
+    for (size_t i = 0; i < MAX_PADS; i++) {
+        *x += stick_tilt(input->pads[i].stick_x);
+        *y += stick_tilt(input->pads[i].stick_y);
+    }
+
+    *x = tilt_limit(*x);
+    *y = tilt_limit(*y);
 }
 
 static bool input_fast(const Input *input)
@@ -1190,7 +1290,17 @@ static int run(
             continue;
         }
 
+        /* A dropped ROM can change this. */
+        input.tilts = emulator_has_tilt_sensor(emulator);
         emulator_set_buttons(emulator, input_buttons(&input));
+
+        if (input.tilts) {
+            double x;
+            double y;
+
+            input_tilt(&input, &x, &y);
+            emulator_set_tilt(emulator, x, y);
+        }
 
         unsigned long frames_now = 0;
 

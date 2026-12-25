@@ -83,6 +83,8 @@ static const Field left_out[] = {
     FIELD(serial.link),
     FIELD(serial.link_context),
     FIELD(joypad.pressed),
+    FIELD(cartridge.tilt_x),
+    FIELD(cartridge.tilt_y),
     FIELD(audio_output),
     FIELD(running),
     FIELD(stop_requested),
@@ -130,6 +132,7 @@ static void find_fields(CartridgeMapper mapper)
     Mbc2State mbc2;
     Mbc3State mbc3;
     Mbc5State mbc5;
+    Mbc7State mbc7;
     Huc1State huc1;
     Huc3State huc3;
 
@@ -138,6 +141,7 @@ static void find_fields(CartridgeMapper mapper)
     memset(&mbc2, 0xFF, sizeof(mbc2));
     memset(&mbc3, 0xFF, sizeof(mbc3));
     memset(&mbc5, 0xFF, sizeof(mbc5));
+    memset(&mbc7, 0xFF, sizeof(mbc7));
     memset(&huc1, 0xFF, sizeof(huc1));
     memset(&huc3, 0xFF, sizeof(huc3));
     __builtin_clear_padding(&filled);
@@ -145,6 +149,7 @@ static void find_fields(CartridgeMapper mapper)
     __builtin_clear_padding(&mbc2);
     __builtin_clear_padding(&mbc3);
     __builtin_clear_padding(&mbc5);
+    __builtin_clear_padding(&mbc7);
     __builtin_clear_padding(&huc1);
     __builtin_clear_padding(&huc3);
 
@@ -172,6 +177,10 @@ static void find_fields(CartridgeMapper mapper)
         case CARTRIDGE_MAPPER_MBC5:
         case CARTRIDGE_MAPPER_MBC5_RUMBLE:
             memcpy(state, &mbc5, sizeof(mbc5));
+            break;
+
+        case CARTRIDGE_MAPPER_MBC7:
+            memcpy(state, &mbc7, sizeof(mbc7));
             break;
 
         case CARTRIDGE_MAPPER_HUC1:
@@ -300,6 +309,7 @@ int main(void)
     test_mapper(0x10, CARTRIDGE_MAPPER_MBC3);
     test_mapper(0x1B, CARTRIDGE_MAPPER_MBC5);
     test_mapper(0x1E, CARTRIDGE_MAPPER_MBC5_RUMBLE);
+    test_mapper(0x22, CARTRIDGE_MAPPER_MBC7);
     test_mapper(0xFF, CARTRIDGE_MAPPER_HUC1);
     test_mapper(0xFE, CARTRIDGE_MAPPER_HUC3);
 

@@ -73,6 +73,7 @@ extern const MapperOps MAPPER_MBC2;
 extern const MapperOps MAPPER_MBC3;
 extern const MapperOps MAPPER_MBC5;
 extern const MapperOps MAPPER_MBC5_RUMBLE;
+extern const MapperOps MAPPER_MBC7;
 extern const MapperOps MAPPER_HUC1;
 extern const MapperOps MAPPER_HUC3;
 

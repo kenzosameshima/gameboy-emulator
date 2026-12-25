@@ -40,9 +40,10 @@ enum {
     HDMA_SIZE = 8,
 
     CARTRIDGE_OFFSET = 96461,
-    /* The most: the MBC3 and its clock. A HuC3 has 10 bytes of registers and
-     * then its memory, whose bytes are all alike but one. */
-    CARTRIDGE_REGISTERS_SIZE = 22,
+    /* The most: the MBC7. A HuC3 has 10 bytes of registers and then its
+     * memory, whose bytes are all alike but one. */
+    CARTRIDGE_REGISTERS_SIZE = 23,
+    MBC7_SIZE = 23,
 
     ROM_SIZE = 0x200,
     ROUNDS = 250
@@ -745,6 +746,133 @@ static void test_hdma_limits(void)
     }
 }
 
+/* The MBC7's registers, its sample and the EEPROM's pins and progress. */
+static void test_mbc7_limits(void)
+{
+    static const struct {
+        uint8_t bytes[MBC7_SIZE];
+        bool good;
+    } cases[] = {
+#define MBC7(low, high, bank, latched, cs, phase, bits, command, busy, good) \
+    { { low, high, bank, latched, 0xFF, 0xFF, 0xFF, 0xFF, cs, 1, 1, 1, 1, \
+        phase, bits, (command) & 0xFF, (command) >> 8, 0xFF, 0xFF, \
+        (busy) & 0xFF, (busy) >> 8 & 0xFF, (busy) >> 16 & 0xFF, 0 }, good }
+        MBC7(1, 1, 0x00, 1, 0, 0, 0, 0x3FF, 0, true),
+        MBC7(1, 1, 0x7F, 1, 1, 0, 0, 0x3FF, 67109, true),
+        MBC7(1, 1, 0x80, 1, 0, 0, 0, 0x000, 0, false),
+        MBC7(2, 1, 0x01, 1, 0, 0, 0, 0x000, 0, false),
+        MBC7(1, 2, 0x01, 1, 0, 0, 0, 0x000, 0, false),
+        MBC7(1, 1, 0x01, 2, 0, 0, 0, 0x000, 0, false),
+        MBC7(1, 1, 0x01, 1, 2, 0, 0, 0x000, 0, false),
+        MBC7(1, 1, 0x01, 1, 0, 0, 0, 0x000, 67110, false),
+        /* Idle, it has taken no bits, and only then is it busy. */
+        MBC7(1, 1, 0x01, 1, 1, 0, 1, 0x000, 0, false),
+        MBC7(1, 1, 0x01, 1, 1, 3, 0, 0x000, 1, false),
+        /* Without CS it is idle. */
+        MBC7(1, 1, 0x01, 1, 0, 1, 0, 0x000, 0, false),
+        /* A command holds the bits taken so far, 9 at most. */
+        MBC7(1, 1, 0x01, 1, 1, 1, 9, 0x1FF, 0, true),
+        MBC7(1, 1, 0x01, 1, 1, 1, 10, 0x1FF, 0, false),
+        MBC7(1, 1, 0x01, 1, 1, 1, 9, 0x200, 0, false),
+        MBC7(1, 1, 0x01, 1, 1, 1, 0, 0x001, 0, false),
+        /* Data in and out. */
+        MBC7(1, 1, 0x01, 1, 1, 2, 15, 0x17F, 0, true),
+        MBC7(1, 1, 0x01, 1, 1, 2, 16, 0x17F, 0, false),
+        MBC7(1, 1, 0x01, 1, 1, 3, 15, 0x3FF, 0, true),
+        MBC7(1, 1, 0x01, 1, 1, 3, 16, 0x27F, 0, false),
+        MBC7(1, 1, 0x01, 1, 1, 3, 0, 0x400, 0, false),
+        /* Complete and done, and one phase too many. */
+        MBC7(1, 1, 0x01, 1, 1, 4, 0, 0x3FF, 0, true),
+        MBC7(1, 1, 0x01, 1, 1, 4, 1, 0x3FF, 0, false),
+        MBC7(1, 1, 0x01, 1, 1, 5, 0, 0x3FF, 0, true),
+        MBC7(1, 1, 0x01, 1, 1, 6, 0, 0x3FF, 0, false)
+#undef MBC7
+    };
+
+    write_rom(0x22);
+
+    Emulator *emulator = emulator_create();
+
+    assert(emulator != NULL);
+    assert(emulator_load_rom(emulator, rom_path) == EMULATOR_OK);
+    capture(emulator, good);
+    assert(state_size == HEADER_SIZE + CARTRIDGE_OFFSET + MBC7_SIZE + 256);
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        memcpy(bad, good, state_size);
+        memcpy(bad + HEADER_SIZE + CARTRIDGE_OFFSET, cases[i].bytes,
+               MBC7_SIZE);
+
+        EmulatorStatus want = cases[i].good ? EMULATOR_OK
+                                            : EMULATOR_ERROR_STATE_INVALID;
+
+        if (load_bad(emulator) != want) {
+            fprintf(stderr, "MBC7 case %zu\n", i);
+            assert(false);
+        }
+    }
+
+    emulator_destroy(emulator);
+}
+
+/* Random registers that pass the checks, then random pins: whatever a state
+ * brings, the EEPROM goes on by its own rules and can be saved again. */
+static void test_mbc7_damage(void)
+{
+    Cartridge cartridge;
+    unsigned loaded = 0;
+
+    write_rom(0x22);
+    cartridge_init(&cartridge);
+    assert(cartridge_load(&cartridge, rom_path, NULL) == CARTRIDGE_LOAD_OK);
+
+    for (unsigned round = 0; round < 200000; round++) {
+        uint8_t bytes[MBC7_SIZE + 256];
+
+        for (size_t i = 0; i < sizeof(bytes); i++) {
+            bytes[i] = (uint8_t)next_random();
+        }
+
+        /* Within reach of the limits, so that many get through. */
+        bytes[0] = bytes[1] = 1;
+        bytes[2] &= 0x7F;
+        bytes[3] &= 1;
+
+        for (size_t i = 8; i <= 12; i++) {
+            bytes[i] &= 1;
+        }
+
+        bytes[13] %= 7;
+        bytes[14] = bytes[14] % 4 == 0 ? 0 : bytes[14] % 18;
+        bytes[16] %= 5;
+        bytes[20] = bytes[21] = bytes[22] = 0;
+        bytes[19] = bytes[19] % 4 == 0 ? bytes[19] : 0;
+
+        StateIo io = state_io_reader(bytes, sizeof(bytes));
+
+        cartridge_sync_state(&cartridge, &io);
+
+        if (!io.ok) {
+            continue;
+        }
+
+        loaded++;
+
+        for (unsigned i = 0; i < 40; i++) {
+            cartridge_write_ram(&cartridge, 0xA080,
+                                (uint8_t)(next_random() | (i % 16 ? 0x80 : 0)));
+            (void)cartridge_read_ram(&cartridge, 0xA080);
+            cartridge_step(&cartridge, next_random() % 5000);
+            io = state_io_writer(bytes, sizeof(bytes));
+            cartridge_sync_state(&cartridge, &io);
+            assert(io.ok && io.at == sizeof(bytes));
+        }
+    }
+
+    assert(loaded > 10000);
+    cartridge_destroy(&cartridge);
+}
+
 /* The model is in the header, outside the checksum: of all values only the
  * machine's own is loaded, and only the three there are can be another's. */
 static void test_every_model(void)
@@ -794,11 +922,14 @@ int main(void)
     test_register_limits();
     test_speed_switch_limits();
     test_hdma_limits();
+    test_mbc7_limits();
+    test_mbc7_damage();
     test_extreme_registers();
     test_random_damage(0x00);
     test_random_damage(0x03);
     test_random_damage(0x10);
     test_random_damage(0x1B);
+    test_random_damage(0x22);
     test_random_damage(0xFF);
     test_random_damage(0xFE);
 
