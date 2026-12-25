@@ -2,6 +2,7 @@
  * only as instance ids, a scripted event queue and a sound device that only
  * counts what it is given. */
 #include <assert.h>
+#include <math.h>
 #include <SDL.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -50,6 +51,7 @@ static unsigned turn;
 static uint8_t buttons_at[MAX_TURNS];
 static uint64_t frames_at[MAX_TURNS];  /* emulated before each turn's */
 static Uint32 sound_at[MAX_TURNS];     /* sample frames queued in it */
+static double tilt_at[MAX_TURNS][2];   /* NaN where none was set */
 
 static int fake_poll(SDL_Event *event)
 {
@@ -66,6 +68,13 @@ static void fake_set_buttons(Emulator *emulator, uint8_t pressed)
 {
     buttons_at[turn - 1] = pressed;
     frames_at[turn - 1] = emulator_frame_count(emulator);
+}
+
+static void fake_set_tilt(Emulator *emulator, double x, double y)
+{
+    assert(emulator_has_tilt_sensor(emulator));
+    tilt_at[turn - 1][0] = x;
+    tilt_at[turn - 1][1] = y;
 }
 
 /* The sound device plays everything at once, so run() never waits. */
@@ -113,6 +122,7 @@ int sdl_frontend_main(int argc, char **argv);
 #define SDL_JoystickGetDeviceInstanceID fake_instance_id
 #define SDL_PollEvent fake_poll
 #define emulator_set_buttons fake_set_buttons
+#define emulator_set_tilt fake_set_tilt
 #define SDL_GetQueuedAudioSize fake_queued
 #define SDL_QueueAudio fake_queue
 #define SDL_PauseAudioDevice fake_pause
@@ -312,13 +322,120 @@ static void test_controllers_come_and_go(void)
     assert(open_pads == 0 && input_buttons(&input) == 0);
 }
 
+static bool near(double a, double b)
+{
+    return a - b < 0.0001 && b - a < 0.0001;
+}
+
+static void assert_tilt(const Input *input, double x, double y)
+{
+    double got_x;
+    double got_y;
+
+    input_tilt(input, &got_x, &got_y);
+    assert(near(got_x, x) && near(got_y, y));
+}
+
+static void test_keys_tilt(void)
+{
+    static const struct {
+        SDL_Keycode code;
+        double x;
+        double y;
+    } keys[] = {
+        { SDLK_l, 0.5, 0.0 },
+        { SDLK_j, -0.5, 0.0 },
+        { SDLK_k, 0.0, 0.5 },
+        { SDLK_i, 0.0, -0.5 }
+    };
+    Input input = { .tilts = true };
+
+    assert_tilt(&input, 0.0, 0.0);
+
+    for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
+        send(&input, key(SDL_KEYDOWN, keys[i].code));
+        assert_tilt(&input, keys[i].x, keys[i].y);
+        /* They press no button, and the arrows do not tilt. */
+        assert(input_buttons(&input) == 0);
+        send(&input, key(SDL_KEYUP, keys[i].code));
+        assert_tilt(&input, 0.0, 0.0);
+    }
+
+    send(&input, key(SDL_KEYDOWN, SDLK_RIGHT));
+    assert_tilt(&input, 0.0, 0.0);
+    assert(input_buttons(&input) == EMULATOR_BUTTON_RIGHT);
+
+    /* Two at a time, and opposite ones make none. */
+    send(&input, key(SDL_KEYDOWN, SDLK_l));
+    send(&input, key(SDL_KEYDOWN, SDLK_i));
+    assert_tilt(&input, 0.5, -0.5);
+    send(&input, key(SDL_KEYDOWN, SDLK_j));
+    assert_tilt(&input, 0.0, -0.5);
+    release_all(&input);
+    assert_tilt(&input, 0.0, 0.0);
+}
+
+/* The left stick tilts with a sensor and is the D-pad without one. */
+static void test_left_stick_tilts(void)
+{
+    Input input = { .tilts = true };
+
+    send(&input, device(SDL_CONTROLLERDEVICEADDED, 0));
+    send(&input, axis(0, SDL_CONTROLLER_AXIS_LEFTX, INT16_MAX));
+    send(&input, axis(0, SDL_CONTROLLER_AXIS_LEFTY, INT16_MIN));
+    assert_tilt(&input, 1.0, -1.0);
+    assert(input_buttons(&input) == 0);
+
+    press(&input, 0, SDL_CONTROLLER_BUTTON_DPAD_LEFT);
+    assert_tilt(&input, 1.0, -1.0);
+    assert(input_buttons(&input) == EMULATOR_BUTTON_LEFT);
+    release(&input, 0, SDL_CONTROLLER_BUTTON_DPAD_LEFT);
+
+    input.tilts = false;
+    assert(input_buttons(&input) ==
+           (EMULATOR_BUTTON_RIGHT | EMULATOR_BUTTON_UP));
+    input.tilts = true;
+
+    /* It grows evenly from the edge of a small dead zone. */
+    send(&input, axis(0, SDL_CONTROLLER_AXIS_LEFTY, 0));
+    send(&input, axis(0, SDL_CONTROLLER_AXIS_LEFTX, TILT_DEAD_ZONE));
+    assert_tilt(&input, 0.0, 0.0);
+    send(&input, axis(0, SDL_CONTROLLER_AXIS_LEFTX, -TILT_DEAD_ZONE));
+    assert_tilt(&input, 0.0, 0.0);
+    send(&input, axis(0, SDL_CONTROLLER_AXIS_LEFTX,
+                      (Sint16)-(TILT_DEAD_ZONE +
+                                (INT16_MAX - TILT_DEAD_ZONE) / 4)));
+    assert_tilt(&input, -0.25, 0.0);
+
+    /* The right stick does nothing. */
+    send(&input, axis(0, SDL_CONTROLLER_AXIS_RIGHTX, INT16_MAX));
+    assert_tilt(&input, -0.25, 0.0);
+
+    /* Sources add up, to no more than 1 g. */
+    send(&input, key(SDL_KEYDOWN, SDLK_j));
+    assert_tilt(&input, -0.75, 0.0);
+    send(&input, device(SDL_CONTROLLERDEVICEADDED, 1));
+    send(&input, axis(1, SDL_CONTROLLER_AXIS_LEFTX, INT16_MIN));
+    assert_tilt(&input, -1.0, 0.0);
+    send(&input, device(SDL_CONTROLLERDEVICEREMOVED, 1));
+    assert_tilt(&input, -0.75, 0.0);
+    release_pads(&input);
+    assert_tilt(&input, -0.5, 0.0);
+    input_close(&input);
+    assert_tilt(&input, 0.0, 0.0);
+}
+
 static const char *const LOOP_ROM = "test_sdl_input.gb";
+
+/* The cartridge type of the game that play() runs. */
+static uint8_t loop_type = 0x00;
 
 /* Runs the front end's loop on a game that spins, with `steps` as what the
  * player does, for `frames` emulated frames. */
 static void play(const Step *steps, size_t count, unsigned long frames)
 {
     static uint8_t rom[0x8000];
+    rom[0x147] = loop_type;
     rom[0x100] = 0x18; /* JR -2 */
     rom[0x101] = 0xFE;
     test_write_file(LOOP_ROM, rom, sizeof(rom));
@@ -341,6 +458,10 @@ static void play(const Step *steps, size_t count, unsigned long frames)
     memset(buttons_at, 0, sizeof(buttons_at));
     memset(frames_at, 0, sizeof(frames_at));
     memset(sound_at, 0, sizeof(sound_at));
+
+    for (size_t i = 0; i < MAX_TURNS; i++) {
+        tilt_at[i][0] = tilt_at[i][1] = (double)NAN;
+    }
 
     assert(run(emulator, &options, &audio, &game, NULL) == 0);
     assert(script_next == script_length);
@@ -462,6 +583,32 @@ static void test_focus_loss_ends_fast_forward(void)
     assert_turn(3, 1);
 }
 
+/* The loop passes the tilt on for a cartridge with the sensor, and for others
+ * the same keys and stick do what they always did. */
+static void test_only_a_sensor_gets_the_tilt(void)
+{
+    const Step steps[] = {
+        { 0, device(SDL_CONTROLLERDEVICEADDED, 0) },
+        { 0, axis(0, SDL_CONTROLLER_AXIS_LEFTX, INT16_MAX) },
+        { 1, key(SDL_KEYDOWN, SDLK_k) },
+        { 2, window_event(SDL_WINDOWEVENT_FOCUS_LOST) },
+        { 3, window_event(SDL_WINDOWEVENT_FOCUS_GAINED) },
+    };
+
+    loop_type = 0x22;
+    PLAY(steps, 3);
+    loop_type = 0x00;
+    assert(near(tilt_at[0][0], 1.0) && near(tilt_at[0][1], 0.0));
+    assert(near(tilt_at[1][0], 1.0) && near(tilt_at[1][1], 0.5));
+    assert(near(tilt_at[2][0], 0.0) && near(tilt_at[2][1], 0.0));
+    assert(buttons_at[0] == 0 && buttons_at[1] == 0);
+
+    PLAY(steps, 3);
+    assert(isnan(tilt_at[0][0]) && isnan(tilt_at[1][0]));
+    assert(buttons_at[0] == EMULATOR_BUTTON_RIGHT);
+    assert(buttons_at[1] == EMULATOR_BUTTON_RIGHT);
+}
+
 int main(void)
 {
     SDL_setenv("SDL_VIDEODRIVER", "dummy", 1);
@@ -472,6 +619,9 @@ int main(void)
     test_sources_are_combined();
     test_opposite_directions_cancel();
     test_controllers_come_and_go();
+    test_keys_tilt();
+    test_left_stick_tilts();
+    test_only_a_sensor_gets_the_tilt();
     test_pause_releases_the_controller();
     test_focus_loss_releases_everything();
     test_tab_fast_forwards();
