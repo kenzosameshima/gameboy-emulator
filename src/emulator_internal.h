@@ -26,6 +26,9 @@ struct Emulator {
     /* What the front end asked for; the next ROM load reads it. */
     EmulatorModel model;
 
+    /* The buttons the next ROM load finds held while the CGB boots. */
+    uint8_t boot_buttons;
+
     /* What the machine is, from the last ROM load on. Components read it
      * through a pointer; see hardware.h. */
     HardwareMode hardware;
