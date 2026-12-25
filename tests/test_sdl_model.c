@@ -36,7 +36,7 @@ static int fake_message_box(Uint32 flags, const char *box_title,
     return 0;
 }
 
-/* Set for the next window: a ROM to drop on it, and what every load gave. */
+/* A ROM to drop on the next window, and what every load gave. */
 static const char *rom_to_drop;
 static unsigned loads;
 static uint16_t loaded_colors[4];   /* colour 1 of background palette 0 */
@@ -51,22 +51,19 @@ static EmulatorStatus fake_load_rom(Emulator *emulator, const char *path)
     return status;
 }
 
-static SDL_Window *fake_create_window(const char *title, int x, int y,
-                                      int width, int height, Uint32 flags)
+/* Hands the loop a drop itself: one pushed on SDL's queue crashes SDL2 on top
+ * of SDL3 (sdl2-compat, which MSYS2 has) when it is taken out. */
+static int fake_poll_event(SDL_Event *event)
 {
-    SDL_Window *window = SDL_CreateWindow(title, x, y, width, height, flags);
-
-    /* Only now, as a real drop: SDL2 on top of SDL3 (sdl2-compat) crashes on
-     * one that waits while it creates the window. */
-    if (rom_to_drop != NULL) {
-        SDL_Event event = { .type = SDL_DROPFILE };
-
-        event.drop.file = SDL_strdup(rom_to_drop);
-        assert(SDL_PushEvent(&event) == 1);
-        rom_to_drop = NULL;
+    if (rom_to_drop == NULL) {
+        return SDL_PollEvent(event);
     }
 
-    return window;
+    *event = (SDL_Event){ .drop = { .type = SDL_DROPFILE } };
+    event->drop.file = SDL_strdup(rom_to_drop);     /* the loop frees it */
+    assert(event->drop.file != NULL);
+    rom_to_drop = NULL;
+    return 1;
 }
 
 int sdl_frontend_main(int argc, char **argv);
@@ -77,7 +74,7 @@ int sdl_frontend_main(int argc, char **argv);
 #define main sdl_frontend_main
 #define SDL_SetWindowTitle fake_set_title
 #define SDL_ShowSimpleMessageBox fake_message_box
-#define SDL_CreateWindow fake_create_window
+#define SDL_PollEvent fake_poll_event
 #define emulator_load_rom fake_load_rom
 #include "../frontend/sdl_main.c"
 #undef main
