@@ -71,6 +71,8 @@ jobs:
   windows:
     name: Windows
     runs-on: windows-latest
+    # A program that waits for a click nobody gives would hold it for hours.
+    timeout-minutes: 15
     env:
       MSYSTEM: UCRT64
       # Keeps the login shell in the checkout.
