@@ -18,8 +18,9 @@ enum {
     HEADER_TYPE = 0x0147,
     HEADER_RAM_SIZE = 0x0149,
 
-    /* The MBC2's own 512 half-bytes. */
-    BUILT_IN_RAM = 512
+    /* The MBC2's own 512 half-bytes, and the MBC7's EEPROM. */
+    BUILT_IN_RAM = 512,
+    EEPROM_SIZE = 256
 };
 
 static const char *rom_path = "test_cartridge_types_rom.gb";
@@ -28,7 +29,8 @@ static const char *rom_path = "test_cartridge_types_rom.gb";
 typedef enum {
     NO_RAM,
     HEADER_RAM,
-    MBC2_RAM
+    MBC2_RAM,
+    MBC7_EEPROM
 } ExpectedRam;
 
 /* Returns false for a type that must be rejected. */
@@ -53,6 +55,9 @@ static bool expected_type(
         *mapper = CARTRIDGE_MAPPER_MBC3;
     } else if (type >= 0x19 && type <= 0x1E) {
         *mapper = CARTRIDGE_MAPPER_MBC5;
+    } else if (type == 0x22) {
+        *mapper = CARTRIDGE_MAPPER_MBC7;
+        *ram = MBC7_EEPROM;
     } else {
         return false;
     }
@@ -64,7 +69,8 @@ static bool expected_type(
     }
 
     *battery = type == 0x03 || type == 0x06 || type == 0x0F ||
-               type == 0x10 || type == 0x13 || type == 0x1B || type == 0x1E;
+               type == 0x10 || type == 0x13 || type == 0x1B || type == 0x1E ||
+               type == 0x22;
 
     return true;
 }
@@ -122,6 +128,7 @@ static void test_every_type_byte(void)
 
             size_t ram_size = ram == HEADER_RAM ? ram_codes[i].size
                             : ram == MBC2_RAM ? BUILT_IN_RAM
+                            : ram == MBC7_EEPROM ? EEPROM_SIZE
                             : 0;
 
             assert(status == CARTRIDGE_LOAD_OK);

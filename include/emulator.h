@@ -328,6 +328,29 @@ void emulator_set_buttons(Emulator *emulator, uint8_t pressed);
 
 
 /**
+ * Whether the loaded cartridge has a tilt sensor (MBC7: Kirby Tilt 'n' Tumble
+ * and Command Master).
+ */
+bool emulator_has_tilt_sensor(const Emulator *emulator);
+
+
+/**
+ * Reports how the player holds the console, as what the sensor of an MBC7
+ * cartridge feels along the two axes of the screen, in g, the acceleration of
+ * gravity. `x` is positive when the right side is down and `y` when the bottom
+ * edge is, so a ball on the screen would roll to +x, +y as on a picture. A
+ * console tilted by an angle feels the sine of it: 0 flat, 0.5 at 30 degrees
+ * and 1 on its side. A shake goes further. The values are kept within the 2 g
+ * that the sensor measures, and a NaN is 0.
+ *
+ * Call it whenever the tilt changes; the game sees it when it next takes a
+ * sample. A ROM load lays the console flat, and a save state does not have it.
+ * Other cartridges ignore it.
+ */
+void emulator_set_tilt(Emulator *emulator, double x, double y);
+
+
+/**
  * Whether the loaded cartridge has a battery: RAM, and for some MBC3
  * cartridges a clock, that a real console keeps while it is off.
  */
@@ -347,7 +370,8 @@ bool emulator_requires_cgb(const Emulator *emulator);
 /**
  * Saves the cartridge RAM (and the MBC3 clock) to `path`: a raw dump of the
  * RAM, which other emulators read too, with the 48-byte clock footer BGB and
- * VBA-M use when there is a clock. The file is written to a temporary name
+ * VBA-M use when there is a clock. For an MBC7 it is the EEPROM, 256 bytes with
+ * the high byte of each word first. The file is written to a temporary name
  * and renamed into place, so a failed save leaves the old one alone.
  *
  * The core has no clock: `unix_time` is the current time in seconds since
@@ -388,8 +412,8 @@ EmulatorStatus emulator_load_battery(
  * file is written to a temporary name and renamed into place, so a failed
  * save leaves the old one alone.
  *
- * Left out is what belongs to the host: the held buttons, the audio rate and
- * queued sound, the serial callback and a pending emulator_stop().
+ * Left out is what belongs to the host: the held buttons, the tilt, the audio
+ * rate and queued sound, the serial callback and a pending emulator_stop().
  *
  * Neither call may be made while the emulator runs: not from the serial
  * callback, nor from another thread. Saving does not change the machine; the

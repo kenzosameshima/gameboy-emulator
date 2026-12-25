@@ -13,7 +13,8 @@ typedef enum {
     CARTRIDGE_MAPPER_MBC1,
     CARTRIDGE_MAPPER_MBC2,
     CARTRIDGE_MAPPER_MBC3,
-    CARTRIDGE_MAPPER_MBC5
+    CARTRIDGE_MAPPER_MBC5,
+    CARTRIDGE_MAPPER_MBC7
 } CartridgeMapper;
 
 enum {
@@ -69,6 +70,42 @@ typedef struct Mbc1State {
     bool multicart;       /* four games in 1 MiB: 4 bank bits, game picker at bit 4 */
 } Mbc1State;
 
+/* What an MBC7's EEPROM does with the next rising edge of its clock. */
+typedef enum {
+    MBC7_EEPROM_IDLE,       /* waits for a start bit */
+    MBC7_EEPROM_COMMAND,    /* takes 10 bits: opcode and address */
+    MBC7_EEPROM_DATA,       /* takes the 16 bits to write */
+    MBC7_EEPROM_READ,       /* gives data */
+    MBC7_EEPROM_COMPLETE,   /* nothing; programs when CS goes low */
+    MBC7_EEPROM_DONE,       /* nothing until CS goes low */
+    MBC7_EEPROM_PHASES
+} Mbc7EepromPhase;
+
+/* An MBC7's EEPROM without its contents, which are the cartridge RAM. */
+typedef struct Mbc7Eeprom {
+    bool cs;                /* the pins, as last driven */
+    bool clk;
+    bool di;
+    bool data_out;          /* DO while it gives data */
+    bool write_enabled;
+    uint8_t phase;          /* an Mbc7EepromPhase */
+    uint8_t bits;           /* taken or given in this phase */
+    uint16_t command;       /* 2 bits of opcode and 8 of address */
+    uint16_t data;          /* the word on its way in or out */
+    uint32_t busy_cycles;   /* until the program cycle ends */
+} Mbc7Eeprom;
+
+/* MBC7 registers. Private to the MBC7 mapper (src/mapper_mbc7.c). */
+typedef struct Mbc7State {
+    bool enabled_low;     /* 0A written to 0000-1FFF */
+    bool enabled_high;    /* 40 written to 4000-5FFF */
+    uint8_t rom_bank;     /* 7 bits; 0 is a real bank */
+    bool latched;         /* x and y hold a sample and take no other */
+    uint16_t x;
+    uint16_t y;
+    Mbc7Eeprom eeprom;
+} Mbc7State;
+
 /*
  * A Cartridge initialized with cartridge_init() and given a ROM buffer
  * behaves as a ROM-only cartridge, mapped directly at 0000-7FFF.
@@ -90,11 +127,16 @@ typedef struct Cartridge {
     bool supports_cgb;   /* the header has the CGB flag, 0x80 or 0xC0 */
     bool requires_cgb;   /* the header says it does not run on a DMG */
 
+    /* How the player holds the console, in g; see cartridge_set_tilt(). */
+    double tilt_x;
+    double tilt_y;
+
     union {
         Mbc1State mbc1;
         Mbc2State mbc2;
         Mbc3State mbc3;
         Mbc5State mbc5;
+        Mbc7State mbc7;
     } state;
 } Cartridge;
 
@@ -114,8 +156,9 @@ typedef enum {
 /*
  * Loads a ROM file and configures the mapper from the header.
  * Supported cartridge types: 00 (ROM only), 01-03 (MBC1, +RAM, +BATTERY),
- * 05-06 (MBC2, +BATTERY), 0F-13 (MBC3, +TIMER, +RAM, +BATTERY) and 19-1E
- * (MBC5, +RUMBLE, +RAM, +BATTERY; rumble is ignored). Loading a ROM does not
+ * 05-06 (MBC2, +BATTERY), 0F-13 (MBC3, +TIMER, +RAM, +BATTERY), 19-1E
+ * (MBC5, +RUMBLE, +RAM, +BATTERY; rumble is ignored) and 22 (MBC7, with an
+ * accelerometer and an EEPROM, which is its RAM here). Loading a ROM does not
  * load its battery save; see cartridge_save_battery() and
  * cartridge_load_battery(). Files too small to contain a header are loaded as
  * ROM only.
@@ -149,7 +192,8 @@ typedef enum {
  * footer that BGB and VBA-M write: the running and the latched clock as
  * 32-bit words (seconds, minutes, hours, day low, day high), then the time
  * of the save as a 64-bit value. Loading adds the time that has passed since
- * then to the running clock, unless it is halted.
+ * then to the running clock, unless it is halted. An MBC7 cartridge saves its
+ * EEPROM, 256 bytes, each 16-bit word with its high byte first.
  *
  * The core has no clock of its own: the caller passes `unix_time` (seconds
  * since 1970). A save is written to a temporary file and renamed into place,
@@ -173,10 +217,21 @@ uint8_t cartridge_read(const Cartridge *cartridge, uint16_t address);
 void cartridge_write(Cartridge *cartridge, uint16_t address, uint8_t value);
 
 /*
- * Advances the cartridge clock (MBC3 real-time clock) by `cycles` T-cycles.
- * Cartridges without a clock ignore it.
+ * Advances what takes time in the cartridge, the MBC3 real-time clock and the
+ * MBC7's EEPROM, by `cycles` T-cycles. Other cartridges ignore it.
  */
 void cartridge_step(Cartridge *cartridge, CpuCycles cycles);
+
+/* Whether the cartridge has an accelerometer (MBC7). */
+bool cartridge_has_tilt_sensor(const Cartridge *cartridge);
+
+/*
+ * The acceleration an MBC7's accelerometer feels, in g: `x` is positive with
+ * the right side of the console down, `y` with the bottom edge down. Kept
+ * within the sensor's range of 2 g, and 0 for a NaN. A console that lies flat,
+ * as after every load, has 0 and 0. Other cartridges ignore it.
+ */
+void cartridge_set_tilt(Cartridge *cartridge, double x, double y);
 
 /* A000-BFFF. Reads 0xFF and ignores writes without enabled RAM. */
 uint8_t cartridge_read_ram(const Cartridge *cartridge, uint16_t address);

@@ -452,6 +452,22 @@ void emulator_set_buttons(Emulator *emulator, uint8_t pressed)
 }
 
 
+bool emulator_has_tilt_sensor(const Emulator *emulator)
+{
+    return emulator != NULL && cartridge_has_tilt_sensor(&emulator->cartridge);
+}
+
+
+void emulator_set_tilt(Emulator *emulator, double x, double y)
+{
+    if (emulator == NULL) {
+        return;
+    }
+
+    cartridge_set_tilt(&emulator->cartridge, x, y);
+}
+
+
 const uint16_t *emulator_framebuffer(const Emulator *emulator)
 {
     return emulator == NULL ? NULL : emulator->ppu.framebuffer;

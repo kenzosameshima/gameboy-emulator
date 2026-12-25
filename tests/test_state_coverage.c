@@ -83,6 +83,8 @@ static const Field left_out[] = {
     FIELD(serial.link),
     FIELD(serial.link_context),
     FIELD(joypad.pressed),
+    FIELD(cartridge.tilt_x),
+    FIELD(cartridge.tilt_y),
     FIELD(audio_output),
     FIELD(running),
     FIELD(stop_requested),
@@ -122,17 +124,20 @@ static void find_fields(CartridgeMapper mapper)
     Mbc2State mbc2;
     Mbc3State mbc3;
     Mbc5State mbc5;
+    Mbc7State mbc7;
 
     memset(&filled, 0xFF, sizeof(filled));
     memset(&mbc1, 0xFF, sizeof(mbc1));
     memset(&mbc2, 0xFF, sizeof(mbc2));
     memset(&mbc3, 0xFF, sizeof(mbc3));
     memset(&mbc5, 0xFF, sizeof(mbc5));
+    memset(&mbc7, 0xFF, sizeof(mbc7));
     __builtin_clear_padding(&filled);
     __builtin_clear_padding(&mbc1);
     __builtin_clear_padding(&mbc2);
     __builtin_clear_padding(&mbc3);
     __builtin_clear_padding(&mbc5);
+    __builtin_clear_padding(&mbc7);
 
     /* The registers share a union, whose padding depends on the mapper. */
     uint8_t *state = (uint8_t *)&filled.cartridge.state;
@@ -157,6 +162,10 @@ static void find_fields(CartridgeMapper mapper)
 
         case CARTRIDGE_MAPPER_MBC5:
             memcpy(state, &mbc5, sizeof(mbc5));
+            break;
+
+        case CARTRIDGE_MAPPER_MBC7:
+            memcpy(state, &mbc7, sizeof(mbc7));
             break;
     }
 
@@ -269,6 +278,7 @@ int main(void)
     test_mapper(0x06, CARTRIDGE_MAPPER_MBC2);
     test_mapper(0x10, CARTRIDGE_MAPPER_MBC3);
     test_mapper(0x1B, CARTRIDGE_MAPPER_MBC5);
+    test_mapper(0x22, CARTRIDGE_MAPPER_MBC7);
 
     printf("Save state coverage tests passed!\n");
 

@@ -56,7 +56,8 @@ enum {
     TYPE_MBC1_RAM_BATTERY = 0x03,
     TYPE_MBC2_BATTERY = 0x06,
     TYPE_MBC3_TIMER_RAM_BATTERY = 0x10,
-    TYPE_MBC5_RAM_BATTERY = 0x1B
+    TYPE_MBC5_RAM_BATTERY = 0x1B,
+    TYPE_MBC7 = 0x22
 };
 
 static const char *rom_path = "test_save_state_rom.gb";
@@ -378,6 +379,7 @@ static const uint8_t lcd_program[] = {
  * misses is lost at once, so the two would come apart.
  */
 static void run_with_a_save_at_every_step(
+    uint8_t type,
     const uint8_t *code,
     size_t size,
     unsigned steps,
@@ -387,7 +389,7 @@ static void run_with_a_save_at_every_step(
     static File expected;
     static File actual;
 
-    write_rom(TYPE_ROM_ONLY, code, size);
+    write_rom(type, code, size);
 
     Emulator *straight = boot(rom_path);
     Emulator *current = boot(rom_path);
@@ -427,10 +429,10 @@ static void test_every_moment(void)
 {
     unsigned seen[MOMENT_COUNT] = {0};
 
-    run_with_a_save_at_every_step(busy_program, sizeof(busy_program), 1500,
-                                  seen);
-    run_with_a_save_at_every_step(lcd_program, sizeof(lcd_program), 600,
-                                  seen);
+    run_with_a_save_at_every_step(TYPE_ROM_ONLY, busy_program,
+                                  sizeof(busy_program), 1500, seen);
+    run_with_a_save_at_every_step(TYPE_ROM_ONLY, lcd_program,
+                                  sizeof(lcd_program), 600, seen);
 
     for (Moment moment = 0; moment < MOMENT_COUNT; moment++) {
         if (seen[moment] == 0) {
@@ -439,6 +441,62 @@ static void test_every_moment(void)
 
         assert(seen[moment] > 0);
     }
+}
+
+/*
+ * Drives the EEPROM of an MBC7 from a table, a byte for each bit, and leaves
+ * what the pins read after it in work RAM: reads word 3, allows writes, writes
+ * 5AC3 to word 3 and asks whether it is done, over and over.
+ */
+static const uint8_t eeprom_program[] = {
+    0x3E, 0x0A, 0xEA, 0x00, 0x00,
+    0x3E, 0x40, 0xEA, 0x00, 0x40,
+    0x3E, 0x55, 0xEA, 0x00, 0xA0,       /* a sample of the sensor */
+    0x3E, 0xAA, 0xEA, 0x10, 0xA0,
+    0x0E, 0x00,                         /* LD C,0 */
+    /* again: */
+    0x21, 0x80, 0xA0,                   /* LD HL,A080 */
+    0x11, 0x7E, 0x01,                   /* LD DE,table */
+    /* loop: */
+    0x1A, 0x13, 0x77,                   /* the pins with CLK low */
+    0xF6, 0x40, 0x77,                   /* and high */
+    0x7E, 0x06, 0xC0, 0x02, 0x0C,       /* [C000 + C++] = pins */
+    0x7B, 0xFE, 0xC5, 0x20, 0xF0,       /* to the table's end */
+    0x18, 0xE8,
+    /* table, at 017E: */
+    0x00, 0x82, 0x82, 0x80,             /* READ */
+    0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x82, 0x82,
+    0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
+    0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
+    0x00, 0x82, 0x80, 0x80, 0x82, 0x82, /* EWEN */
+    0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
+    0x00, 0x82, 0x80, 0x82,             /* WRITE */
+    0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x82, 0x82,
+    0x80, 0x82, 0x80, 0x82, 0x82, 0x80, 0x82, 0x80,
+    0x82, 0x82, 0x80, 0x80, 0x80, 0x80, 0x82, 0x82,
+    0x00, 0x80                          /* busy? */
+};
+
+static void test_eeprom_is_saved(void)
+{
+    unsigned seen[MOMENT_COUNT] = {0};
+
+    run_with_a_save_at_every_step(TYPE_MBC7, eeprom_program,
+                                  sizeof(eeprom_program), 1000, seen);
+
+    /* That the program does what it says, so that the above means something. */
+    Emulator *emulator = boot(rom_path);
+    const uint8_t *pins = emulator->memory.wram;
+
+    assert(emulator_run_cycles(emulator, 10500) == EMULATOR_OK);
+    assert(emulator->cartridge.state.mbc7.latched);
+    assert(emulator->cartridge.state.mbc7.eeprom.write_enabled);
+    assert(emulator->cartridge.state.mbc7.eeprom.busy_cycles > 0);
+    assert((pins[11] & 1) == 0 && (pins[12] & 1) == 1);
+    assert((pins[70] & 1) == 0);
+    assert(emulator->cartridge.ram[6] == 0x5A);
+    assert(emulator->cartridge.ram[7] == 0xC3);
+    emulator_destroy(emulator);
 }
 
 /* STOP is saved too, and a button still ends it. */
@@ -1377,6 +1435,7 @@ int main(void)
     test_format();
     test_roms_go_on_alike();
     test_every_moment();
+    test_eeprom_is_saved();
     test_stop();
     test_skipped_sequencer_tick();
     test_fault();

@@ -84,6 +84,7 @@ CORE_SRC = src/emulator.c \
 	       src/mapper_mbc2.c \
 	       src/mapper_mbc3.c \
 	       src/mapper_mbc5.c \
+	       src/mapper_mbc7.c \
 	       src/memory.c
 
 CORE_OBJ = $(CORE_SRC:%.c=$(BUILD)/%.o)
