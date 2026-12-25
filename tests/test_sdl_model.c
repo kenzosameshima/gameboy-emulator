@@ -54,6 +54,10 @@ static EmulatorStatus fake_load_rom(Emulator *emulator, const char *path)
 static SDL_Window *fake_create_window(const char *title, int x, int y,
                                       int width, int height, Uint32 flags)
 {
+    SDL_Window *window = SDL_CreateWindow(title, x, y, width, height, flags);
+
+    /* Only now, as a real drop: SDL2 on top of SDL3 (sdl2-compat) crashes on
+     * one that waits while it creates the window. */
     if (rom_to_drop != NULL) {
         SDL_Event event = { .type = SDL_DROPFILE };
 
@@ -62,7 +66,7 @@ static SDL_Window *fake_create_window(const char *title, int x, int y,
         rom_to_drop = NULL;
     }
 
-    return SDL_CreateWindow(title, x, y, width, height, flags);
+    return window;
 }
 
 int sdl_frontend_main(int argc, char **argv);
