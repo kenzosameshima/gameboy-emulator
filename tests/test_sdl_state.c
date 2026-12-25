@@ -357,7 +357,12 @@ static void test_keys_work_while_paused(void)
     remove_files();
 }
 
-/* "./././game.gb" is the same file under a name too long for its states. */
+/*
+ * "./././game.gb" is the same file under a name too long for its states. Windows
+ * opens no file by a name of more than 260 characters, so a game never gets
+ * that far there.
+ */
+#ifndef _WIN32
 static void test_path_too_long_is_reported(void)
 {
     static char rom[SAVE_PATH_CAPACITY + sizeof(ROM)];
@@ -381,6 +386,7 @@ static void test_path_too_long_is_reported(void)
     assert(!exists(STATE));
     remove_files();
 }
+#endif
 
 /* Trying a state again and again must not push the newest progress out of
  * the backup. An older backup is replaced. */
@@ -524,6 +530,7 @@ static void test_failed_backup_stops_battery_saves(void)
 }
 
 /* A name with room for ".sav" and ".state" but not for ".sav.bak". */
+#ifndef _WIN32
 static void test_no_room_for_the_backup_name_stops_battery_saves(void)
 {
     static char rom[SAVE_PATH_CAPACITY + sizeof(ROM)];
@@ -549,6 +556,7 @@ static void test_no_room_for_the_backup_name_stops_battery_saves(void)
     assert(!exists(BACKUP));
     remove_files();
 }
+#endif
 
 int main(void)
 {
@@ -562,14 +570,16 @@ int main(void)
     test_locked_cpu_is_told_once();
     test_keys_do_nothing_without_a_game();
     test_keys_work_while_paused();
+#ifndef _WIN32
     test_path_too_long_is_reported();
+    test_no_room_for_the_backup_name_stops_battery_saves();
+#endif
     test_newest_progress_is_kept_in_the_backup();
     test_loading_the_game_again_makes_a_new_backup();
     test_damaged_state_changes_nothing();
     test_no_save_leaves_the_battery_save_alone();
     test_no_load_when_the_battery_cannot_be_written();
     test_failed_backup_stops_battery_saves();
-    test_no_room_for_the_backup_name_stops_battery_saves();
 
     SDL_Quit();
     puts("SDL save state tests passed!");
