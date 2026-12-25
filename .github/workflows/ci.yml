@@ -96,12 +96,12 @@ jobs:
           mingw-w64-ucrt-x86_64-SDL2
 
       - name: Build the front end
-        run: mingw32-make -j"$(nproc)" sdl
+        run: mingw32-make -k -j"$(nproc)" sdl
 
       # With SDL2 installed this has the front end's tests too, and with them
       # the link cable over Winsock.
       - name: make check
-        run: mingw32-make -j"$(nproc)" check
+        run: mingw32-make -k -j"$(nproc)" check
 
       - name: Run a few frames headless
         run: build/gameboy-sdl roms/dmg-acid2.gb --frames 60 --scale 2
