@@ -56,7 +56,9 @@ enum {
     TYPE_MBC1_RAM_BATTERY = 0x03,
     TYPE_MBC2_BATTERY = 0x06,
     TYPE_MBC3_TIMER_RAM_BATTERY = 0x10,
-    TYPE_MBC5_RAM_BATTERY = 0x1B
+    TYPE_MBC5_RAM_BATTERY = 0x1B,
+    TYPE_HUC3 = 0xFE,
+    TYPE_HUC1 = 0xFF
 };
 
 static const char *rom_path = "test_save_state_rom.gb";
@@ -546,7 +548,8 @@ static void test_mappers(void)
 {
     static const uint8_t types[] = {
         TYPE_ROM_ONLY, TYPE_MBC1_RAM_BATTERY, TYPE_MBC2_BATTERY,
-        TYPE_MBC3_TIMER_RAM_BATTERY, TYPE_MBC5_RAM_BATTERY
+        TYPE_MBC3_TIMER_RAM_BATTERY, TYPE_MBC5_RAM_BATTERY,
+        TYPE_HUC1, TYPE_HUC3
     };
 
     for (size_t i = 0; i < sizeof(types); i++) {
@@ -805,6 +808,54 @@ static void test_clock(void)
     log.length = 0;
     assert(emulator_run_cycles(emulator, 1000) == EMULATOR_OK);
     assert(log.length > 0 && log.bytes[log.length - 1] == 3);
+    emulator_destroy(emulator);
+}
+
+/* A HuC3's commands, saved at many places on the way from the command to its
+ * answer, and its clock, which goes on from the saved part of a minute. */
+static void test_huc3(void)
+{
+    /* For ever, reads the low half-byte of the minutes and puts the answer in
+     * C000. */
+    static const uint8_t code[] = {
+        0x3E, 0x51, 0xCD, 0x64, 0x01,           /* index high = 1 */
+        0x3E, 0x40, 0xCD, 0x64, 0x01,           /* loop: index low = 0 */
+        0x3E, 0x10, 0xCD, 0x64, 0x01,           /* read, index + 1 */
+        0xEA, 0x00, 0xC0,
+        0x18, 0xF1,
+        /* run, at 0164: the command in A, the answer in A */
+        0x21, 0x00, 0x00, 0x36, 0x0B, 0xEA, 0x00, 0xA0,
+        0x36, 0x0D, 0x3E, 0xFE, 0xEA, 0x00, 0xA0,
+        0x36, 0x0C, 0xFA, 0x00, 0xA0, 0xC9
+    };
+    enum { SECOND = 4194304 };
+
+    write_rom(TYPE_HUC3, code, sizeof(code));
+
+    Emulator *emulator = boot(rom_path);
+
+    /* Two minutes and a half. */
+    cartridge_step(&emulator->cartridge, 150u * SECOND);
+    assert(emulator_run_cycles(emulator, 5000) == EMULATOR_OK);
+    assert(emulator->memory.wram[0] == 0x92);
+
+    /* A frame and an instruction later each time. */
+    for (unsigned i = 0; i < 60; i++) {
+        assert_round_trip(emulator, rom_path, 1);
+        assert(emulator_step(emulator) == EMULATOR_OK);
+    }
+
+    /* The half minute, and the second since, are in the state. */
+    assert(emulator_save_state(emulator, state_path) == EMULATOR_OK);
+    emulator_destroy(emulator);
+    emulator = boot(rom_path);
+    assert(emulator_load_state(emulator, state_path) == EMULATOR_OK);
+    cartridge_step(&emulator->cartridge, 28u * SECOND);
+    assert(emulator_run_cycles(emulator, 5000) == EMULATOR_OK);
+    assert(emulator->memory.wram[0] == 0x92);
+    cartridge_step(&emulator->cartridge, SECOND);
+    assert(emulator_run_cycles(emulator, 5000) == EMULATOR_OK);
+    assert(emulator->memory.wram[0] == 0x93);
     emulator_destroy(emulator);
 }
 
@@ -1381,6 +1432,7 @@ int main(void)
     test_skipped_sequencer_tick();
     test_fault();
     test_mappers();
+    test_huc3();
     test_selected_banks_are_saved();
     test_palettes_are_saved();
     test_clock();

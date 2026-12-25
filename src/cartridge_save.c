@@ -12,7 +12,8 @@
 
 /*
  * Battery saves: the cartridge RAM as a raw dump, then whatever extra state
- * the mapper keeps alive (the MBC3 clock). See cartridge.h for the format.
+ * the mapper keeps alive (the MBC3 or HuC3 clock). See cartridge.h for the
+ * format.
  */
 
 static size_t extra_size(const Cartridge *cartridge)

@@ -652,7 +652,7 @@ const char *emulator_status_string(EmulatorStatus status)
             return "ROM file could not be read or is empty";
 
         case EMULATOR_ERROR_UNSUPPORTED_CARTRIDGE:
-            return "unsupported cartridge type (supported: ROM-only, MBC1, MBC2, MBC3, MBC5)";
+            return "unsupported cartridge type (supported: ROM-only, MBC1, MBC2, MBC3, MBC5, HuC1, HuC3)";
 
         case EMULATOR_ERROR_OUT_OF_MEMORY:
             return "out of memory";
