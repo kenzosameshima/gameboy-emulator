@@ -107,6 +107,14 @@ static const Field left_out[] = {
 static const Field mbc1_left_out = FIELD(cartridge.state.mbc1.multicart);
 static const Field mbc3_left_out = FIELD(cartridge.state.mbc3.has_clock);
 
+/* Only rumble cartridges have a motor. What was measured of it is the
+ * host's, which a load starts over. */
+static const Field mbc5_left_out = FIELD(cartridge.state.mbc5.motor);
+static const Field rumble_left_out[] = {
+    FIELD(cartridge.state.mbc5.on_cycles),
+    FIELD(cartridge.state.mbc5.period_cycles)
+};
+
 /* 1 for each byte that must come from the state. */
 static uint8_t must_load[sizeof(Emulator)];
 
@@ -156,6 +164,7 @@ static void find_fields(CartridgeMapper mapper)
             break;
 
         case CARTRIDGE_MAPPER_MBC5:
+        case CARTRIDGE_MAPPER_MBC5_RUMBLE:
             memcpy(state, &mbc5, sizeof(mbc5));
             break;
     }
@@ -174,6 +183,13 @@ static void find_fields(CartridgeMapper mapper)
         leave_out(&mbc1_left_out);
     } else if (mapper == CARTRIDGE_MAPPER_MBC3) {
         leave_out(&mbc3_left_out);
+    } else if (mapper == CARTRIDGE_MAPPER_MBC5) {
+        leave_out(&mbc5_left_out);
+        leave_out(&rumble_left_out[0]);
+        leave_out(&rumble_left_out[1]);
+    } else if (mapper == CARTRIDGE_MAPPER_MBC5_RUMBLE) {
+        leave_out(&rumble_left_out[0]);
+        leave_out(&rumble_left_out[1]);
     }
 }
 
@@ -269,6 +285,7 @@ int main(void)
     test_mapper(0x06, CARTRIDGE_MAPPER_MBC2);
     test_mapper(0x10, CARTRIDGE_MAPPER_MBC3);
     test_mapper(0x1B, CARTRIDGE_MAPPER_MBC5);
+    test_mapper(0x1E, CARTRIDGE_MAPPER_MBC5_RUMBLE);
 
     printf("Save state coverage tests passed!\n");
 

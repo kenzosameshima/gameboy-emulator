@@ -596,6 +596,18 @@ bool emulator_has_battery(const Emulator *emulator)
 }
 
 
+bool emulator_has_rumble(const Emulator *emulator)
+{
+    return emulator != NULL && cartridge_has_rumble(&emulator->cartridge);
+}
+
+
+uint16_t emulator_take_rumble(Emulator *emulator)
+{
+    return emulator == NULL ? 0 : cartridge_take_rumble(&emulator->cartridge);
+}
+
+
 EmulatorStatus emulator_save_battery(
     const Emulator *emulator,
     const char *path,

@@ -19,6 +19,7 @@ enum {
     TYPE_MBC5 = 0x19,
     TYPE_MBC5_RAM_BATTERY = 0x1B,
     TYPE_MBC5_RUMBLE_RAM = 0x1D,
+    TYPE_MBC5_RUMBLE_RAM_BATTERY = 0x1E,
     RAM_CODE_8K = 0x02,
     RAM_CODE_128K = 0x04
 };
@@ -49,7 +50,9 @@ static void load(Cartridge *cartridge, unsigned banks, uint8_t type,
 
     cartridge_init(cartridge);
     assert(cartridge_load(cartridge, rom_path, NULL) == CARTRIDGE_LOAD_OK);
-    assert(cartridge->mapper == CARTRIDGE_MAPPER_MBC5);
+    assert(cartridge->mapper == (type >= 0x1C
+        ? CARTRIDGE_MAPPER_MBC5_RUMBLE
+        : CARTRIDGE_MAPPER_MBC5));
 }
 
 static unsigned bank_at_4000(const Cartridge *cartridge)
@@ -178,10 +181,130 @@ static void test_ram_banking(void)
     cartridge_destroy(&cartridge);
 }
 
+/* Bit 3 of 4000-5FFF is the motor, which leaves three bits for the bank. */
+static void test_rumble_bit_is_not_a_bank_bit(void)
+{
+    Cartridge cartridge;
+
+    load(&cartridge, 4, TYPE_MBC5_RUMBLE_RAM_BATTERY, RAM_CODE_128K);
+    cartridge_write(&cartridge, 0x0000, 0x0A);
+
+    for (uint8_t bank = 0; bank < 8; bank++) {
+        cartridge_write(&cartridge, 0x4000, bank);
+        cartridge_write_ram(&cartridge, 0xA000, (uint8_t)(0x40 + bank));
+    }
+
+    for (uint8_t bank = 0; bank < 8; bank++) {
+        cartridge_write(&cartridge, 0x4000, (uint8_t)(0x08 | bank));
+        assert(cartridge_read_ram(&cartridge, 0xA000) == 0x40 + bank);
+        cartridge_write(&cartridge, 0x5FFF, (uint8_t)(0xF0 | bank));
+        assert(cartridge_read_ram(&cartridge, 0xA000) == 0x40 + bank);
+    }
+
+    cartridge_destroy(&cartridge);
+}
+
+static void test_motor_share(void)
+{
+    Cartridge cartridge;
+
+    load(&cartridge, 4, TYPE_MBC5_RUMBLE_RAM, RAM_CODE_8K);
+    assert(cartridge_has_rumble(&cartridge));
+    assert(cartridge_take_rumble(&cartridge) == 0);
+
+    cartridge_step(&cartridge, 100);
+    assert(cartridge_take_rumble(&cartridge) == 0);
+
+    /* A quarter of the time, in two pulses, with RAM disabled. */
+    for (unsigned pulse = 0; pulse < 2; pulse++) {
+        cartridge_write(&cartridge, 0x4000, 0x08);
+        cartridge_step(&cartridge, 40);
+        cartridge_write(&cartridge, 0x4000, 0x00);
+        cartridge_step(&cartridge, 120);
+    }
+    assert(cartridge_take_rumble(&cartridge) == 0xFFFF / 4);
+
+    /* Writes elsewhere leave the motor alone, and it stays on from one
+     * period into the next. */
+    cartridge_write(&cartridge, 0x5FFF, 0x0B);
+    cartridge_write(&cartridge, 0x0000, 0x00);
+    cartridge_write(&cartridge, 0x2000, 0x01);
+    cartridge_write(&cartridge, 0x3000, 0x00);
+    cartridge_write(&cartridge, 0x6000, 0x00);
+    cartridge_step(&cartridge, 8);
+    assert(cartridge_take_rumble(&cartridge) == 0xFFFF);
+    cartridge_step(&cartridge, 8);
+    assert(cartridge_take_rumble(&cartridge) == 0xFFFF);
+    assert(cartridge_take_rumble(&cartridge) == 0);
+
+    /* Loading a ROM stops the motor. */
+    cartridge_destroy(&cartridge);
+    load(&cartridge, 4, TYPE_MBC5_RUMBLE_RAM, RAM_CODE_8K);
+    cartridge_step(&cartridge, 8);
+    assert(cartridge_take_rumble(&cartridge) == 0);
+    cartridge_destroy(&cartridge);
+
+    /* The same writes without a motor only choose a RAM bank. */
+    load(&cartridge, 4, TYPE_MBC5_RAM_BATTERY, RAM_CODE_128K);
+    assert(!cartridge_has_rumble(&cartridge));
+    assert(!cartridge_has_rumble(NULL));
+    cartridge_write(&cartridge, 0x4000, 0x08);
+    cartridge_step(&cartridge, 8);
+    assert(cartridge_take_rumble(&cartridge) == 0);
+    assert(cartridge_take_rumble(NULL) == 0);
+    cartridge_destroy(&cartridge);
+}
+
+/* The motor bit is saved where the bank register has it, so a rumble
+ * cartridge's state is as long as any other MBC5's. */
+static size_t state_of(Cartridge *cartridge, uint8_t *out, size_t capacity)
+{
+    StateIo io = state_io_writer(out, capacity);
+
+    cartridge_sync_state(cartridge, &io);
+    assert(io.ok);
+
+    return io.at;
+}
+
+static void test_motor_in_state(void)
+{
+    static uint8_t saved[0x2000 + 16];
+    Cartridge cartridge;
+
+    load(&cartridge, 4, TYPE_MBC5_RUMBLE_RAM, RAM_CODE_8K);
+    cartridge_write(&cartridge, 0x4000, 0x0D);
+
+    size_t size = state_of(&cartridge, saved, sizeof(saved));
+
+    assert(size == 4 + 0x2000);
+    assert(saved[3] == 0x0D);
+    cartridge_write(&cartridge, 0x4000, 0x02);
+
+    StateIo io = state_io_reader(saved, size);
+
+    cartridge_sync_state(&cartridge, &io);
+    assert(io.ok);
+    assert(cartridge.state.mbc5.ram_bank == 5);
+    cartridge_step(&cartridge, 8);
+    assert(cartridge_take_rumble(&cartridge) == 0xFFFF);
+
+    /* No register holds more than these four bits. */
+    saved[3] = 0x10;
+    io = state_io_reader(saved, size);
+    cartridge_sync_state(&cartridge, &io);
+    assert(!io.ok);
+
+    cartridge_destroy(&cartridge);
+}
+
 int main(void)
 {
     test_rom_banking();
     test_ram_banking();
+    test_rumble_bit_is_not_a_bank_bit();
+    test_motor_share();
+    test_motor_in_state();
 
     assert(remove(rom_path) == 0);
 
