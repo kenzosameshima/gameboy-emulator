@@ -39,6 +39,13 @@ typedef struct MapperOps {
     void (*step)(Cartridge *cartridge, CpuCycles cycles);
 
     /*
+     * The share of the time stepped since the last call that the rumble
+     * motor was on, 65535 for all of it, and starts a new period. NULL for
+     * mappers without a motor.
+     */
+    uint16_t (*take_rumble)(Cartridge *cartridge);
+
+    /*
      * Battery-backed state beyond the RAM, saved right after it (the MBC3
      * and HuC3 clocks). All three are NULL for a mapper with none; the size
      * may be 0 for a cartridge of that mapper without it.
@@ -65,6 +72,7 @@ extern const MapperOps MAPPER_MBC1;
 extern const MapperOps MAPPER_MBC2;
 extern const MapperOps MAPPER_MBC3;
 extern const MapperOps MAPPER_MBC5;
+extern const MapperOps MAPPER_MBC5_RUMBLE;
 extern const MapperOps MAPPER_HUC1;
 extern const MapperOps MAPPER_HUC3;
 

@@ -15,6 +15,12 @@ enum {
 };
 
 
+/* What emulator_take_rumble() gives for a motor that never stopped. */
+enum {
+    EMULATOR_RUMBLE_MAX = 0xFFFF
+};
+
+
 /* Bits of the mask given to emulator_set_buttons(). */
 enum {
     EMULATOR_BUTTON_RIGHT = 0x01,
@@ -334,6 +340,23 @@ void emulator_set_buttons(Emulator *emulator, uint8_t pressed);
 bool emulator_has_battery(const Emulator *emulator);
 
 
+/**
+ * Whether the loaded cartridge has a rumble motor (MBC5 types 0x1C-0x1E).
+ */
+bool emulator_has_rumble(const Emulator *emulator);
+
+
+/**
+ * How long the game had the motor on since the last call, as a share of the
+ * emulated time that passed: 0 to EMULATOR_RUMBLE_MAX. Games pulse the motor
+ * to vary its strength, so this is the strength to give a host's motor; call
+ * it once per shown frame. Each call starts a new period, as do loading a ROM
+ * and a save state. 0 when no time has passed and for a cartridge without a
+ * motor.
+ */
+uint16_t emulator_take_rumble(Emulator *emulator);
+
+
 /*
  * Whether the loaded ROM's header says it runs only on a Game Boy Color
  * (byte 0x143 is 0xC0). It still loads and runs on a DMG, where it may not
@@ -413,6 +436,8 @@ EmulatorStatus emulator_save_state(Emulator *emulator, const char *path);
  *
  * - The buttons held now stay held. One that was not held when the state was
  *   saved counts as pressed right after the load.
+ * - What was measured of the rumble motor is dropped, see
+ *   emulator_take_rumble(). The motor itself is as the state has it.
  * - Queued sound is dropped, since it belongs to the machine that was
  *   replaced. The audio rate stays, and a new sample starts at the load.
  * - Cartridge RAM and the cartridge's clock go back to what they were too, and
