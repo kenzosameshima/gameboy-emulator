@@ -9,6 +9,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* GCC's analyzer loses sight of a socket kept in a struct and calls it leaked;
+ * disconnect() and link_close() close them all. */
+#ifndef __clang__
+#pragma GCC diagnostic ignored "-Wanalyzer-fd-leak"
+#endif
+
 /*
  * The few differences between POSIX sockets and Winsock. All sockets are
  * non-blocking; only wait_for() waits, for as long as it is told to.
@@ -43,7 +49,8 @@ static bool set_non_blocking(Socket socket)
 {
     u_long on = 1;
 
-    return ioctlsocket(socket, FIONBIO, &on) == 0;
+    /* FIONBIO is unsigned and the parameter is not. */
+    return ioctlsocket(socket, (long)FIONBIO, &on) == 0;
 }
 
 /* Whether the last call failed only because it would have had to wait. */
@@ -99,12 +106,6 @@ static bool wait_for(Socket socket, bool to_write, uint32_t wait_ms)
 }
 
 #else
-
-/* GCC's analyzer loses sight of a socket kept in a struct and calls it leaked;
- * disconnect() and link_close() close them all. */
-#ifndef __clang__
-#pragma GCC diagnostic ignored "-Wanalyzer-fd-leak"
-#endif
 
 #include <errno.h>
 #include <fcntl.h>
