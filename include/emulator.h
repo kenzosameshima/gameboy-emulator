@@ -334,8 +334,8 @@ void emulator_set_buttons(Emulator *emulator, uint8_t pressed);
 
 
 /**
- * Whether the loaded cartridge has a battery: RAM, and for some MBC3
- * cartridges a clock, that a real console keeps while it is off.
+ * Whether the loaded cartridge has a battery: RAM, and for some MBC3 and
+ * all HuC3 cartridges a clock, that a real console keeps while it is off.
  */
 bool emulator_has_battery(const Emulator *emulator);
 
@@ -368,10 +368,11 @@ bool emulator_requires_cgb(const Emulator *emulator);
 
 
 /**
- * Saves the cartridge RAM (and the MBC3 clock) to `path`: a raw dump of the
- * RAM, which other emulators read too, with the 48-byte clock footer BGB and
- * VBA-M use when there is a clock. The file is written to a temporary name
- * and renamed into place, so a failed save leaves the old one alone.
+ * Saves the cartridge RAM (and the MBC3 or HuC3 clock) to `path`: a raw dump
+ * of the RAM, which other emulators read too, with the 48-byte clock footer
+ * BGB and VBA-M use when there is a clock, or mGBA's 136 bytes for a HuC3.
+ * The file is written to a temporary name and renamed into place, so a failed
+ * save leaves the old one alone.
  *
  * The core has no clock: `unix_time` is the current time in seconds since
  * 1970, recorded with the clock so a later load can add the time that
@@ -389,8 +390,9 @@ EmulatorStatus emulator_save_battery(
 
 /**
  * Loads a save written by emulator_save_battery() into the cartridge, and
- * advances an MBC3 clock by the time between the save and `unix_time` unless
- * it is halted. Call it after emulator_load_rom(), which clears the RAM.
+ * advances its clock by the time between the save and `unix_time`, unless it
+ * is an MBC3's that is halted. Call it after emulator_load_rom(), which
+ * clears the RAM.
  * Nothing changes if it fails.
  *
  * @return EMULATOR_OK; EMULATOR_NO_SAVE_FILE if there is no file yet (not an
@@ -438,8 +440,8 @@ EmulatorStatus emulator_save_state(Emulator *emulator, const char *path);
  *   emulator_take_rumble(). The motor itself is as the state has it.
  * - Queued sound is dropped, since it belongs to the machine that was
  *   replaced. The audio rate stays, and a new sample starts at the load.
- * - Cartridge RAM and the MBC3 clock go back to what they were too, and the
- *   clock does not catch up on the time since. A front end that then calls
+ * - Cartridge RAM and the cartridge's clock go back to what they were too, and
+ *   the clock does not catch up on the time since. A front end that then calls
  *   emulator_save_battery() replaces a newer battery save with the old
  *   contents: this is what loading a state means, but one that saves on its
  *   own may want to keep a copy of the battery save first.

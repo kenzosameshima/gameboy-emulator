@@ -30,7 +30,7 @@
  * it falls back to pacing by the clock. The emulator's raw mix is high-pass
  * filtered here, as the hardware does, to take the DC offset out.
  *
- * A cartridge with a battery keeps its RAM (and an MBC3 clock) in a .sav file
+ * A cartridge with a battery keeps its RAM (and its clock) in a .sav file
  * next to the ROM, with the same name: it is loaded at start, written every
  * 30 seconds and when the program ends.
  *
