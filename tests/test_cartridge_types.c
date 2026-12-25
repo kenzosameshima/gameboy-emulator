@@ -51,8 +51,10 @@ static bool expected_type(
         *ram = MBC2_RAM;
     } else if (type >= 0x0F && type <= 0x13) {
         *mapper = CARTRIDGE_MAPPER_MBC3;
-    } else if (type >= 0x19 && type <= 0x1E) {
+    } else if (type >= 0x19 && type <= 0x1B) {
         *mapper = CARTRIDGE_MAPPER_MBC5;
+    } else if (type >= 0x1C && type <= 0x1E) {
+        *mapper = CARTRIDGE_MAPPER_MBC5_RUMBLE;
     } else {
         return false;
     }
@@ -129,6 +131,8 @@ static void test_every_type_byte(void)
             assert(cartridge.ram_size == ram_size);
             assert((cartridge.ram != NULL) == (ram_size != 0));
             assert(cartridge.has_battery == battery);
+            assert(cartridge_has_rumble(&cartridge) ==
+                   (type >= 0x1C && type <= 0x1E));
 
             cartridge_destroy(&cartridge);
         }

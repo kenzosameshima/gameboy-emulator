@@ -13,7 +13,8 @@ typedef enum {
     CARTRIDGE_MAPPER_MBC1,
     CARTRIDGE_MAPPER_MBC2,
     CARTRIDGE_MAPPER_MBC3,
-    CARTRIDGE_MAPPER_MBC5
+    CARTRIDGE_MAPPER_MBC5,
+    CARTRIDGE_MAPPER_MBC5_RUMBLE    /* MBC5 with a rumble motor */
 } CartridgeMapper;
 
 enum {
@@ -35,7 +36,12 @@ typedef struct Mbc2State {
 typedef struct Mbc5State {
     bool ram_enabled;
     uint16_t rom_bank;  /* 9 bits; unlike the others, 0 is a real bank */
-    uint8_t ram_bank;   /* 4 bits */
+    uint8_t ram_bank;   /* 4 bits; 3 with a rumble motor */
+
+    /* Rumble cartridges only. */
+    bool motor;
+    uint64_t on_cycles;     /* with the motor on, of period_cycles */
+    uint64_t period_cycles; /* since cartridge_take_rumble() */
 } Mbc5State;
 
 /* One set of MBC3 real-time clock registers. */
@@ -115,7 +121,7 @@ typedef enum {
  * Loads a ROM file and configures the mapper from the header.
  * Supported cartridge types: 00 (ROM only), 01-03 (MBC1, +RAM, +BATTERY),
  * 05-06 (MBC2, +BATTERY), 0F-13 (MBC3, +TIMER, +RAM, +BATTERY) and 19-1E
- * (MBC5, +RUMBLE, +RAM, +BATTERY; rumble is ignored). Loading a ROM does not
+ * (MBC5, +RUMBLE, +RAM, +BATTERY). Loading a ROM does not
  * load its battery save; see cartridge_save_battery() and
  * cartridge_load_battery(). Files too small to contain a header are loaded as
  * ROM only.
@@ -173,10 +179,21 @@ uint8_t cartridge_read(const Cartridge *cartridge, uint16_t address);
 void cartridge_write(Cartridge *cartridge, uint16_t address, uint8_t value);
 
 /*
- * Advances the cartridge clock (MBC3 real-time clock) by `cycles` T-cycles.
- * Cartridges without a clock ignore it.
+ * Advances the cartridge by `cycles` T-cycles: the MBC3 real-time clock and
+ * the time a rumble motor is on.
+ * Cartridges with neither ignore it.
  */
 void cartridge_step(Cartridge *cartridge, CpuCycles cycles);
+
+/* Whether there is a rumble motor. */
+bool cartridge_has_rumble(const Cartridge *cartridge);
+
+/*
+ * The share of the time stepped since the last call that the motor was on,
+ * from 0 to 65535 for all of it, and starts a new period. 0 when no time was
+ * stepped and for a cartridge without a motor.
+ */
+uint16_t cartridge_take_rumble(Cartridge *cartridge);
 
 /* A000-BFFF. Reads 0xFF and ignores writes without enabled RAM. */
 uint8_t cartridge_read_ram(const Cartridge *cartridge, uint16_t address);

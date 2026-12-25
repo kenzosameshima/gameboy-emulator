@@ -262,10 +262,11 @@ EmulatorStatus emulator_load_state(Emulator *emulator, const char *path)
     free(file);
 
     if (status == EMULATOR_OK) {
-        /* The host's side: the buttons held now, and no sound left over from
-         * the machine that was replaced. */
+        /* The host's side: the buttons held now, and no sound or measured
+         * rumble left over from the machine that was replaced. */
         joypad_set_pressed(&emulator->joypad, emulator->joypad.pressed);
         audio_output_reset(&emulator->audio_output);
+        (void)cartridge_take_rumble(&emulator->cartridge);
     }
 
     return status;

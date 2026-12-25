@@ -82,11 +82,11 @@ static const CartridgeType CARTRIDGE_TYPES[] = {
     { CARTRIDGE_TYPE_MBC5_RAM_BATTERY,
       CARTRIDGE_MAPPER_MBC5, RAM_FROM_HEADER, true },
     { CARTRIDGE_TYPE_MBC5_RUMBLE,
-      CARTRIDGE_MAPPER_MBC5, RAM_NONE, false },
+      CARTRIDGE_MAPPER_MBC5_RUMBLE, RAM_NONE, false },
     { CARTRIDGE_TYPE_MBC5_RUMBLE_RAM,
-      CARTRIDGE_MAPPER_MBC5, RAM_FROM_HEADER, false },
+      CARTRIDGE_MAPPER_MBC5_RUMBLE, RAM_FROM_HEADER, false },
     { CARTRIDGE_TYPE_MBC5_RUMBLE_RAM_BATTERY,
-      CARTRIDGE_MAPPER_MBC5, RAM_FROM_HEADER, true }
+      CARTRIDGE_MAPPER_MBC5_RUMBLE, RAM_FROM_HEADER, true }
 };
 
 static size_t cartridge_ram_size_from_header(uint8_t code)
@@ -187,7 +187,8 @@ static const MapperOps *const MAPPER_TABLE[] = {
     [CARTRIDGE_MAPPER_MBC1] = &MAPPER_MBC1,
     [CARTRIDGE_MAPPER_MBC2] = &MAPPER_MBC2,
     [CARTRIDGE_MAPPER_MBC3] = &MAPPER_MBC3,
-    [CARTRIDGE_MAPPER_MBC5] = &MAPPER_MBC5
+    [CARTRIDGE_MAPPER_MBC5] = &MAPPER_MBC5,
+    [CARTRIDGE_MAPPER_MBC5_RUMBLE] = &MAPPER_MBC5_RUMBLE
 };
 
 const MapperOps *cartridge_mapper_ops(CartridgeMapper mapper)
@@ -386,6 +387,19 @@ void cartridge_step(Cartridge *cartridge, CpuCycles cycles)
     if (ops->step != NULL) {
         ops->step(cartridge, cycles);
     }
+}
+
+bool cartridge_has_rumble(const Cartridge *cartridge)
+{
+    return cartridge != NULL &&
+           cartridge_mapper_ops(cartridge->mapper)->take_rumble != NULL;
+}
+
+uint16_t cartridge_take_rumble(Cartridge *cartridge)
+{
+    return cartridge_has_rumble(cartridge)
+        ? cartridge_mapper_ops(cartridge->mapper)->take_rumble(cartridge)
+        : 0;
 }
 
 uint8_t cartridge_read_ram(
