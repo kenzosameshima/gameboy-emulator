@@ -20,6 +20,9 @@
 *.sav.tmp
 *.sav.bak
 
+# What the printer leaves next to ROMs.
+/roms/*-print-*.png
+
 # Save states.
 *.state
 *.state.tmp

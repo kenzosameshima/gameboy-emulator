@@ -110,10 +110,15 @@ ifeq ($(OS),Windows_NT)
 LINK_LIBS = -lws2_32
 endif
 
+# The printer at the end of the link cable and its files, also without SDL.
+PRINTER_OBJ = $(BUILD)/frontend/printer.o $(BUILD)/frontend/prints.o \
+	      $(BUILD)/tools/png_write.o
+
 # The front-end tests require SDL headers and linking.
 SDL_TEST_SRC = tests/test_sdl_audio.c tests/test_sdl_input.c \
 	       tests/test_sdl_state.c tests/test_sdl_model.c \
-	       tests/test_sdl_link.c tests/test_sdl_rumble.c
+	       tests/test_sdl_link.c tests/test_sdl_rumble.c \
+	       tests/test_sdl_printer.c
 TEST_SRC = $(filter-out $(SDL_TEST_SRC),$(wildcard tests/test_*.c))
 ifneq ($(SDL_LIBS),)
 TEST_SRC += $(SDL_TEST_SRC)
@@ -124,7 +129,7 @@ ALL_OBJ = $(CORE_OBJ) \
 	      $(BUILD)/src/main.o \
 	      $(BUILD)/tools/rom_test.o \
 	      $(BUILD)/tools/frame_dump.o 	      $(BUILD)/tools/screen_test.o 	      $(BUILD)/tools/png_read.o \
-	      $(BUILD)/frontend/sdl_main.o $(LINK_OBJ) \
+	      $(BUILD)/frontend/sdl_main.o $(LINK_OBJ) $(PRINTER_OBJ) \
 	      $(TEST_SRC:%.c=$(BUILD)/%.o)
 
 # Test ROMs that run headless and report through the serial port.
@@ -154,7 +159,7 @@ $(ROM_TEST): $(BUILD)/tools/rom_test.o $(CORE_LIB) $(WIN_RES)
 	$(CC) $(LDFLAGS) $^ -o $@
 
 
-$(FRAME_DUMP): $(BUILD)/tools/frame_dump.o $(CORE_LIB) $(WIN_RES)
+$(FRAME_DUMP): $(BUILD)/tools/frame_dump.o $(BUILD)/tools/png_write.o $(CORE_LIB) $(WIN_RES)
 	$(CC) $(LDFLAGS) $^ -o $@
 
 
@@ -165,7 +170,7 @@ $(SCREEN_TEST): $(BUILD)/tools/screen_test.o $(BUILD)/tools/png_read.o $(CORE_LI
 $(SDL_TEST_SRC:%.c=$(BUILD)/%.o): CPPFLAGS += $(SDL_CFLAGS)
 # On Windows SDL links GUI programs, whose failed assert() opens a box and
 # waits for a click. The tests are console programs, which print it and stop.
-$(SDL_TEST_SRC:%.c=$(BUILD)/%$(EXE)): $(BUILD)/%$(EXE): $(BUILD)/%.o $(LINK_OBJ) $(CORE_LIB) $(WIN_RES)
+$(SDL_TEST_SRC:%.c=$(BUILD)/%$(EXE)): $(BUILD)/%$(EXE): $(BUILD)/%.o $(LINK_OBJ) $(PRINTER_OBJ) $(CORE_LIB) $(WIN_RES)
 	$(CC) $(LDFLAGS) $^ $(filter-out -mwindows,$(SDL_LIBS)) $(LINK_LIBS) -o $@
 
 # This one runs two copies of the program.
@@ -174,11 +179,18 @@ $(BUILD)/tests/test_sdl_link$(EXE): | $(SDL_FRONTEND)
 $(BUILD)/tests/test_link$(EXE): $(BUILD)/tests/test_link.o $(LINK_OBJ) $(CORE_LIB) $(WIN_RES)
 	$(CC) $(LDFLAGS) $^ $(LINK_LIBS) -o $@
 
+# More objects for some tests; the rule for all of them links what it is given.
+$(BUILD)/tests/test_frame_dump$(EXE): $(BUILD)/tools/png_write.o
+$(BUILD)/tests/test_printer$(EXE): $(BUILD)/frontend/printer.o
+$(BUILD)/tests/test_emulator_printer$(EXE): $(BUILD)/frontend/printer.o
+$(BUILD)/tests/test_prints$(EXE): $(PRINTER_OBJ) $(BUILD)/tools/png_read.o
+$(BUILD)/tests/test_sdl_printer$(EXE): $(BUILD)/tools/png_read.o
+
 # SDL include flags apply to the front end only.
 $(BUILD)/frontend/sdl_main.o: CPPFLAGS += $(SDL_CFLAGS)
 
 
-$(SDL_FRONTEND): $(BUILD)/frontend/sdl_main.o $(LINK_OBJ) $(CORE_LIB) $(WIN_RES)
+$(SDL_FRONTEND): $(BUILD)/frontend/sdl_main.o $(LINK_OBJ) $(PRINTER_OBJ) $(CORE_LIB) $(WIN_RES)
 	$(CC) $(LDFLAGS) $^ $(SDL_LIBS) $(LINK_LIBS) -o $@
 
 

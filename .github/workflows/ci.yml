@@ -65,6 +65,9 @@ jobs:
       - name: Front-end link cable test
         run: make -j"$(nproc)" build/tests/test_sdl_link && build/tests/test_sdl_link
 
+      - name: Front-end printer test
+        run: make -j"$(nproc)" build/tests/test_sdl_printer && build/tests/test_sdl_printer
+
   # Windows with MSYS2's UCRT64 toolchain, as the README describes it. The code
   # for Windows (Winsock, UTF-8 paths, replacing a file) is built and run only
   # here. The runner image has MSYS2 but not on the PATH.
