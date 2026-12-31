@@ -1,6 +1,9 @@
 /* getaddrinfo() and the rest of POSIX, which -std=c23 leaves out. */
 #ifndef _WIN32
 #define _POSIX_C_SOURCE 200809L
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE
+#endif
 #endif
 
 #include "link.h"
@@ -199,15 +202,18 @@ enum {
     PROMISE_STEP = 512,
     /* What the longest usual step runs past the time it was meant to end at. */
     STEP_CYCLES = 24,
+    /* A CGB general-purpose VRAM DMA of 2 KiB takes about 4124 T-cycles. */
+    LONGEST_STEP = 4128,
     /* As emulator_run_frame() has it while the LCD is off. */
     FRAME_CYCLES = 70224,
 
     SIGN_OF_LIFE_MS = 1000,
     /* Read in one go at most, so that a flood cannot hold the caller. */
     MESSAGES_AT_ONCE = 64,
-    /* Changes of light on their way: a partner can be a promise ahead, and
-     * each is seen a promise late. A store takes at least 4 T-cycles. */
-    LIGHTS = 2 * LOOKAHEAD / 4 + STEP_CYCLES
+    /* Changes of light on their way: a partner can be a promise ahead, a
+     * receiver can overshoot by a VRAM DMA, and each change is seen a promise
+     * late. A store takes at least 4 T-cycles. */
+    LIGHTS = (2 * LOOKAHEAD + LONGEST_STEP) / 4 + STEP_CYCLES
 };
 
 /* Times beyond this are nonsense: the game would have run for 34,000 years. */
@@ -430,6 +436,7 @@ static bool handle_message(Link *link, const uint8_t *data)
 
         case LINK_MESSAGE_LIGHT:
             if (link->kind != LINK_INFRARED || message.byte > 1 ||
+                message.time > link->promised + LONGEST_STEP ||
                 link->light_count == LIGHTS) {
                 return false;
             }
@@ -471,13 +478,13 @@ static void receive_messages(Link *link)
             return;
         }
 
-        link->heard_at = link->clock();
         link->received_size += (size_t)size;
 
         if (link->received_size < sizeof(link->received)) {
             continue;
         }
 
+        link->heard_at = link->clock();
         link->received_size = 0;
 
         if (!handle_message(link, link->received)) {
@@ -491,6 +498,11 @@ static void receive_messages(Link *link)
  * the next. */
 static bool prepare(Socket socket)
 {
+#if !defined(_WIN32) && !defined(MSG_NOSIGNAL) && defined(SO_NOSIGPIPE)
+    if (!set_flag(socket, SOL_SOCKET, SO_NOSIGPIPE)) {
+        return false;
+    }
+#endif
     return set_non_blocking(socket) &&
            set_flag(socket, IPPROTO_TCP, TCP_NODELAY);
 }
@@ -818,7 +830,13 @@ bool link_run_frame(Link *link, uint32_t wait_ms, EmulatorStatus *status)
         }
 
         if (link->connection == CONNECTION_UP) {
-            wait_for(link->partner, false, wait_ms - waited);
+            uint32_t wait = wait_ms - waited;
+
+            if (wait > SIGN_OF_LIFE_MS) {
+                wait = SIGN_OF_LIFE_MS;
+            }
+
+            wait_for(link->partner, false, wait);
         }
     }
 
