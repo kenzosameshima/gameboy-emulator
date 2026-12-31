@@ -17,14 +17,18 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 typedef SOCKET Socket;
+#define TEST_NO_SOCKET INVALID_SOCKET
 #define close_socket closesocket
 #else
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <sys/select.h>
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
 typedef int Socket;
+#define TEST_NO_SOCKET (-1)
 #define close_socket close
 #endif
 
@@ -92,7 +96,7 @@ static Emulator *boot_idle(void)
 static Link *open_link(LinkRole role, const char *address, Emulator *emulator)
 {
     char error[256] = "";
-    Link *link = link_open(role, address, emulator, test_clock, error,
+    Link *link = link_open(LINK_CABLE, role, address, emulator, test_clock, error,
                            sizeof(error));
 
     if (link == NULL) {
@@ -131,6 +135,159 @@ static void settle(Link *a, Link *b)
         link_idle(b);
         assert(real_ms() - start < 5000);
     }
+}
+
+/* Short pulses of light, faster than any network: each one arrives. */
+static void test_infrared(void)
+{
+    static uint8_t rom[LINK_ROM_SIZE];
+    static const uint8_t sender[] = {
+        0x3E, 0x0E, 0xEA, 0x00, 0x00,       /* the infrared port */
+        0x21, 0x00, 0xA0, 0x11, 0x00, 0x00, /* HL its address, DE counts */
+        0x36, 0x01, 0x13,                   /* on */
+        0x06, 0x0C, 0x05, 0x20, 0xFD,       /* about 200 T-cycles */
+        0x36, 0x00, 0x13,                   /* off */
+        0x06, 0x0C, 0x05, 0x20, 0xFD,
+        0x18, 0xEE
+    };
+    static const uint8_t receiver[] = {
+        0x3E, 0x0E, 0xEA, 0x00, 0x00,
+        0x21, 0x00, 0xA0, 0x11, 0x00, 0x00,
+        0x06, 0xC0,                         /* B what it saw last: dark */
+        0x7E, 0xB8, 0x28, 0xFC,             /* until that changes */
+        0x47, 0x13, 0x18, 0xF8              /* DE counts */
+    };
+
+    rom[0x0100] = 0xC3;                     /* JP 0150 */
+    rom[0x0101] = 0x50;
+    rom[0x0102] = 0x01;
+    rom[0x0147] = 0xFF;                     /* HuC1 */
+    memcpy(rom + 0x0150, receiver, sizeof(receiver));
+    Emulator *b = boot_rom(rom, EMULATOR_MODEL_DMG);
+
+    memcpy(rom + 0x0150, sender, sizeof(sender));
+    Emulator *a = boot_rom(rom, EMULATOR_MODEL_DMG);
+
+    char error[256] = "";
+    char address[32];
+    Link *listener = link_open(LINK_INFRARED, LINK_LISTEN, "0", a, test_clock,
+                               error, sizeof(error));
+
+    assert(listener != NULL);
+    snprintf(address, sizeof(address), "127.0.0.1:%u", link_port(listener));
+
+    Link *caller = link_open(LINK_INFRARED, LINK_CONNECT, address, b,
+                             test_clock, error, sizeof(error));
+
+    assert(caller != NULL);
+    settle(listener, caller);
+
+    unsigned a_frames = 0;
+    unsigned b_frames = 0;
+    uint32_t start = real_ms();
+
+    while (a_frames < 10 || b_frames < 10) {
+        a_frames += a_frames < 10 && step_frame(listener, 1);
+        b_frames += b_frames < 10 && step_frame(caller, 1);
+        assert(real_ms() - start < 20000);
+    }
+
+    unsigned sent = (unsigned)(a->cpu.registers.d << 8 | a->cpu.registers.e);
+    unsigned seen = (unsigned)(b->cpu.registers.d << 8 | b->cpu.registers.e);
+
+    /* The last ones are on their way: 1920 T-cycles, and as much again that
+     * the two can be apart. */
+    assert(sent > 2500);
+    assert(seen <= sent && sent - seen < 25);
+
+    /* A partner that goes takes its light along. */
+    link_close(listener);
+    emulator_set_infrared_light(b, true);
+    link_idle(caller);
+    assert(!link_is_up(caller));
+    assert(cartridge_read_ram(&b->cartridge, 0xA000) == 0xC0);
+
+    link_close(caller);
+    emulator_destroy(a);
+    emulator_destroy(b);
+}
+
+/* Double-speed light toggles every 4 T-cycles while the receiver runs 2 KiB
+ * VRAM DMAs must fit in the light ring without dropping the link. */
+static void test_infrared_gdma(void)
+{
+    uint8_t rom[0x8000];
+
+    memset(rom, 0, sizeof(rom));
+    rom[0x0100] = 0xC3;
+    rom[0x0101] = 0x50;
+    rom[0x0102] = 0x01;
+    rom[0x0143] = 0x80;                     /* CGB */
+    rom[0x0147] = 0xFF;                     /* HuC1 */
+
+    uint8_t *p = rom + 0x0150;
+    static const uint8_t sender_head[] = {
+        0x3E, 0x01, 0xE0, 0x4D, 0x10, 0x00, 0x00,
+        0x3E, 0x0E, 0xEA, 0x00, 0x00,
+        0x21, 0x00, 0xA0,
+        0x3E, 0x01,
+        0x06, 0x00
+    };
+
+    memcpy(p, sender_head, sizeof(sender_head));
+    p += sizeof(sender_head);
+    for (unsigned i = 0; i < 64; i++) {
+        *p++ = 0x77;                        /* LD (HL), A */
+        *p++ = 0x70;                        /* LD (HL), B */
+    }
+    *p++ = 0xC3;
+    *p++ = 0x63;
+    *p++ = 0x01;
+    Emulator *a = boot_rom(rom, EMULATOR_MODEL_CGB);
+
+    memset(rom + 0x0150, 0, 200);
+    static const uint8_t receiver[] = {
+        0x3E, 0x01, 0xE0, 0x4D, 0x10, 0x00, 0x00,
+        0x3E, 0xC0, 0xE0, 0x51,
+        0xAF, 0xE0, 0x52,
+        0x3E, 0x80, 0xE0, 0x53,
+        0xAF, 0xE0, 0x54,
+        0x3E, 0x7F, 0xE0, 0x55,
+        0x18, 0xEC
+    };
+
+    memcpy(rom + 0x0150, receiver, sizeof(receiver));
+    Emulator *b = boot_rom(rom, EMULATOR_MODEL_CGB);
+
+    char error[256] = "";
+    char address[32];
+    Link *listener = link_open(LINK_INFRARED, LINK_LISTEN, "0", a, test_clock,
+                               error, sizeof(error));
+
+    assert(listener != NULL);
+    snprintf(address, sizeof(address), "127.0.0.1:%u", link_port(listener));
+
+    Link *caller = link_open(LINK_INFRARED, LINK_CONNECT, address, b,
+                             test_clock, error, sizeof(error));
+
+    assert(caller != NULL);
+    settle(listener, caller);
+
+    unsigned a_frames = 0;
+    unsigned b_frames = 0;
+    uint32_t start = real_ms();
+
+    while (a_frames < 10 || b_frames < 10) {
+        a_frames += a_frames < 10 && step_frame(listener, 1);
+        b_frames += b_frames < 10 && step_frame(caller, 1);
+        assert(link_is_up(listener) && link_is_up(caller));
+        assert(real_ms() - start < 20000);
+    }
+
+    link_close(caller);
+    link_close(listener);
+    emulator_destroy(a);
+    emulator_destroy(b);
 }
 
 /* Both games swap their bytes and get them right, on every kind of clock. The
@@ -409,13 +566,18 @@ static Message message(uint8_t type, uint8_t byte, uint64_t time)
 }
 
 /* From the side that connects. */
-static Message hello(void)
+static Message hello_kind(LinkKind kind)
 {
     Message out = message(LINK_MESSAGE_HELLO, LINK_VERSION, 2);
 
-    memcpy(out.bytes + 2, "GBLINK", 6);
+    memcpy(out.bytes + 2, kind == LINK_INFRARED ? "GBLITE" : "GBLINK", 6);
 
     return out;
+}
+
+static Message hello(void)
+{
+    return hello_kind(LINK_CABLE);
 }
 
 static Socket dial(const Link *listener)
@@ -423,6 +585,17 @@ static Socket dial(const Link *listener)
     struct sockaddr_in address = { .sin_family = AF_INET };
     Socket raw = socket(AF_INET, SOCK_STREAM, 0);
 
+    assert(raw != TEST_NO_SOCKET);
+#ifdef _WIN32
+    BOOL on = TRUE;
+
+    assert(setsockopt(raw, IPPROTO_TCP, TCP_NODELAY, (const char *)&on,
+                      sizeof(on)) == 0);
+#else
+    int on = 1;
+
+    assert(setsockopt(raw, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on)) == 0);
+#endif
     address.sin_port = htons((uint16_t)link_port(listener));
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     assert(connect(raw, (const struct sockaddr *)&address,
@@ -473,14 +646,22 @@ typedef struct Fixture {
     Link *link;
 } Fixture;
 
-static Fixture listen_alone(void)
+static Fixture listen_kind(LinkKind kind)
 {
     Fixture out;
+    char error[256] = "";
 
     out.emulator = boot_idle();
-    out.link = open_link(LINK_LISTEN, "0", out.emulator);
+    out.link = link_open(kind, LINK_LISTEN, "0", out.emulator, test_clock,
+                         error, sizeof(error));
+    assert(out.link != NULL);
 
     return out;
+}
+
+static Fixture listen_alone(void)
+{
+    return listen_kind(LINK_CABLE);
 }
 
 static void discard(Fixture fixture)
@@ -545,6 +726,24 @@ static void test_bad_greetings(void)
     send_message(second, good);
     turns(side.link);
     assert(link_is_up(side.link));
+    close_socket(second);
+    close_socket(raw);
+    turns(side.link);
+
+    /* One byte at a time does not reset the greeting timeout. */
+    raw = dial(side.link);
+    send_raw(raw, good.bytes, 7);
+    turns(side.link);
+    skipped_ms += 2000;
+    turns(side.link);
+    send_raw(raw, good.bytes + 7, 1);
+    turns(side.link);
+    skipped_ms += LINK_GREETING_MS - 2000;
+    turns(side.link);
+    second = dial(side.link);
+    send_message(second, good);
+    turns(side.link);
+    assert(link_is_up(side.link));
 
     /* And a third is turned away while there is a partner. */
     Socket third = dial(side.link);
@@ -561,7 +760,7 @@ static void test_bad_greetings(void)
 }
 
 /* Messages that no partner sends end the connection, and nothing else. */
-static void test_hostile_messages(void)
+static void test_hostile_kind(LinkKind kind)
 {
     const uint64_t much = UINT64_MAX;
     Message padded = message(LINK_MESSAGE_PROMISE, 0, 5000);
@@ -574,27 +773,30 @@ static void test_hostile_messages(void)
         bool stays;
     } cases[] = {
         { { message(0, 0, 0) }, 1, false },
-        { { message(5, 0, 0) }, 1, false },
+        { { message(6, 0, 0) }, 1, false },
         { { message(0xFF, 0xFF, much) }, 1, false },
         { { padded }, 1, false },
-        { { hello() }, 1, false },
+        { { hello_kind(kind) }, 1, false },
         { { message(LINK_MESSAGE_PROMISE, 1, 5000) }, 1, false },
         { { message(LINK_MESSAGE_PROMISE, 0, much) }, 1, false },
         { { message(LINK_MESSAGE_BYTE, 0, much) }, 1, false },
         { { message(LINK_MESSAGE_ANSWER, 0, 0) }, 1, false },
         { { message(LINK_MESSAGE_BYTE, 1, 900000),
             message(LINK_MESSAGE_BYTE, 2, 900000) }, 2, false },
+        { { message(LINK_MESSAGE_LIGHT, 0, 0) }, 1, kind == LINK_INFRARED },
+        { { message(LINK_MESSAGE_LIGHT, 2, 0) }, 1, false },
+        { { message(LINK_MESSAGE_LIGHT, 1, (uint64_t)1 << 62) }, 1, false },
         /* Strange, but it can be lived with. */
         { { message(LINK_MESSAGE_PROMISE, 0, 5000),
             message(LINK_MESSAGE_PROMISE, 0, 0) }, 2, true },
-        { { message(LINK_MESSAGE_BYTE, 1, 0) }, 1, true }
+        { { message(LINK_MESSAGE_BYTE, 1, 0) }, 1, kind == LINK_CABLE }
     };
 
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-        Fixture side = listen_alone();
+        Fixture side = listen_kind(kind);
         Socket raw = dial(side.link);
 
-        send_message(raw, hello());
+        send_message(raw, hello_kind(kind));
         turns(side.link);
         assert(link_is_up(side.link));
 
@@ -611,10 +813,73 @@ static void test_hostile_messages(void)
     }
 }
 
-/* Random bytes, after a good greeting and without one. */
-static void test_noise(void)
+static void test_hostile_messages(void)
 {
-    Fixture side = listen_alone();
+    test_hostile_kind(LINK_CABLE);
+    test_hostile_kind(LINK_INFRARED);
+}
+
+/* Filling the light ring disconnects; link_machine_changed() restores the
+ * received light. */
+static void test_infrared_checks(void)
+{
+    enum { TEST_LIGHTS = (2 * 1920 + 4128) / 4 + 24 };
+    uint8_t rom[0x8000];
+    char error[256] = "";
+
+    memset(rom, 0, sizeof(rom));
+    rom[0x0100] = 0x18;
+    rom[0x0101] = 0xFE;
+    rom[0x0147] = 0xFF;
+    Emulator *machine = boot_rom(rom, EMULATOR_MODEL_DMG);
+    Link *link = link_open(LINK_INFRARED, LINK_LISTEN, "0", machine,
+                           test_clock, error, sizeof(error));
+
+    assert(link != NULL);
+    Socket raw = dial(link);
+
+    send_message(raw, hello_kind(LINK_INFRARED));
+    turns(link);
+    assert(link_is_up(link));
+
+    /* A received light survives a machine change. */
+    bus_write(&machine->bus, 0x0000, 0x0E);
+    send_message(raw, message(LINK_MESSAGE_PROMISE, 0, 5000));
+    send_message(raw, message(LINK_MESSAGE_LIGHT, 1, 0));
+    turns(link);
+    assert(cartridge_read_ram(&machine->cartridge, 0xA000) == 0xC1);
+    emulator_set_infrared_light(machine, false);
+    assert(cartridge_read_ram(&machine->cartridge, 0xA000) == 0xC0);
+    link_machine_changed(link);
+    assert(cartridge_read_ram(&machine->cartridge, 0xA000) == 0xC1);
+    close_socket(raw);
+    turns(link);
+
+    /* Overflowing the ring drops the connection. */
+    raw = dial(link);
+    send_message(raw, hello_kind(LINK_INFRARED));
+    while (!link_is_up(link)) {
+        link_idle(link);
+    }
+    for (unsigned i = 0; i < TEST_LIGHTS + 1; i++) {
+        send_message(raw, message(LINK_MESSAGE_LIGHT, (uint8_t)(i & 1), 1000));
+        if (i % 32 == 31) {
+            link_idle(link);
+        }
+    }
+    for (unsigned i = 0; i < 64 && link_is_up(link); i++) {
+        link_idle(link);
+    }
+    assert(!link_is_up(link));
+    close_socket(raw);
+    link_close(link);
+    emulator_destroy(machine);
+}
+
+/* Random bytes, after a good greeting and without one. */
+static void test_noise_kind(LinkKind kind)
+{
+    Fixture side = listen_kind(kind);
     uint32_t seed = 12345;
 
     for (unsigned round = 0; round < 200; round++) {
@@ -626,8 +891,8 @@ static void test_noise(void)
             noise[i] = (uint8_t)(seed >> 24);
         }
         if (round % 2 != 0) {
-            send_message(raw, hello());
-            noise[0] = (uint8_t)(1 + noise[0] % 4);
+            send_message(raw, hello_kind(kind));
+            noise[0] = (uint8_t)(1 + noise[0] % 5);
             memset(noise + 2, 0, 6);
             noise[15] = 0;
         }
@@ -640,6 +905,12 @@ static void test_noise(void)
     turns(side.link);
     assert(!link_is_up(side.link));
     discard(side);
+}
+
+static void test_noise(void)
+{
+    test_noise_kind(LINK_CABLE);
+    test_noise_kind(LINK_INFRARED);
 }
 
 /* The other side plays by hand: the answer is the byte that waits, at the time
@@ -745,6 +1016,57 @@ static void test_silent_partner(void)
     discard(side);
 }
 
+/* A long wait still sends signs of life along the way. */
+static void test_keepalive_during_wait(void)
+{
+    Fixture side = listen_alone();
+    Socket raw = dial(side.link);
+
+    send_message(raw, hello());
+    turns(side.link);
+    assert(link_is_up(side.link));
+    receive_message(raw);               /* HELLO */
+
+    /* Drain the promises sent while reaching the limit. */
+    for (;;) {
+        fd_set set;
+        struct timeval timeout = { 0 };
+
+        FD_ZERO(&set);
+        FD_SET(raw, &set);
+        if (select((int)raw + 1, &set, NULL, NULL, &timeout) <= 0) {
+            break;
+        }
+        (void)receive_message(raw);
+    }
+
+    assert(!step_frame(side.link, 2300));
+    assert(link_is_up(side.link));
+
+    unsigned promises = 0;
+
+    for (unsigned i = 0; i < 8; i++) {
+        fd_set set;
+        struct timeval timeout = { 0 };
+
+        FD_ZERO(&set);
+        FD_SET(raw, &set);
+        if (select((int)raw + 1, &set, NULL, NULL, &timeout) <= 0) {
+            break;
+        }
+
+        Message in = receive_message(raw);
+
+        if (in.bytes[0] == LINK_MESSAGE_PROMISE) {
+            promises++;
+        }
+    }
+    assert(promises >= 2);
+
+    close_socket(raw);
+    discard(side);
+}
+
 /* A partner that floods, or feeds one T-cycle at a time, cannot keep a call. */
 static void test_calls_stay_short(void)
 {
@@ -779,15 +1101,15 @@ static void test_addresses(void)
 
     for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
         error[0] = '\0';
-        assert(link_open(LINK_LISTEN, bad[i], emulator, test_clock, error,
+        assert(link_open(LINK_CABLE, LINK_LISTEN, bad[i], emulator, test_clock, error,
                          sizeof(error)) == NULL);
         assert(error[0] != '\0');
     }
 
     /* A name is no address to listen on, and nobody connects to port 0. */
-    assert(link_open(LINK_LISTEN, "localhost:0", emulator, test_clock, error,
+    assert(link_open(LINK_CABLE, LINK_LISTEN, "localhost:0", emulator, test_clock, error,
                      sizeof(error)) == NULL);
-    assert(link_open(LINK_CONNECT, "0", emulator, test_clock, error,
+    assert(link_open(LINK_CABLE, LINK_CONNECT, "0", emulator, test_clock, error,
                      sizeof(error)) == NULL);
 
     Link *first = open_link(LINK_LISTEN, "127.0.0.1:0", emulator);
@@ -796,7 +1118,7 @@ static void test_addresses(void)
     assert(link_port(first) != 0);
     snprintf(taken, sizeof(taken), "%u", link_port(first));
     error[0] = '\0';
-    assert(link_open(LINK_LISTEN, taken, emulator, test_clock, error,
+    assert(link_open(LINK_CABLE, LINK_LISTEN, taken, emulator, test_clock, error,
                      sizeof(error)) == NULL);
     assert(error[0] != '\0');
     link_close(first);
@@ -808,15 +1130,19 @@ int main(void)
 {
     test_addresses();
     test_games();
+    test_infrared();
+    test_infrared_gdma();
     test_transfer_ends_together();
     test_both_internal_clocks();
     test_pause_and_return();
     test_state_loaded_while_linked();
     test_bad_greetings();
     test_hostile_messages();
+    test_infrared_checks();
     test_noise();
     test_protocol_by_hand();
     test_silent_partner();
+    test_keepalive_during_wait();
     test_calls_stay_short();
 
     printf("Link tests passed!\n");

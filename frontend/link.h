@@ -8,8 +8,9 @@
 #include <emulator.h>
 
 /*
- * A link cable between two copies of the front end, over TCP. One copy listens
- * and the other connects; after that they are equal. Knows nothing of SDL.
+ * A link cable between two copies of the front end, over TCP, or the light
+ * between the infrared ports of two HuC1 cartridges. One copy listens and the
+ * other connects; after that they are equal. Knows nothing of SDL.
  *
  * Keeping the consoles together
  *
@@ -35,6 +36,11 @@
  * once and sets its count back to that end, so the time a game leaves the other
  * to get ready is never shorter than it was meant to be.
  *
+ * Light has no such warning: a cartridge can switch it at any time. Each change
+ * is sent with its time and seen 1920 T-cycles after it, which is as far as the
+ * promise lets the other console go. So it is never late, and pulses keep their
+ * length and distance, to within an instruction.
+ *
  * All of this waits for the network in link_run_frame(), for as long as it is
  * told to at most, and then gives control back in the middle of the frame. While
  * nobody is linked, and after a partner is lost, the console runs as with no
@@ -45,6 +51,11 @@
  * seconds.
  */
 typedef struct Link Link;
+
+typedef enum LinkKind {
+    LINK_CABLE,
+    LINK_INFRARED
+} LinkKind;
 
 typedef enum LinkRole {
     LINK_LISTEN,
@@ -61,10 +72,12 @@ enum {
 
 /* The kinds of message, in their first byte. */
 enum {
-    LINK_MESSAGE_HELLO = 1,     /* version; "GBLINK"; the sender's role + 1 */
+    LINK_MESSAGE_HELLO = 1,     /* version; "GBLINK" or, for
+                                 * infrared, "GBLITE"; the sender's role + 1 */
     LINK_MESSAGE_PROMISE = 2,   /* no transfer ends before this time */
     LINK_MESSAGE_BYTE = 3,      /* a byte; the time its transfer ends at */
-    LINK_MESSAGE_ANSWER = 4     /* the byte that goes back */
+    LINK_MESSAGE_ANSWER = 4,    /* the byte that goes back */
+    LINK_MESSAGE_LIGHT = 5      /* 1 on or 0 off; when it was switched */
 };
 
 /* A clock in milliseconds that may wrap, as SDL_GetTicks(). */
@@ -72,7 +85,7 @@ typedef uint32_t (*LinkClockFn)(void);
 
 /*
  * Puts the cable into `emulator`, whose serial output and link callbacks it
- * takes until link_close(). `address` is "PORT" or "HOST:PORT", with the host
+ * takes until link_close(). Infrared leaves the serial port alone. `address` is "PORT" or "HOST:PORT", with the host
  * 127.0.0.1 if it is left out. LINK_LISTEN wants a numeric host, and takes port
  * 0 for any free one. The host name is looked up here; all else is done later,
  * and nothing below waits for it.
@@ -81,6 +94,7 @@ typedef uint32_t (*LinkClockFn)(void);
  * not there yet is no error: LINK_CONNECT keeps trying.
  */
 Link *link_open(
+    LinkKind kind,
     LinkRole role,
     const char *address,
     Emulator *emulator,

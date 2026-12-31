@@ -6,6 +6,8 @@
  * Usage: gameboy-sdl [<rom>] [--scale N] [--gray] [--frames N] [--no-save]
  *                    [--mute] [--model auto|dmg|cgb] [--palette NAME]
  *                    [--link-listen [ADDRESS:]PORT | --link-connect [HOST:]PORT |
+ *                     --infrared-listen [ADDRESS:]PORT |
+ *                     --infrared-connect [HOST:]PORT |
  *                     --printer]
  *
  * Without a ROM the window waits for one: drop a ROM file on it. A ROM
@@ -30,6 +32,9 @@
  *               this computer can connect, unless ADDRESS is another one's own
  *   --link-connect [HOST:]PORT
  *               the other end of the cable; HOST is this computer if left out
+ *   --infrared-listen [ADDRESS:]PORT, --infrared-connect [HOST:]PORT
+ *               the same for the infrared ports of two HuC1 cartridges, instead
+ *               of a cable
  *   --printer   a Game Boy Printer at the end of the link cable, instead of
  *               another console; prints are saved as PNG files next to the ROM
  *
@@ -636,6 +641,18 @@ static int parse_count(const char *text, unsigned long *value)
     return 1;
 }
 
+/* What the options call it, and what the user is told. */
+static const struct {
+    const char *listen;
+    const char *connect;
+    const char *name;
+} link_kinds[] = {
+    [LINK_CABLE] = { "--link-listen", "--link-connect", "Link cable" },
+    [LINK_INFRARED] = {
+        "--infrared-listen", "--infrared-connect", "Infrared"
+    }
+};
+
 typedef struct Options {
     const char *rom;
     unsigned long scale;
@@ -645,10 +662,27 @@ typedef struct Options {
     int audio;              /* play sound */
     EmulatorModel model;
     uint8_t boot_buttons;   /* held while a game boots, for its colours */
+    LinkKind link_kind;
     LinkRole link_role;
-    const char *link_address;   /* NULL for no link cable */
+    const char *link_address;   /* NULL for no link */
     bool printer;               /* there is one instead */
 } Options;
+
+/* Whether `name` is an option for a link, and which. */
+static bool find_link(const char *name, Options *options)
+{
+    for (size_t i = 0; i < SDL_arraysize(link_kinds); i++) {
+        bool listens = strcmp(name, link_kinds[i].listen) == 0;
+
+        if (listens || strcmp(name, link_kinds[i].connect) == 0) {
+            options->link_kind = (LinkKind)i;
+            options->link_role = listens ? LINK_LISTEN : LINK_CONNECT;
+            return true;
+        }
+    }
+
+    return false;
+}
 
 static int parse_options(int argc, char **argv, Options *options)
 {
@@ -660,6 +694,7 @@ static int parse_options(int argc, char **argv, Options *options)
     options->audio = 1;
     options->model = EMULATOR_MODEL_AUTO;
     options->boot_buttons = 0;
+    options->link_kind = LINK_CABLE;
     options->link_role = LINK_LISTEN;
     options->link_address = NULL;
     options->printer = false;
@@ -689,11 +724,8 @@ static int parse_options(int argc, char **argv, Options *options)
             if (!boot_buttons_from_name(argv[++i], &options->boot_buttons)) {
                 return 0;
             }
-        } else if ((strcmp(argv[i], "--link-listen") == 0 ||
-                    strcmp(argv[i], "--link-connect") == 0) &&
-                   i + 1 < argc && options->link_address == NULL) {
-            options->link_role = strcmp(argv[i], "--link-listen") == 0
-                ? LINK_LISTEN : LINK_CONNECT;
+        } else if (i + 1 < argc && options->link_address == NULL &&
+                   find_link(argv[i], options)) {
             options->link_address = argv[++i];
         } else if (strcmp(argv[i], "--printer") == 0) {
             options->printer = true;
@@ -1135,12 +1167,13 @@ static void show_paused(SDL_Window *window, SDL_AudioDeviceID device,
 }
 
 /* Shows in the title that a partner has come or gone, if one has. */
-static void show_link(SDL_Window *window, const Link *link, bool *shown)
+static void show_link(SDL_Window *window, const Link *link, LinkKind kind,
+                      bool *shown)
 {
     bool up = link != NULL && link_is_up(link);
 
     if (up != *shown) {
-        fprintf(stderr, "Link cable: %s\n",
+        fprintf(stderr, "%s: %s\n", link_kinds[kind].name,
                 up ? "connected" : "the other side is gone");
         mark_title(window, LINKED_MARK, up);
         *shown = up;
@@ -1554,7 +1587,7 @@ static int run(
             if (paused) {
                 link_idle(link);
             }
-            show_link(window, link, &shown_linked);
+            show_link(window, link, options->link_kind, &shown_linked);
         }
 
         if (game->printer != NULL) {
@@ -1668,6 +1701,8 @@ int main(int argc, char **argv)
                "[--no-save] [--mute] [--model auto|dmg|cgb] "
                "[--palette auto|up|down|left|right[+a|+b]] "
                "[--link-listen [ADDRESS:]PORT | --link-connect [HOST:]PORT | "
+               "--infrared-listen [ADDRESS:]PORT | "
+               "--infrared-connect [HOST:]PORT | "
                "--printer]",
                argv[0]);
         return 1;
@@ -1715,17 +1750,17 @@ int main(int argc, char **argv)
     if (options.link_address != NULL) {
         char error[256];
 
-        link = link_open(options.link_role, options.link_address, emulator,
-                         SDL_GetTicks, error, sizeof(error));
+        link = link_open(options.link_kind, options.link_role,
+                         options.link_address, emulator, SDL_GetTicks, error, sizeof(error));
 
         if (link == NULL) {
-            report(NULL, "No link cable: %s", error);
+            report(NULL, "%s: %s", link_kinds[options.link_kind].name, error);
             SDL_Quit();
             emulator_destroy(emulator);
             return 1;
         }
 
-        fprintf(stderr, "Link cable: %s port %u\n",
+        fprintf(stderr, "%s: %s port %u\n", link_kinds[options.link_kind].name,
                 options.link_role == LINK_LISTEN ? "listening on"
                                                  : "connecting to",
                 link_port(link));
