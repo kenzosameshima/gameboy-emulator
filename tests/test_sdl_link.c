@@ -126,8 +126,8 @@ static void play(const Step *steps, size_t count, unsigned long frames,
     assert(machine != NULL);
     assert(load_game(machine, &game, options.rom, &options, NULL));
 
-    Link *link = link_open(LINK_LISTEN, "0", machine, SDL_GetTicks, error,
-                           sizeof(error));
+    Link *link = link_open(LINK_CABLE, LINK_LISTEN, "0", machine,
+                           SDL_GetTicks, error, sizeof(error));
     assert(link != NULL);
 
     int raw = -1;

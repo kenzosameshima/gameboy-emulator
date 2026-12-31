@@ -204,13 +204,19 @@ enum {
 
     SIGN_OF_LIFE_MS = 1000,
     /* Read in one go at most, so that a flood cannot hold the caller. */
-    MESSAGES_AT_ONCE = 64
+    MESSAGES_AT_ONCE = 64,
+    /* Changes of light on their way: a partner can be a promise ahead, and
+     * each is seen a promise late. A store takes at least 4 T-cycles. */
+    LIGHTS = 2 * LOOKAHEAD / 4 + STEP_CYCLES
 };
 
 /* Times beyond this are nonsense: the game would have run for 34,000 years. */
 #define LAST_TIME ((uint64_t)1 << 62)
 
-static const char MAGIC[6] = { 'G', 'B', 'L', 'I', 'N', 'K' };
+static const char MAGIC[][6] = {
+    [LINK_CABLE] = { 'G', 'B', 'L', 'I', 'N', 'K' },
+    [LINK_INFRARED] = { 'G', 'B', 'L', 'I', 'T', 'E' }
+};
 
 typedef enum Connection {
     CONNECTION_NONE,
@@ -226,6 +232,7 @@ typedef struct Message {
 } Message;
 
 struct Link {
+    LinkKind kind;
     LinkRole role;
     Emulator *emulator;
     LinkClockFn clock;
@@ -260,6 +267,16 @@ struct Link {
     uint8_t pending_byte;
     uint64_t pending_end;
 
+    /* Infrared. */
+    bool light;                 /* what the receiver sees */
+    bool led_sent;              /* what the partner knows */
+    struct {
+        uint64_t time;          /* to be seen at */
+        bool on;
+    } lights[LIGHTS];           /* the partner's changes: a ring */
+    size_t first_light;
+    size_t light_count;
+
     /* The frame that link_run_frame() is in. */
     bool in_frame;
     uint64_t frame;             /* emulator_frame_count() at its start */
@@ -268,6 +285,14 @@ struct Link {
 };
 
 /* ---- The connection ---- */
+
+static void set_light(Link *link, bool on)
+{
+    if (link->kind == LINK_INFRARED) {
+        link->light = on;
+        emulator_set_infrared_light(link->emulator, on);
+    }
+}
 
 /* The console goes on alone. A transfer in progress takes in ones. */
 static void disconnect(Link *link)
@@ -282,6 +307,8 @@ static void disconnect(Link *link)
     link->awaiting = false;
     link->answer_bits = 0;
     link->pending = false;
+    link->light_count = 0;
+    set_light(link, false);
 }
 
 /*
@@ -294,7 +321,7 @@ static void send_message(Link *link, Message message)
     uint8_t data[LINK_MESSAGE_SIZE] = { message.type, message.byte };
 
     if (message.type == LINK_MESSAGE_HELLO) {
-        memcpy(data + 2, MAGIC, sizeof(MAGIC));
+        memcpy(data + 2, MAGIC[link->kind], sizeof(MAGIC[0]));
     }
 
     for (unsigned i = 0; i < 8; i++) {
@@ -338,6 +365,7 @@ static void linked(Link *link)
     link->answer_unwanted = false;
     link->answer_bits = 0;
     link->pending = false;
+    link->led_sent = false;
 }
 
 /*
@@ -346,7 +374,7 @@ static void linked(Link *link)
  */
 static bool handle_message(Link *link, const uint8_t *data)
 {
-    static const uint8_t nothing[sizeof(MAGIC)] = { 0 };
+    static const uint8_t nothing[sizeof(MAGIC[0])] = { 0 };
     Message message = { .type = data[0], .byte = data[1] };
 
     for (unsigned i = 0; i < 8; i++) {
@@ -359,7 +387,7 @@ static bool handle_message(Link *link, const uint8_t *data)
 
         if (message.type != LINK_MESSAGE_HELLO ||
             message.byte != LINK_VERSION ||
-            memcmp(data + 2, MAGIC, sizeof(MAGIC)) != 0 ||
+            memcmp(data + 2, MAGIC[link->kind], sizeof(MAGIC[0])) != 0 ||
             message.time != role_number(other)) {
             return false;
         }
@@ -382,7 +410,7 @@ static bool handle_message(Link *link, const uint8_t *data)
 
         case LINK_MESSAGE_BYTE:
             /* The partner stands still until the last one is answered. */
-            if (link->pending) {
+            if (link->kind != LINK_CABLE || link->pending) {
                 return false;
             }
             link->pending = true;
@@ -398,6 +426,20 @@ static bool handle_message(Link *link, const uint8_t *data)
             link->answer = message.byte;
             link->answer_bits = link->answer_unwanted ? 0 : 8;
             link->answer_unwanted = false;
+            return true;
+
+        case LINK_MESSAGE_LIGHT:
+            if (link->kind != LINK_INFRARED || message.byte > 1 ||
+                link->light_count == LIGHTS) {
+                return false;
+            }
+            {
+                size_t at = (link->first_light + link->light_count) % LIGHTS;
+
+                link->lights[at].time = message.time + LOOKAHEAD;
+                link->lights[at].on = message.byte != 0;
+                link->light_count++;
+            }
             return true;
 
         default:
@@ -673,6 +715,33 @@ static bool frame_is_over(const Link *link)
            link->frame_cycles >= FRAME_CYCLES;
 }
 
+/* The partner's light, as this console gets to it. */
+static void see_light(Link *link)
+{
+    while (link->light_count != 0 &&
+           link->lights[link->first_light].time <= link->now) {
+        set_light(link, link->lights[link->first_light].on);
+        link->first_light = (link->first_light + 1) % LIGHTS;
+        link->light_count--;
+    }
+}
+
+/* Tells the partner if this console's light is not as it knows it. */
+static void send_light(Link *link)
+{
+    bool led = emulator_infrared_led(link->emulator);
+
+    if (link->kind == LINK_INFRARED && link->connection == CONNECTION_UP &&
+        led != link->led_sent) {
+        link->led_sent = led;
+        send_message(link, (Message){
+            .type = LINK_MESSAGE_LIGHT,
+            .byte = led ? 1 : 0,
+            .time = link->now
+        });
+    }
+}
+
 /* Runs until a stop, a transfer that starts, the end of the frame or the time
  * for a new promise. False if the machine cannot run at all. */
 static bool run_machine(Link *link)
@@ -685,6 +754,8 @@ static bool run_machine(Link *link)
     }
 
     while (link->now < stop && !link->started && !frame_is_over(link)) {
+        see_light(link);
+
         uint64_t before = emulator_cycles(emulator);
 
         link->status = emulator_step(emulator);
@@ -693,6 +764,7 @@ static bool run_machine(Link *link)
 
         link->now += passed;
         link->frame_cycles += passed;
+        send_light(link);
 
         /* A locked CPU is all that can go wrong in a machine that runs. */
         if (link->status != EMULATOR_OK && !emulator_is_stalled(emulator)) {
@@ -770,6 +842,7 @@ void link_idle(Link *link)
 
 void link_machine_changed(Link *link)
 {
+    set_light(link, link->light);
     link->started = false;
     link->answer_bits = 0;
     link->answer_unwanted = link->awaiting;
@@ -873,6 +946,7 @@ static bool start_listening(Link *link, char *error, size_t error_size)
 }
 
 Link *link_open(
+    LinkKind kind,
     LinkRole role,
     const char *address,
     Emulator *emulator,
@@ -894,6 +968,7 @@ Link *link_open(
         return NULL;
     }
 
+    link->kind = kind;
     link->role = role;
     link->clock = clock;
     link->listener = NO_SOCKET;
@@ -907,8 +982,10 @@ Link *link_open(
     }
 
     link->emulator = emulator;
-    emulator_set_serial_output(emulator, transfer_started, link);
-    emulator_set_link(emulator, shift_answer, link);
+    if (kind == LINK_CABLE) {
+        emulator_set_serial_output(emulator, transfer_started, link);
+        emulator_set_link(emulator, shift_answer, link);
+    }
 
     return link;
 }
@@ -919,8 +996,10 @@ void link_close(Link *link)
         return;
     }
 
-    emulator_set_serial_output(link->emulator, NULL, NULL);
-    emulator_set_link(link->emulator, NULL, NULL);
+    if (link->kind == LINK_CABLE) {
+        emulator_set_serial_output(link->emulator, NULL, NULL);
+        emulator_set_link(link->emulator, NULL, NULL);
+    }
     disconnect(link);
 
     if (link->listener != NO_SOCKET) {

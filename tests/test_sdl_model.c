@@ -252,6 +252,40 @@ static uint32_t shown(Emulator *emulator, const uint32_t *palette,
     return pixels[0];
 }
 
+static bool parse(char *first, char *second, char *third, Options *options)
+{
+    char program[] = "gameboy-sdl";
+    static char port[] = "5000";     /* options point to it */
+    char *argv[] = { program, first, port, second, third };
+
+    return parse_options(second == NULL ? 3 : third == NULL ? 4 : 5, argv,
+                         options);
+}
+
+/* There is one link at a time, of one kind. */
+static void test_link_options(void)
+{
+    char cable[] = "--link-listen";
+    char listen[] = "--infrared-listen";
+    char connect[] = "--infrared-connect";
+    char printer[] = "--printer";
+    char port[] = "5001";
+    Options options;
+
+    assert(parse(cable, NULL, NULL, &options));
+    assert(options.link_kind == LINK_CABLE);
+    assert(options.link_role == LINK_LISTEN);
+    assert(strcmp(options.link_address, "5000") == 0);
+    assert(parse(listen, NULL, NULL, &options));
+    assert(options.link_kind == LINK_INFRARED);
+    assert(options.link_role == LINK_LISTEN);
+    assert(parse(connect, NULL, NULL, &options));
+    assert(options.link_kind == LINK_INFRARED);
+    assert(options.link_role == LINK_CONNECT);
+    assert(!parse(listen, cable, port, &options));
+    assert(!parse(listen, printer, NULL, &options));
+}
+
 static void test_picture_colors(void)
 {
     static const uint32_t *const palettes[] = { PALETTE_GREEN, PALETTE_GRAY };
@@ -334,6 +368,7 @@ int main(void)
     test_palette_names();
     test_palette_option();
     test_count_options();
+    test_link_options();
 
     assert(remove(ROM) == 0);
     assert(remove(DMG_ROM) == 0);
