@@ -171,13 +171,20 @@ static void test_infrared(void)
     assert(cartridge_read_ram(&cartridge, 0xA000) == NO_LIGHT);
     assert(cartridge_read_ram(&cartridge, 0xBFFF) == NO_LIGHT);
 
-    /* The cartridge's own light is not seen, and is not written to RAM. */
+    cartridge_set_infrared_light(&cartridge, true);
+    assert(cartridge_read_ram(&cartridge, 0xA000) == (NO_LIGHT | 1));
+
+    /* The port's output LED is independent of its input sensor. */
     cartridge_write_ram(&cartridge, 0xA000, 0x01);
-    assert(cartridge_read_ram(&cartridge, 0xA000) == NO_LIGHT);
+    assert(cartridge_infrared_led(&cartridge));
+    assert(cartridge_read_ram(&cartridge, 0xA000) == (NO_LIGHT | 1));
     cartridge_write_ram(&cartridge, 0xA000, 0x00);
+    assert(!cartridge_infrared_led(&cartridge));
+    assert(cartridge_read_ram(&cartridge, 0xA000) == (NO_LIGHT | 1));
 
     cartridge_write(&cartridge, 0x0000, 0x00);
     assert(cartridge_read_ram(&cartridge, 0xA000) == 0x42);
+    cartridge_set_infrared_light(&cartridge, false);
     cartridge_destroy(&cartridge);
 
     /* The port is there without RAM too. */

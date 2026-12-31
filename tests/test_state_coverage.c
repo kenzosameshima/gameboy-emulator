@@ -8,7 +8,8 @@
  * below as left out on purpose, so a field added to any component fails this
  * test until it is saved or listed.
  *
- * It needs __builtin_clear_padding(), which GCC has and Clang (21) does not.
+ * It needs GCC 14 or newer for __builtin_clear_padding() (GCC 13 leaves some
+ * struct padding uncleared, and Clang 21 lacks the builtin).
  */
 
 #include <assert.h>
@@ -21,9 +22,11 @@
 #include "../src/emulator_internal.h"
 #include "test_util.h"
 
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 14
 #ifdef __has_builtin
 #if __has_builtin(__builtin_clear_padding)
 #define CAN_FIND_PADDING
+#endif
 #endif
 #endif
 
@@ -109,6 +112,7 @@ static const Field left_out[] = {
 
 static const Field mbc1_left_out = FIELD(cartridge.state.mbc1.multicart);
 static const Field mbc3_left_out = FIELD(cartridge.state.mbc3.has_clock);
+static const Field huc1_left_out = FIELD(cartridge.state.huc1.infrared_light);
 
 /* Only rumble cartridges have a motor. What was measured of it is the
  * host's, which a load starts over. */
@@ -214,6 +218,8 @@ static void find_fields(CartridgeMapper mapper)
     } else if (mapper == CARTRIDGE_MAPPER_MBC5_RUMBLE) {
         leave_out(&rumble_left_out[0]);
         leave_out(&rumble_left_out[1]);
+    } else if (mapper == CARTRIDGE_MAPPER_HUC1) {
+        leave_out(&huc1_left_out);
     }
 }
 

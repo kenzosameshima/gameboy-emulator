@@ -325,6 +325,25 @@ static void test_png_bytes(void)
     free(png);
 }
 
+static void test_png_zero_length_idats(void)
+{
+    static const uint8_t bytes[] = {
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+        0x00, 0x00, 0x00, 0x00, 'I', 'D', 'A', 'T', 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 'I', 'D', 'A', 'T', 0x00, 0x00, 0x00, 0x00
+    };
+    const char *path = PREFIX "empty-idat.png";
+    uint8_t *rgb = NULL;
+    unsigned width = 0;
+    unsigned height = 0;
+
+    static_assert(sizeof(bytes) == 32, "expected 32-byte PNG");
+    test_write_file(path, bytes, sizeof(bytes));
+    assert(png_read_rgb(path, &rgb, &width, &height) != 0);
+    assert(rgb == NULL);
+    assert(remove(path) == 0);
+}
+
 int main(void)
 {
     /* What a run that failed left. */
@@ -342,6 +361,7 @@ int main(void)
     test_endless_paper();
     test_png();
     test_png_bytes();
+    test_png_zero_length_idats();
     assert(!exists(PREFIX "001.png"));
 
     printf("Prints tests passed!\n");

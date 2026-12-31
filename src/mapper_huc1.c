@@ -20,8 +20,8 @@
  * Bank 0 is an ordinary choice for the switchable window.
  *
  * The port reads 0xC1 when it sees light and 0xC0 when it does not, and a
- * write switches the light on (1) or off (0). There is nobody on the other
- * side here, so it never sees any and the writes go nowhere.
+ * write switches the cartridge's own on (1) or off (0). It does not see its
+ * own; the front end brings a partner's.
  */
 
 enum {
@@ -41,7 +41,9 @@ static void huc1_reset(Cartridge *cartridge)
     cartridge->state.huc1 = (Huc1State){
         .infrared_selected = false,
         .rom_bank = 1,
-        .ram_bank = 0
+        .ram_bank = 0,
+        .infrared_light = false,
+        .infrared_led = false
     };
 }
 
@@ -96,7 +98,8 @@ static size_t huc1_ram_offset(const Cartridge *cartridge, uint16_t address)
 static uint8_t huc1_read_ram(const Cartridge *cartridge, uint16_t address)
 {
     if (cartridge->state.huc1.infrared_selected) {
-        return HUC1_NO_LIGHT;
+        return (uint8_t)(HUC1_NO_LIGHT |
+                         (cartridge->state.huc1.infrared_light ? 1 : 0));
     }
 
     if (!huc1_has_ram(cartridge)) {
@@ -112,7 +115,12 @@ static void huc1_write_ram(
     uint8_t value
 )
 {
-    if (cartridge->state.huc1.infrared_selected || !huc1_has_ram(cartridge)) {
+    if (cartridge->state.huc1.infrared_selected) {
+        cartridge->state.huc1.infrared_led = (value & 0x01) != 0;
+        return;
+    }
+
+    if (!huc1_has_ram(cartridge)) {
         return;
     }
 
@@ -128,6 +136,7 @@ static void huc1_sync_state(Cartridge *cartridge, StateIo *io)
     state_require(io, huc1->rom_bank <= HUC1_ROM_BANK_BITS);
     state_u8(io, &huc1->ram_bank);
     state_require(io, huc1->ram_bank <= HUC1_RAM_BANK_BITS);
+    state_bool(io, &huc1->infrared_led);
 }
 
 const MapperOps MAPPER_HUC1 = {

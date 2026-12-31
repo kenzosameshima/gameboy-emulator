@@ -1,3 +1,4 @@
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -575,15 +576,21 @@ int png_read_rgb(const char *path, uint8_t **rgb, unsigned *width, unsigned *hei
         } else if (memcmp(tag, "PLTE", 4) == 0 && length <= sizeof(palette)) {
             memcpy(palette, body, length);
         } else if (memcmp(tag, "IDAT", 4) == 0) {
-            uint8_t *grown = realloc(idat, idat_size + length);
+            if (length > 0) {
+                if (length > SIZE_MAX - idat_size) {
+                    break;
+                }
 
-            if (grown == NULL) {
-                break;
+                uint8_t *grown = realloc(idat, idat_size + length);
+
+                if (grown == NULL) {
+                    break;
+                }
+
+                idat = grown;
+                memcpy(idat + idat_size, body, length);
+                idat_size += length;
             }
-
-            idat = grown;
-            memcpy(idat + idat_size, body, length);
-            idat_size += length;
         } else if (memcmp(tag, "IEND", 4) == 0) {
             ok = 1;
             break;

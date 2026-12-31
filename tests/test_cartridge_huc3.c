@@ -465,6 +465,68 @@ static void test_setting_the_clock(void)
     cartridge_destroy(&cartridge);
 }
 
+static void set_memory(Cartridge *cartridge, uint8_t index, uint8_t value)
+{
+    set_index(cartridge, index);
+    run(cartridge, (uint8_t)(WRITE | value));
+}
+
+static void test_tone(void)
+{
+    Cartridge cartridge;
+
+    load(&cartridge, 4, RAM_CODE_8K);
+
+    /* Two commands make one tone, with a 1 in 27. */
+    set_memory(&cartridge, 0x27, 1);
+    run(&cartridge, TONE);
+    assert(!cartridge_take_tone(&cartridge));
+    run(&cartridge, TONE);
+    assert(cartridge_take_tone(&cartridge));
+    assert(!cartridge_take_tone(&cartridge));
+
+    set_memory(&cartridge, 0x27, 3);
+    run(&cartridge, TONE);
+    run(&cartridge, TONE);
+    assert(!cartridge_take_tone(&cartridge));
+    cartridge_destroy(&cartridge);
+}
+
+static void test_alarm(void)
+{
+    Cartridge cartridge;
+
+    load(&cartridge, 4, RAM_CODE_8K);
+    set_time(&cartridge, 100, 7);
+    set_index(&cartridge, 0x58);
+    write_number(&cartridge, 102);
+    write_number(&cartridge, 7);
+    set_memory(&cartridge, 0x5F, 1);
+    set_memory(&cartridge, 0x07, 1);
+
+    /* Once, as its minute begins. */
+    cartridge_step(&cartridge, 2 * CYCLES_PER_MINUTE - 1);
+    assert(!cartridge_take_tone(&cartridge));
+    cartridge_step(&cartridge, 1);
+    assert(cartridge_take_tone(&cartridge));
+    cartridge_step(&cartridge, CYCLES_PER_MINUTE);
+    assert(!cartridge_take_tone(&cartridge));
+
+    /* Either switch keeps it quiet, and so does another day. */
+    static const uint8_t off[][3] = { { 0, 1, 7 }, { 1, 0, 7 }, { 1, 1, 8 } };
+
+    for (size_t i = 0; i < sizeof(off) / sizeof(off[0]); i++) {
+        set_memory(&cartridge, 0x07, 0);
+        set_time(&cartridge, 101, off[i][2]);
+        set_memory(&cartridge, 0x07, off[i][0]);
+        set_memory(&cartridge, 0x5F, off[i][1]);
+        cartridge_step(&cartridge, CYCLES_PER_MINUTE);
+        assert(!cartridge_take_tone(&cartridge));
+    }
+
+    cartridge_destroy(&cartridge);
+}
+
 static void read_save(uint8_t *data, size_t size)
 {
     FILE *file = fopen(save_path, "rb");
@@ -637,6 +699,8 @@ int main(void)
     test_memory();
     test_clock();
     test_setting_the_clock();
+    test_tone();
+    test_alarm();
     test_battery_format();
     test_clock_catches_up();
     test_strange_footers();

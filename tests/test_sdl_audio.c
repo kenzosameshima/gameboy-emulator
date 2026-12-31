@@ -12,6 +12,8 @@ static Uint32 queued;
 static Uint32 ticks;
 static bool draining;
 static bool queue_failed;
+static unsigned rises;           /* of the left side, through 0 */
+static int16_t last_sample;
 static SDL_AudioStatus device_status;
 
 static Uint32 fake_queued(SDL_AudioDeviceID device)
@@ -42,9 +44,13 @@ static SDL_AudioStatus fake_status(SDL_AudioDeviceID device)
 static int fake_queue(SDL_AudioDeviceID device, const void *data, Uint32 size)
 {
     (void)device;
-    (void)data;
     if (queue_failed) {
         return -1;
+    }
+    const int16_t *samples = data;
+    for (size_t i = 0; i < size / sizeof(*samples); i += 2) {
+        rises += last_sample <= 0 && samples[i] > 0;
+        last_sample = samples[i];
     }
     queued += size;
     return 0;
@@ -116,6 +122,78 @@ static void test_stalled_cpu_produces_audio(void)
     queue_failed = false;
     emulator_destroy(emulator);
     assert(remove(path) == 0);
+}
+
+/* A silent HuC3 game that asks for one tone: 250 ms of 880 Hz. */
+static void test_huc3_tone(void)
+{
+    static uint8_t rom[0x8000];
+    /* The commands: the index to 27, a 1 there, and twice the tone. */
+    static const uint8_t commands[] = { 0x47, 0x52, 0x21, 0x6E, 0x6E };
+    const char *path = "test_sdl_tone.gb";
+
+    rom[0x100] = 0x18;
+    rom[0x101] = 0xFE;
+    rom[0x147] = 0xFE;
+    test_write_file(path, rom, sizeof(rom));
+
+    Emulator *emulator = emulator_create();
+
+    assert(emulator != NULL);
+    assert(emulator_load_rom(emulator, path) == EMULATOR_OK);
+    assert(remove(path) == 0);
+    emulator_set_audio_sample_rate(emulator, AUDIO_RATE);
+    bus_write(&emulator->bus, 0xFF26, 0);
+
+    for (size_t i = 0; i < sizeof(commands); i++) {
+        bus_write(&emulator->bus, 0x0000, 0x0B);
+        bus_write(&emulator->bus, 0xA000, commands[i]);
+        bus_write(&emulator->bus, 0x0000, 0x0D);
+        bus_write(&emulator->bus, 0xA000, 0xFE);
+    }
+
+    Audio audio = { .device = 1 };
+
+    rises = 0;
+    last_sample = 0;
+    for (unsigned i = 0; i < 30; i++) {
+        assert(emulator_run_frame(emulator) == EMULATOR_OK);
+        assert(audio_queue(&audio, emulator));
+    }
+    assert(audio.tone_left == 0);
+    assert(rises >= 219 && rises <= 222);
+
+    /* Dropping a ROM or loading a state ends a tone that is playing; a failed
+     * drop leaves it alone. */
+    const char *rom_a = "test_sdl_tone_a.gb";
+    const char *rom_b = "test_sdl_tone_b.gb";
+    const char *state_a = "test_sdl_tone_a.state";
+    Options options = { .save = 0 };
+    Game game = { .audio = &audio };
+
+    test_write_file(rom_a, rom, sizeof(rom));
+    test_write_file(rom_b, rom, sizeof(rom));
+    assert(load_game(emulator, &game, rom_a, &options, NULL));
+    save_state(emulator, &game, NULL);
+
+    audio.tone_left = TONE_FRAMES;
+    message_boxes = 0;
+    assert(!change_game(emulator, &game, "test_sdl_tone_missing.gb", &options,
+                        NULL));
+    assert(message_boxes == 1);
+    assert(audio.tone_left == TONE_FRAMES);
+
+    assert(load_state(emulator, &game, NULL));
+    assert(audio.tone_left == 0);
+
+    audio.tone_left = TONE_FRAMES;
+    assert(change_game(emulator, &game, rom_b, &options, NULL));
+    assert(audio.tone_left == 0);
+
+    assert(remove(state_a) == 0);
+    assert(remove(rom_a) == 0);
+    assert(remove(rom_b) == 0);
+    emulator_destroy(emulator);
 }
 
 static void test_audio_wait_is_bounded(void)
@@ -219,6 +297,7 @@ static void test_pause_marks_the_title(void)
 int main(void)
 {
     test_stalled_cpu_produces_audio();
+    test_huc3_tone();
     test_audio_wait_is_bounded();
     test_dropped_rom_replaces_the_game();
     test_pause_marks_the_title();

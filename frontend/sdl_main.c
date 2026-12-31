@@ -68,6 +68,7 @@
  */
 
 #include <errno.h>
+#include <limits.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -99,6 +100,10 @@ enum {
     FAST_FORWARD_SPEED = 4,         /* emulated frames per shown one */
     LINK_WAIT_MS = 10,              /* for the partner, between two looks at
                                        the window's events */
+
+    TONE_FRAMES = 12000,            /* a HuC3's tone: 250 ms at 48 kHz */
+    TONE_FREQUENCY = 880,           /* how it really sounds is not known */
+    TONE_LEVEL = 4000,
 
     PRINTED_MS = 3000,              /* how long the title says so */
 
@@ -602,12 +607,33 @@ static bool boot_buttons_from_name(const char *name, uint8_t *buttons)
 
 static int parse_count(const char *text, unsigned long *value)
 {
-    char *end = NULL;
+    unsigned long parsed = 0;
 
-    errno = 0;
-    *value = strtoul(text, &end, 10);
+    if (*text == '\0') {
+        return 0;
+    }
 
-    return errno == 0 && end != text && *end == '\0' && *value > 0;
+    for (; *text != '\0'; text++) {
+        if (*text < '0' || *text > '9') {
+            return 0;
+        }
+
+        unsigned long digit = (unsigned long)(*text - '0');
+
+        if (parsed > (ULONG_MAX - digit) / 10) {
+            return 0;
+        }
+
+        parsed = parsed * 10 + digit;
+    }
+
+    if (parsed == 0) {
+        return 0;
+    }
+
+    *value = parsed;
+
+    return 1;
 }
 
 typedef struct Options {
@@ -640,7 +666,9 @@ static int parse_options(int argc, char **argv, Options *options)
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--scale") == 0 && i + 1 < argc) {
-            if (!parse_count(argv[++i], &options->scale)) {
+            if (!parse_count(argv[++i], &options->scale) ||
+                options->scale >
+                    (unsigned long)(INT_MAX / EMULATOR_SCREEN_WIDTH)) {
                 return 0;
             }
         } else if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc) {
@@ -835,6 +863,14 @@ static void printer_cable_open(PrinterCable *cable, Emulator *emulator)
     emulator_set_link(emulator, printer_cable_clock, cable);
 }
 
+/* The speakers: SDL's audio queue and the filter state that goes with it. */
+typedef struct Audio {
+    SDL_AudioDeviceID device;   /* 0 when there is no sound */
+    float capacitor_left;
+    float capacitor_right;
+    unsigned tone_left;         /* sample frames of a HuC3's tone to come */
+} Audio;
+
 /* The game in the machine, its battery save and its save state. */
 typedef struct Game {
     bool loaded;
@@ -844,6 +880,7 @@ typedef struct Game {
     char backup_path[SAVE_PATH_CAPACITY];   /* empty if it does not fit */
     bool backed_up;         /* backup_path has the save from before a load */
     PrinterCable *printer;  /* NULL without one; stays from game to game */
+    Audio *audio;           /* NULL without one */
 } Game;
 
 /* The game is made for a Game Boy Color only, and the machine is not one. */
@@ -879,6 +916,10 @@ static bool load_game(Emulator *emulator, Game *game, const char *rom,
     game->loaded = true;
     game->saving = false;
     game->backed_up = false;
+
+    if (game->audio != NULL) {
+        game->audio->tone_left = 0;
+    }
 
     /* Every game has a save state, battery or not. */
     if (!save_path_for(rom, ".state", game->state_path,
@@ -1032,6 +1073,10 @@ static bool load_state(Emulator *emulator, Game *game, SDL_Window *window)
         }
     }
 
+    if (status == EMULATOR_OK && game->audio != NULL) {
+        game->audio->tone_left = 0;
+    }
+
     if (status == EMULATOR_OK && game->printer != NULL) {
         printer_console_changed(&game->printer->printer,
                                 emulator_cycles(emulator));
@@ -1166,13 +1211,6 @@ static void draw_frame(const Emulator *emulator, const uint32_t *palette,
     }
 }
 
-/* The speakers: SDL's audio queue and the filter state that goes with it. */
-typedef struct Audio {
-    SDL_AudioDeviceID device;   /* 0 when there is no sound */
-    float capacitor_left;
-    float capacitor_right;
-} Audio;
-
 /* Opens the default device and tells the emulator to produce for it. */
 static void audio_open(Audio *audio, Emulator *emulator)
 {
@@ -1228,13 +1266,35 @@ static int16_t high_pass(float *capacitor, int16_t sample)
     return out < INT16_MIN ? INT16_MIN : (int16_t)out;
 }
 
+static int16_t add_tone(int16_t sample, int tone)
+{
+    int sum = sample + tone;
+
+    return (int16_t)(sum > INT16_MAX ? INT16_MAX
+                     : sum < INT16_MIN ? INT16_MIN : sum);
+}
+
 /* Sends what the machine has produced since the last call to the speakers. */
 static bool audio_queue(Audio *audio, Emulator *emulator)
 {
     static int16_t chunk[2 * AUDIO_CHUNK_FRAMES];
     size_t frames = emulator_take_audio(emulator, chunk, AUDIO_CHUNK_FRAMES);
 
+    if (emulator_take_tone(emulator)) {
+        audio->tone_left = TONE_FRAMES;
+    }
+
     for (size_t i = 0; i < frames; i++) {
+        if (audio->tone_left != 0) {
+            /* A square wave: two halves to a period. */
+            int tone = audio->tone_left * 2 * TONE_FREQUENCY / AUDIO_RATE % 2
+                       != 0 ? TONE_LEVEL : -TONE_LEVEL;
+
+            chunk[2 * i] = add_tone(chunk[2 * i], tone);
+            chunk[2 * i + 1] = add_tone(chunk[2 * i + 1], tone);
+            audio->tone_left--;
+        }
+
         chunk[2 * i] = high_pass(&audio->capacitor_left, chunk[2 * i]);
         chunk[2 * i + 1] = high_pass(&audio->capacitor_right,
                                      chunk[2 * i + 1]);
@@ -1678,6 +1738,8 @@ int main(int argc, char **argv)
     if (options.audio) {
         audio_open(&audio, emulator);
     }
+
+    game.audio = &audio;
 
     int exit_code = run(emulator, &options, &audio, &game, link);
 

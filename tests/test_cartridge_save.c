@@ -7,6 +7,10 @@
  * The core never reads a wall clock: the caller passes the time in.
  */
 
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 200809L
+#endif
+
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -470,6 +474,39 @@ static void test_brief_lock_is_waited_out(void)
 }
 #endif
 
+#ifndef _WIN32
+static void test_save_does_not_follow_tmp_symlink(void)
+{
+    Cartridge cartridge;
+    const char *save = "test_save_symlink.sav";
+    const char *temporary = "test_save_symlink.sav.tmp";
+    const char *target = "test_save_symlink_target.txt";
+    const uint8_t kept[] = { 0x12, 0x34, 0x56, 0x78 };
+    uint8_t seen[sizeof(kept)];
+
+    load(&cartridge, TYPE_MBC1_RAM_BATTERY, RAM_CODE_8K);
+    cartridge.ram[0] = 0xAB;
+    test_write_file(target, kept, sizeof(kept));
+    remove(temporary);
+    assert(symlink(target, temporary) == 0);
+
+    assert(cartridge_save_battery(&cartridge, save, 0) == CARTRIDGE_SAVE_OK);
+
+    FILE *file = fopen(target, "rb");
+
+    assert(file != NULL);
+    assert(fread(seen, 1, sizeof(seen), file) == sizeof(seen));
+    assert(fgetc(file) == EOF);
+    assert(fclose(file) == 0);
+    assert(memcmp(seen, kept, sizeof(kept)) == 0);
+
+    assert(remove(save) == 0);
+    assert(remove(target) == 0);
+    remove(temporary);
+    cartridge_destroy(&cartridge);
+}
+#endif
+
 int main(void)
 {
     test_which_cartridges_have_a_battery();
@@ -477,6 +514,8 @@ int main(void)
     test_failed_replace_preserves_temporary();
 #ifdef _WIN32
     test_brief_lock_is_waited_out();
+#else
+    test_save_does_not_follow_tmp_symlink();
 #endif
     test_failed_loads_change_nothing();
     test_mbc2_save();

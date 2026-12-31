@@ -402,6 +402,21 @@ bool emulator_has_rumble(const Emulator *emulator);
  */
 uint16_t emulator_take_rumble(Emulator *emulator);
 
+/*
+ * Whether a HuC3 cartridge has started its tone since the last call: the game
+ * asked for it or the alarm went off. How it sounds is up to the caller. False
+ * for other cartridges.
+ */
+bool emulator_take_tone(Emulator *emulator);
+
+/*
+ * The infrared port of a HuC1 cartridge: the light its receiver sees, which
+ * stays until the next call, and whether its own is on. Other cartridges see
+ * none and are always off. A loaded ROM starts with no light seen.
+ */
+void emulator_set_infrared_light(Emulator *emulator, bool light);
+bool emulator_infrared_led(const Emulator *emulator);
+
 
 /*
  * Whether the loaded ROM's header says it runs only on a Game Boy Color
