@@ -9,8 +9,10 @@
 
 /*
  * A link cable between two copies of the front end, over TCP, or the light
- * between the infrared ports of two HuC1 cartridges. One copy listens and the
- * other connects; after that they are equal. Knows nothing of SDL.
+ * between the infrared ports of two HuC1 cartridges, or a 4-player adapter
+ * (dmg07.h) for up to four copies. One copy listens and the others connect.
+ * After that two are equal; of four, the one that listens is player 1 and has
+ * the adapter. Knows nothing of SDL.
  *
  * Keeping the consoles together
  *
@@ -41,6 +43,12 @@
  * promise lets the other console go. So it is never late, and pulses keep their
  * length and distance, to within an instruction.
  *
+ * The adapter clocks every byte itself, in the time of the console it is with.
+ * It sends each player its byte with the time it ends at, and that console runs
+ * no further until it has the next. The next is sent when all have answered, so
+ * the four stay within a byte of each other and the slowest one, or one that is
+ * paused, holds up the rest. That takes a round trip for each byte.
+ *
  * All of this waits for the network in link_run_frame(), for as long as it is
  * told to at most, and then gives control back in the middle of the frame. While
  * nobody is linked, and after a partner is lost, the console runs as with no
@@ -54,7 +62,8 @@ typedef struct Link Link;
 
 typedef enum LinkKind {
     LINK_CABLE,
-    LINK_INFRARED
+    LINK_INFRARED,
+    LINK_DMG07
 } LinkKind;
 
 typedef enum LinkRole {
@@ -72,8 +81,10 @@ enum {
 
 /* The kinds of message, in their first byte. */
 enum {
-    LINK_MESSAGE_HELLO = 1,     /* version; "GBLINK" or, for
-                                 * infrared, "GBLITE"; the sender's role + 1 */
+    /* The version; "GBLINK", for infrared "GBLITE" or for the adapter "GB4PLR";
+     * the sender's role + 1, or from the adapter the player's number + 1
+     * (3 to 5). */
+    LINK_MESSAGE_HELLO = 1,
     LINK_MESSAGE_PROMISE = 2,   /* no transfer ends before this time */
     LINK_MESSAGE_BYTE = 3,      /* a byte; the time its transfer ends at */
     LINK_MESSAGE_ANSWER = 4,    /* the byte that goes back */
@@ -85,10 +96,11 @@ typedef uint32_t (*LinkClockFn)(void);
 
 /*
  * Puts the cable into `emulator`, whose serial output and link callbacks it
- * takes until link_close(). Infrared leaves the serial port alone. `address` is "PORT" or "HOST:PORT", with the host
- * 127.0.0.1 if it is left out. LINK_LISTEN wants a numeric host, and takes port
- * 0 for any free one. The host name is looked up here; all else is done later,
- * and nothing below waits for it.
+ * takes until link_close(). Infrared and the adapter do not need them.
+ * `address` is "PORT" or "HOST:PORT", with the host 127.0.0.1 if it is left
+ * out. LINK_LISTEN wants a numeric host, and takes port 0 for any free one. The
+ * host name is looked up here; all else is done later, and nothing below waits
+ * for it.
  *
  * Returns NULL with a message in `error` if it cannot be done. A partner that is
  * not there yet is no error: LINK_CONNECT keeps trying.
@@ -106,7 +118,7 @@ Link *link_open(
 /* Takes the cable out. NULL does nothing. */
 void link_close(Link *link);
 
-/* Whether there is a partner. */
+/* Whether there is a partner, or for an adapter a second player. */
 bool link_is_up(const Link *link);
 
 /* The port LINK_LISTEN listens on, or LINK_CONNECT connects to. */
@@ -128,5 +140,9 @@ void link_idle(Link *link);
 /* Another ROM or a save state was loaded into the emulator: a transfer that was
  * in progress is no more. */
 void link_machine_changed(Link *link);
+
+/* Another ROM was loaded into the emulator: as link_machine_changed(), and for
+ * a 4-player adapter restarts it as a power cycle on player 1 does. */
+void link_rom_changed(Link *link);
 
 #endif

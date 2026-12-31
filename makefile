@@ -105,7 +105,7 @@ SDL_CFLAGS := $(shell pkg-config --cflags sdl2 2>/dev/null | sed "s/-I/-isystem 
 SDL_LIBS := $(shell pkg-config --libs sdl2 2>/dev/null)
 
 # The link cable over TCP, of the front end but without SDL.
-LINK_OBJ = $(BUILD)/frontend/link.o
+LINK_OBJ = $(BUILD)/frontend/link.o $(BUILD)/frontend/dmg07.o
 ifeq ($(OS),Windows_NT)
 LINK_LIBS = -lws2_32
 endif
@@ -182,6 +182,7 @@ $(BUILD)/tests/test_link$(EXE): $(BUILD)/tests/test_link.o $(LINK_OBJ) $(CORE_LI
 # More objects for some tests; the rule for all of them links what it is given.
 $(BUILD)/tests/test_frame_dump$(EXE): $(BUILD)/tools/png_write.o
 $(BUILD)/tests/test_printer$(EXE): $(BUILD)/frontend/printer.o
+$(BUILD)/tests/test_dmg07$(EXE): $(BUILD)/frontend/dmg07.o
 $(BUILD)/tests/test_emulator_printer$(EXE): $(BUILD)/frontend/printer.o
 $(BUILD)/tests/test_prints$(EXE): $(PRINTER_OBJ) $(BUILD)/tools/png_read.o
 $(BUILD)/tests/test_sdl_printer$(EXE): $(BUILD)/tools/png_read.o
