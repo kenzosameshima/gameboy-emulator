@@ -162,6 +162,37 @@ static void test_huc3_tone(void)
     }
     assert(audio.tone_left == 0);
     assert(rises >= 219 && rises <= 222);
+
+    /* Dropping a ROM or loading a state ends a tone that is playing; a failed
+     * drop leaves it alone. */
+    const char *rom_a = "test_sdl_tone_a.gb";
+    const char *rom_b = "test_sdl_tone_b.gb";
+    const char *state_a = "test_sdl_tone_a.state";
+    Options options = { .save = 0 };
+    Game game = { .audio = &audio };
+
+    test_write_file(rom_a, rom, sizeof(rom));
+    test_write_file(rom_b, rom, sizeof(rom));
+    assert(load_game(emulator, &game, rom_a, &options, NULL));
+    save_state(emulator, &game, NULL);
+
+    audio.tone_left = TONE_FRAMES;
+    message_boxes = 0;
+    assert(!change_game(emulator, &game, "test_sdl_tone_missing.gb", &options,
+                        NULL));
+    assert(message_boxes == 1);
+    assert(audio.tone_left == TONE_FRAMES);
+
+    assert(load_state(emulator, &game, NULL));
+    assert(audio.tone_left == 0);
+
+    audio.tone_left = TONE_FRAMES;
+    assert(change_game(emulator, &game, rom_b, &options, NULL));
+    assert(audio.tone_left == 0);
+
+    assert(remove(state_a) == 0);
+    assert(remove(rom_a) == 0);
+    assert(remove(rom_b) == 0);
     emulator_destroy(emulator);
 }
 

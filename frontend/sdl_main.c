@@ -839,6 +839,14 @@ static void printer_cable_open(PrinterCable *cable, Emulator *emulator)
     emulator_set_link(emulator, printer_cable_clock, cable);
 }
 
+/* The speakers: SDL's audio queue and the filter state that goes with it. */
+typedef struct Audio {
+    SDL_AudioDeviceID device;   /* 0 when there is no sound */
+    float capacitor_left;
+    float capacitor_right;
+    unsigned tone_left;         /* sample frames of a HuC3's tone to come */
+} Audio;
+
 /* The game in the machine, its battery save and its save state. */
 typedef struct Game {
     bool loaded;
@@ -848,6 +856,7 @@ typedef struct Game {
     char backup_path[SAVE_PATH_CAPACITY];   /* empty if it does not fit */
     bool backed_up;         /* backup_path has the save from before a load */
     PrinterCable *printer;  /* NULL without one; stays from game to game */
+    Audio *audio;           /* NULL without one */
 } Game;
 
 /* The game is made for a Game Boy Color only, and the machine is not one. */
@@ -883,6 +892,10 @@ static bool load_game(Emulator *emulator, Game *game, const char *rom,
     game->loaded = true;
     game->saving = false;
     game->backed_up = false;
+
+    if (game->audio != NULL) {
+        game->audio->tone_left = 0;
+    }
 
     /* Every game has a save state, battery or not. */
     if (!save_path_for(rom, ".state", game->state_path,
@@ -1036,6 +1049,10 @@ static bool load_state(Emulator *emulator, Game *game, SDL_Window *window)
         }
     }
 
+    if (status == EMULATOR_OK && game->audio != NULL) {
+        game->audio->tone_left = 0;
+    }
+
     if (status == EMULATOR_OK && game->printer != NULL) {
         printer_console_changed(&game->printer->printer,
                                 emulator_cycles(emulator));
@@ -1169,14 +1186,6 @@ static void draw_frame(const Emulator *emulator, const uint32_t *palette,
                         : palette[picture[i] & 3];
     }
 }
-
-/* The speakers: SDL's audio queue and the filter state that goes with it. */
-typedef struct Audio {
-    SDL_AudioDeviceID device;   /* 0 when there is no sound */
-    float capacitor_left;
-    float capacitor_right;
-    unsigned tone_left;         /* sample frames of a HuC3's tone to come */
-} Audio;
 
 /* Opens the default device and tells the emulator to produce for it. */
 static void audio_open(Audio *audio, Emulator *emulator)
@@ -1705,6 +1714,8 @@ int main(int argc, char **argv)
     if (options.audio) {
         audio_open(&audio, emulator);
     }
+
+    game.audio = &audio;
 
     int exit_code = run(emulator, &options, &audio, &game, link);
 
