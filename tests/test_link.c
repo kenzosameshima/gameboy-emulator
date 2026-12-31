@@ -769,7 +769,9 @@ static Message hello_kind(LinkKind kind)
 {
     Message out = message(LINK_MESSAGE_HELLO, LINK_VERSION, 2);
 
-    memcpy(out.bytes + 2, kind == LINK_INFRARED ? "GBLITE" : "GBLINK", 6);
+    memcpy(out.bytes + 2,
+           kind == LINK_INFRARED ? "GBLITE"
+           : kind == LINK_DMG07 ? "GB4PLR" : "GBLINK", 6);
 
     return out;
 }
@@ -1110,6 +1112,7 @@ static void test_noise(void)
 {
     test_noise_kind(LINK_CABLE);
     test_noise_kind(LINK_INFRARED);
+    test_noise_kind(LINK_DMG07);
 }
 
 /* The other side plays by hand: the answer is the byte that waits, at the time
@@ -1359,20 +1362,346 @@ static void test_four_players_strangers(void)
     emulator_destroy(machine);
 }
 
+/* A raw listener on loopback, returning its socket and chosen port. */
+static Socket raw_listen(unsigned *port)
+{
+    struct sockaddr_in address = {
+        .sin_family = AF_INET,
+        .sin_addr.s_addr = htonl(INADDR_LOOPBACK)
+    };
+    socklen_t size = sizeof(address);
+    Socket listener = socket(AF_INET, SOCK_STREAM, 0);
+
+    assert(listener != TEST_NO_SOCKET);
+    assert(bind(listener, (const struct sockaddr *)&address, size) == 0);
+    assert(listen(listener, 4) == 0);
+    assert(getsockname(listener, (struct sockaddr *)&address, &size) == 0);
+    *port = ntohs(address.sin_port);
+
+    return listener;
+}
+
+/* None of the three kinds accepts its own HELLO echoed back. */
+static void test_echo_never_self_links(void)
+{
+    static const LinkKind kinds[] = { LINK_CABLE, LINK_INFRARED, LINK_DMG07 };
+
+    for (size_t i = 0; i < sizeof(kinds) / sizeof(kinds[0]); i++) {
+        unsigned port = 0;
+        Socket listener = raw_listen(&port);
+        Emulator *machine = boot_idle();
+        char address[32];
+        char error[256] = "";
+
+        snprintf(address, sizeof(address), "127.0.0.1:%u", port);
+        Link *link = link_open(kinds[i], LINK_CONNECT, address, machine,
+                               test_clock, error, sizeof(error));
+
+        assert(link != NULL);
+        link_idle(link);
+        Socket peer = accept(listener, NULL, NULL);
+
+        assert(peer != TEST_NO_SOCKET);
+        link_idle(link);
+
+        Message echoed = receive_message(peer);
+
+        send_message(peer, echoed);
+        turns(link);
+        assert(!link_is_up(link));
+
+        close_socket(peer);
+        close_socket(listener);
+        link_close(link);
+        emulator_destroy(machine);
+    }
+}
+
+/* Loading a new ROM in player 1's window restarts the adapter into ping. */
+static void test_four_players_rom_change(void)
+{
+    static const char reload_path[] = "test_dmg07_reload.gb";
+    Four four;
+
+    open_four(&four, boot_four_player);
+
+    uint32_t start = real_ms();
+
+    while (bus_read(&four.machines[0]->bus, 0xC108) != 0xCC) {
+        for (unsigned i = 0; i < 4; i++) {
+            (void)step_frame(four.links[i], 0);
+        }
+        assert(real_ms() - start < 20000);
+    }
+
+    /* Replace player 1 with a freshly booted ROM (same binary as boot_four_player). */
+    FILE *file = fopen(reload_path, "wb");
+
+    assert(file != NULL);
+    assert(fwrite(four.machines[0]->cartridge.rom, 1,
+                  four.machines[0]->cartridge.rom_size, file) ==
+           four.machines[0]->cartridge.rom_size);
+    assert(fclose(file) == 0);
+    assert(emulator_load_rom(four.machines[0], reload_path) == EMULATOR_OK);
+    assert(remove(reload_path) == 0);
+
+    uint8_t before[4];
+
+    for (unsigned i = 1; i < 4; i++) {
+        before[i] = bus_read(&four.machines[i]->bus, 0xFF80);
+    }
+    link_rom_changed(four.links[0]);
+
+    bool seen[4] = { false, false, false, false };
+
+    start = real_ms();
+    while (!seen[0] || !seen[1] || !seen[2] || !seen[3]) {
+        for (unsigned i = 0; i < 4; i++) {
+            (void)step_frame(four.links[i], 0);
+        }
+        seen[0] = bus_read(&four.machines[0]->bus, 0xC100) == 0xFE;
+        for (unsigned i = 1; i < 4; i++) {
+            uint8_t count = bus_read(&four.machines[i]->bus, 0xFF80);
+
+            for (unsigned k = before[i]; k < count; k++) {
+                if (bus_read(&four.machines[i]->bus,
+                             (uint16_t)(0xC100 + k)) == 0xFE) {
+                    seen[i] = true;
+                }
+            }
+        }
+        assert(real_ms() - start < 20000);
+    }
+
+    close_four(&four);
+}
+
+/* Hostile messages, timeouts and noise against DMG-07 host and client. */
+static void test_four_players_hostile(void)
+{
+    Message bad_hello = hello_kind(LINK_DMG07);
+    const struct {
+        Message msg;
+        bool stays;
+    } host_cases[] = {
+        { message(LINK_MESSAGE_ANSWER, 0, 0), false },
+        { message(LINK_MESSAGE_BYTE, 1, 5000), false },
+        { message(LINK_MESSAGE_LIGHT, 1, 0), false },
+        { bad_hello, false },
+        { message(LINK_MESSAGE_PROMISE, 1, 0), false },
+        { message(6, 0, 0), false },
+        { message(LINK_MESSAGE_PROMISE, 0, 0), true }
+    };
+
+    for (size_t i = 0; i < sizeof(host_cases) / sizeof(host_cases[0]); i++) {
+        Fixture side = listen_kind(LINK_DMG07);
+        Socket raw = dial(side.link);
+
+        send_message(raw, bad_hello);
+        while (!link_is_up(side.link)) {
+            link_idle(side.link);
+        }
+        /* Answer the byte already under way so the next ANSWER is unrequested. */
+        receive_message(raw);           /* HELLO */
+        receive_message(raw);           /* BYTE */
+        send_message(raw, message(LINK_MESSAGE_ANSWER, 0, 0));
+        for (uint32_t t = real_ms(); real_ms() - t < 20;) {
+            link_idle(side.link);
+        }
+        send_message(raw, host_cases[i].msg);
+        for (uint32_t t = real_ms(); real_ms() - t < 20;) {
+            link_idle(side.link);
+        }
+        assert(link_is_up(side.link) == host_cases[i].stays);
+        close_socket(raw);
+        discard(side);
+    }
+
+    /* Silent player is dropped after LINK_SILENCE_MS. */
+    Fixture side = listen_kind(LINK_DMG07);
+    Socket raw = dial(side.link);
+
+    send_message(raw, bad_hello);
+    turns(side.link);
+    assert(link_is_up(side.link));
+    skipped_ms += LINK_SILENCE_MS;
+    turns(side.link);
+    assert(!link_is_up(side.link));
+    close_socket(raw);
+
+    /* Three slowloris strangers lose their slots after LINK_GREETING_MS. */
+    Socket strangers[3];
+
+    for (unsigned i = 0; i < 3; i++) {
+        strangers[i] = dial(side.link);
+        send_raw(strangers[i], bad_hello.bytes, 7);
+    }
+    turns(side.link);
+    skipped_ms += 2000;
+    turns(side.link);
+    for (unsigned i = 0; i < 3; i++) {
+        send_raw(strangers[i], bad_hello.bytes + 7, 1);
+    }
+    turns(side.link);
+    skipped_ms += LINK_GREETING_MS - 2000;
+    turns(side.link);
+
+    Socket honest = dial(side.link);
+
+    send_message(honest, bad_hello);
+    turns(side.link);
+    assert(link_is_up(side.link));
+    close_socket(honest);
+    for (unsigned i = 0; i < 3; i++) {
+        close_socket(strangers[i]);
+    }
+    discard(side);
+
+    /* Client rejects bad greetings and hostile messages from a raw host. */
+    Message host_hello = message(LINK_MESSAGE_HELLO, LINK_VERSION, 3);
+
+    memcpy(host_hello.bytes + 2, "GB4PLR", 6);
+
+    const uint64_t bad_times[] = { 2, 6 };
+
+    for (size_t i = 0; i < sizeof(bad_times) / sizeof(bad_times[0]); i++) {
+        unsigned port = 0;
+        Socket listener = raw_listen(&port);
+        Emulator *machine = boot_idle();
+        char address[32];
+        char error[256] = "";
+        Message greeting = host_hello;
+
+        greeting.bytes[8] = (uint8_t)bad_times[i];
+        snprintf(address, sizeof(address), "127.0.0.1:%u", port);
+        Link *client = link_open(LINK_DMG07, LINK_CONNECT, address, machine,
+                                 test_clock, error, sizeof(error));
+
+        assert(client != NULL);
+        link_idle(client);
+        Socket peer = accept(listener, NULL, NULL);
+
+        assert(peer != TEST_NO_SOCKET);
+        link_idle(client);
+        send_message(peer, greeting);
+        turns(client);
+        assert(!link_is_up(client));
+        close_socket(peer);
+        close_socket(listener);
+        link_close(client);
+        emulator_destroy(machine);
+    }
+
+    const struct {
+        Message msgs[2];
+        size_t count;
+        bool stays;
+    } client_cases[] = {
+        { { message(LINK_MESSAGE_LIGHT, 1, 0) }, 1, false },
+        { { message(LINK_MESSAGE_BYTE, 1, 900000),
+            message(LINK_MESSAGE_BYTE, 2, 900000) }, 2, false },
+        { { message(LINK_MESSAGE_ANSWER, 0, 0) }, 1, false },
+        { { message(LINK_MESSAGE_PROMISE, 1, 0) }, 1, false },
+        { { host_hello }, 1, false },
+        { { message(LINK_MESSAGE_BYTE, 0xFE, 5000) }, 1, true }
+    };
+
+    for (size_t i = 0; i < sizeof(client_cases) / sizeof(client_cases[0]);
+         i++) {
+        unsigned port = 0;
+        Socket listener = raw_listen(&port);
+        Emulator *machine = boot_idle();
+        char address[32];
+        char error[256] = "";
+
+        snprintf(address, sizeof(address), "127.0.0.1:%u", port);
+        Link *client = link_open(LINK_DMG07, LINK_CONNECT, address, machine,
+                                 test_clock, error, sizeof(error));
+
+        assert(client != NULL);
+        link_idle(client);
+        Socket peer = accept(listener, NULL, NULL);
+
+        assert(peer != TEST_NO_SOCKET);
+        link_idle(client);
+        (void)receive_message(peer);
+        send_message(peer, host_hello);
+        turns(client);
+        assert(link_is_up(client));
+        for (size_t j = 0; j < client_cases[i].count; j++) {
+            send_message(peer, client_cases[i].msgs[j]);
+        }
+        turns(client);
+        assert(link_is_up(client) == client_cases[i].stays);
+        close_socket(peer);
+        close_socket(listener);
+        link_close(client);
+        emulator_destroy(machine);
+    }
+
+    /* Random noise fed to a DMG-07 client. */
+    unsigned port = 0;
+    Socket listener = raw_listen(&port);
+    Emulator *machine = boot_idle();
+    char address[32];
+    char error[256] = "";
+    uint32_t seed = 54321;
+
+    snprintf(address, sizeof(address), "127.0.0.1:%u", port);
+    Link *client = link_open(LINK_DMG07, LINK_CONNECT, address, machine,
+                             test_clock, error, sizeof(error));
+
+    assert(client != NULL);
+    for (unsigned round = 0; round < 50; round++) {
+        link_idle(client);
+        Socket peer = accept(listener, NULL, NULL);
+
+        assert(peer != TEST_NO_SOCKET);
+        uint8_t noise[64];
+
+        for (size_t j = 0; j < sizeof(noise); j++) {
+            seed = seed * 1664525u + 1013904223u;
+            noise[j] = (uint8_t)(seed >> 24);
+        }
+        if (round % 2 != 0) {
+            send_message(peer, host_hello);
+            noise[0] = (uint8_t)(1 + noise[0] % 5);
+            memset(noise + 2, 0, 6);
+            noise[15] = 0;
+        }
+        send_raw(peer, noise, 1 + seed % sizeof(noise));
+        step_frame(client, 1);
+        close_socket(peer);
+        turns(client);
+        skipped_ms += LINK_RETRY_MS;
+    }
+    close_socket(listener);
+    link_close(client);
+    emulator_destroy(machine);
+}
+
 int main(void)
 {
+#ifdef _WIN32
+    WSADATA wsa;
+
+    assert(WSAStartup(MAKEWORD(2, 2), &wsa) == 0);
+#endif
     test_addresses();
     test_games();
     test_infrared();
     test_infrared_gdma();
     test_four_players();
     test_four_players_wait();
+    test_four_players_rom_change();
     test_transfer_ends_together();
     test_both_internal_clocks();
     test_pause_and_return();
     test_state_loaded_while_linked();
     test_bad_greetings();
+    test_echo_never_self_links();
     test_four_players_strangers();
+    test_four_players_hostile();
     test_hostile_messages();
     test_infrared_checks();
     test_noise();
@@ -1382,6 +1711,9 @@ int main(void)
     test_calls_stay_short();
 
     printf("Link tests passed!\n");
+#ifdef _WIN32
+    WSACleanup();
+#endif
 
     return 0;
 }

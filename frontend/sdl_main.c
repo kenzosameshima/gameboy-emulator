@@ -1490,7 +1490,7 @@ static int run(
                 rumble(&input, 0);
                 if (change_game(emulator, game, event.drop.file, options,
                                 window) && link != NULL) {
-                    link_machine_changed(link);
+                    link_rom_changed(link);
                 }
                 told_locked = false;
                 SDL_free(event.drop.file);

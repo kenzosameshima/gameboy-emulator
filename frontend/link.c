@@ -304,6 +304,7 @@ struct Link {
     uint8_t replies[DMG07_PLAYERS];
     uint64_t byte_end;          /* when the byte under way ends */
     bool byte_taken;            /* by this console */
+    bool adapter_reset;         /* restart after the byte under way */
 
     /* The frame that link_run_frame() is in. */
     bool in_frame;
@@ -443,7 +444,7 @@ static bool handle_message(Link *link, const uint8_t *data)
         if (message.type != LINK_MESSAGE_HELLO ||
             message.byte != LINK_VERSION ||
             !(link->kind == LINK_DMG07
-                  ? message.time >= 2 && message.time <= DMG07_PLAYERS
+                  ? message.time >= 3 && message.time <= DMG07_PLAYERS + 1
                   : message.time == role_number(other))) {
             return false;
         }
@@ -645,6 +646,8 @@ static void send_byte(Link *link, unsigned at)
 
     if (player->up) {
         player->awaited = true;
+        /* The shortest adapter byte gap is 4257 T-cycles, above the longest
+         * single step (about 4124 in a CGB VRAM DMA), so byte_end >= joined. */
         send_to_player(link, player, (Message){
             .type = LINK_MESSAGE_BYTE,
             .byte = dmg07_output(&link->adapter, at + 1),
@@ -702,7 +705,7 @@ static bool handle_player(Link *link, unsigned at)
         send_to_player(link, player, (Message){
             .type = LINK_MESSAGE_HELLO,
             .byte = LINK_VERSION,
-            .time = at + 2
+            .time = at + 3
         });
 
         /* It is in time for the byte under way, unless that has ended. */
@@ -911,7 +914,7 @@ static void clock_players(Link *link)
         return;
     }
 
-    if (!link->byte_taken) {
+    if (!link->byte_taken && !link->adapter_reset) {
         link->byte_taken = true;
         link->replies[0] = swap_byte(link->emulator,
                                      dmg07_output(&link->adapter, 0));
@@ -921,7 +924,12 @@ static void clock_players(Link *link)
         return;
     }
 
-    link->byte_end += dmg07_reply(&link->adapter, link->replies);
+    if (link->adapter_reset) {
+        link->adapter_reset = false;
+        link->byte_end += dmg07_start(&link->adapter);
+    } else {
+        link->byte_end += dmg07_reply(&link->adapter, link->replies);
+    }
     link->byte_taken = false;
     memset(link->replies, 0, sizeof(link->replies));
 
@@ -1122,6 +1130,15 @@ void link_machine_changed(Link *link)
     link->answer_bits = 0;
     link->answer_unwanted = link->awaiting;
     link->in_frame = false;
+}
+
+void link_rom_changed(Link *link)
+{
+    link_machine_changed(link);
+
+    if (has_adapter(link)) {
+        link->adapter_reset = true;
+    }
 }
 
 /* ---- Opening and closing ---- */

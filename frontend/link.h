@@ -82,7 +82,8 @@ enum {
 /* The kinds of message, in their first byte. */
 enum {
     /* The version; "GBLINK", for infrared "GBLITE" or for the adapter "GB4PLR";
-     * the sender's role + 1, or from the adapter the player's number. */
+     * the sender's role + 1, or from the adapter the player's number + 1
+     * (3 to 5). */
     LINK_MESSAGE_HELLO = 1,
     LINK_MESSAGE_PROMISE = 2,   /* no transfer ends before this time */
     LINK_MESSAGE_BYTE = 3,      /* a byte; the time its transfer ends at */
@@ -139,5 +140,9 @@ void link_idle(Link *link);
 /* Another ROM or a save state was loaded into the emulator: a transfer that was
  * in progress is no more. */
 void link_machine_changed(Link *link);
+
+/* Another ROM was loaded into the emulator: as link_machine_changed(), and for
+ * a 4-player adapter restarts it as a power cycle on player 1 does. */
+void link_rom_changed(Link *link);
 
 #endif
