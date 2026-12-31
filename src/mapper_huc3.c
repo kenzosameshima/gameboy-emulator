@@ -36,7 +36,9 @@
  *         2 asks for the status, E twice plays a tone
  *
  * Here a command is finished at once, so the semaphore always reads 1. The
- * tones are not played, and alarms are kept in the memory but never go off.
+ * front end plays the tone, the same one whatever the game chose in 26. The
+ * alarm plays it too, as the time gets to the one at 58 with a 1 in 07 and an
+ * odd number in 5F.
  *
  * Sources: Pan Docs, and for how B to E share their bits, what memory can be
  * written and when the time is set, the tests on cartridges in the forum
@@ -72,6 +74,7 @@ enum {
 
     HUC3_EXTENDED_GET_TIME = 0x0,
     HUC3_EXTENDED_SET_TIME = 0x1,
+    HUC3_EXTENDED_TONE = 0xE,
 
     /* Where the memory holds what: the copy of the time that the game reads
      * and writes, whether setting the time is allowed, and the time, 3
@@ -82,6 +85,9 @@ enum {
     HUC3_MINUTES = 0x10,
     HUC3_DAYS = 0x13,
     HUC3_TIME_SIZE = 6,
+    HUC3_TONE_ON = 0x27,
+    HUC3_ALARM = 0x58,          /* minutes and days, like the time */
+    HUC3_ALARM_ON = 0x5F,
     HUC3_READ_ONLY_START = 0x08,
     HUC3_READ_ONLY_END = 0x1F,
 
@@ -197,6 +203,24 @@ static void huc3_set_time(Huc3State *huc3)
     huc3->minute_cycles = 0;
 }
 
+/* It takes the command twice, and a 1 in 27 (Pan Docs). */
+static void huc3_tone(Huc3State *huc3)
+{
+    huc3->tone_armed = !huc3->tone_armed;
+
+    if (!huc3->tone_armed && huc3->memory[HUC3_TONE_ON] == 1) {
+        huc3->tone_requested = true;
+    }
+}
+
+static bool huc3_alarm_is_due(const Huc3State *huc3)
+{
+    return huc3->memory[HUC3_ALARMS_WHILE_ON] == 1 &&
+           (huc3->memory[HUC3_ALARM_ON] & 1) != 0 &&
+           memcmp(huc3->memory + HUC3_ALARM, huc3->memory + HUC3_MINUTES,
+                  HUC3_TIME_SIZE) == 0;
+}
+
 static void huc3_run_command(Huc3State *huc3)
 {
     uint8_t argument = (uint8_t)(huc3->command & 0x0F);
@@ -234,6 +258,8 @@ static void huc3_run_command(Huc3State *huc3)
                        HUC3_TIME_SIZE);
             } else if (argument == HUC3_EXTENDED_SET_TIME) {
                 huc3_set_time(huc3);
+            } else if (argument == HUC3_EXTENDED_TONE) {
+                huc3_tone(huc3);
             }
 
             /* The games wait for this answer to the status request before
@@ -317,7 +343,15 @@ static void huc3_step(Cartridge *cartridge, CpuCycles cycles)
     Huc3State *huc3 = &cartridge->state.huc3;
     uint64_t total = (uint64_t)huc3->minute_cycles + cycles;
 
-    huc3_add_minutes(huc3, total / HUC3_CYCLES_PER_MINUTE);
+    /* One at a time, so that none is missed. */
+    for (uint64_t i = total / HUC3_CYCLES_PER_MINUTE; i != 0; i--) {
+        huc3_add_minutes(huc3, 1);
+
+        if (huc3_alarm_is_due(huc3)) {
+            huc3->tone_requested = true;
+        }
+    }
+
     huc3->minute_cycles = (uint32_t)(total % HUC3_CYCLES_PER_MINUTE);
 }
 
@@ -404,6 +438,8 @@ static void huc3_sync_state(Cartridge *cartridge, StateIo *io)
     state_u8(io, &huc3->index);
     state_u32(io, &huc3->minute_cycles);
     state_require(io, huc3->minute_cycles < HUC3_CYCLES_PER_MINUTE);
+    state_bool(io, &huc3->tone_armed);
+    state_bool(io, &huc3->tone_requested);
     state_bytes(io, huc3->memory, sizeof(huc3->memory));
 
     for (size_t i = 0; i < sizeof(huc3->memory); i++) {

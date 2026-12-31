@@ -100,6 +100,10 @@ enum {
     LINK_WAIT_MS = 10,              /* for the partner, between two looks at
                                        the window's events */
 
+    TONE_FRAMES = 12000,            /* a HuC3's tone: 250 ms at 48 kHz */
+    TONE_FREQUENCY = 880,           /* how it really sounds is not known */
+    TONE_LEVEL = 4000,
+
     PRINTED_MS = 3000,              /* how long the title says so */
 
     MAX_PADS = 4,
@@ -1171,6 +1175,7 @@ typedef struct Audio {
     SDL_AudioDeviceID device;   /* 0 when there is no sound */
     float capacitor_left;
     float capacitor_right;
+    unsigned tone_left;         /* sample frames of a HuC3's tone to come */
 } Audio;
 
 /* Opens the default device and tells the emulator to produce for it. */
@@ -1228,13 +1233,35 @@ static int16_t high_pass(float *capacitor, int16_t sample)
     return out < INT16_MIN ? INT16_MIN : (int16_t)out;
 }
 
+static int16_t add_tone(int16_t sample, int tone)
+{
+    int sum = sample + tone;
+
+    return (int16_t)(sum > INT16_MAX ? INT16_MAX
+                     : sum < INT16_MIN ? INT16_MIN : sum);
+}
+
 /* Sends what the machine has produced since the last call to the speakers. */
 static bool audio_queue(Audio *audio, Emulator *emulator)
 {
     static int16_t chunk[2 * AUDIO_CHUNK_FRAMES];
     size_t frames = emulator_take_audio(emulator, chunk, AUDIO_CHUNK_FRAMES);
 
+    if (emulator_take_tone(emulator)) {
+        audio->tone_left = TONE_FRAMES;
+    }
+
     for (size_t i = 0; i < frames; i++) {
+        if (audio->tone_left != 0) {
+            /* A square wave: two halves to a period. */
+            int tone = audio->tone_left * 2 * TONE_FREQUENCY / AUDIO_RATE % 2
+                       != 0 ? TONE_LEVEL : -TONE_LEVEL;
+
+            chunk[2 * i] = add_tone(chunk[2 * i], tone);
+            chunk[2 * i + 1] = add_tone(chunk[2 * i + 1], tone);
+            audio->tone_left--;
+        }
+
         chunk[2 * i] = high_pass(&audio->capacitor_left, chunk[2 * i]);
         chunk[2 * i + 1] = high_pass(&audio->capacitor_right,
                                      chunk[2 * i + 1]);

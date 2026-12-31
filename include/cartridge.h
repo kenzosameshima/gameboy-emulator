@@ -119,6 +119,8 @@ typedef struct Huc1State {
     bool infrared_selected;   /* A000-BFFF is the infrared port, not RAM */
     uint8_t rom_bank;         /* 6 bits; 0 is a real bank */
     uint8_t ram_bank;         /* 3 bits */
+    bool infrared_light;      /* the receiver sees light; the host's */
+    bool infrared_led;        /* the cartridge's own light is on */
 } Huc1State;
 
 enum {
@@ -135,6 +137,8 @@ typedef struct Huc3State {
     uint8_t answer;           /* 4 bits */
     uint8_t index;            /* into the memory */
     uint32_t minute_cycles;   /* T-cycles into the current minute */
+    bool tone_armed;          /* one of the two tone commands has come */
+    bool tone_requested;      /* and the front end has not taken it */
     uint8_t memory[HUC3_MEMORY_SIZE];   /* 4 bits each */
 } Huc3State;
 
@@ -268,6 +272,21 @@ bool cartridge_has_rumble(const Cartridge *cartridge);
  * stepped and for a cartridge without a motor.
  */
 uint16_t cartridge_take_rumble(Cartridge *cartridge);
+
+/*
+ * Whether a HuC3 has started its tone since the last call: the game asked for
+ * it or the alarm went off. How it sounds is up to the caller. False for other
+ * cartridges.
+ */
+bool cartridge_take_tone(Cartridge *cartridge);
+
+/*
+ * The infrared port of a HuC1: the light its receiver sees, which stays until
+ * the next call, and whether its own is on. Other cartridges see none and are
+ * always off.
+ */
+void cartridge_set_infrared_light(Cartridge *cartridge, bool light);
+bool cartridge_infrared_led(const Cartridge *cartridge);
 
 /* Whether the cartridge has an accelerometer (MBC7). */
 bool cartridge_has_tilt_sensor(const Cartridge *cartridge);

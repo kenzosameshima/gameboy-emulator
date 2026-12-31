@@ -427,6 +427,32 @@ uint16_t cartridge_take_rumble(Cartridge *cartridge)
         : 0;
 }
 
+bool cartridge_take_tone(Cartridge *cartridge)
+{
+    if (cartridge == NULL || cartridge->mapper != CARTRIDGE_MAPPER_HUC3) {
+        return false;
+    }
+
+    bool requested = cartridge->state.huc3.tone_requested;
+
+    cartridge->state.huc3.tone_requested = false;
+
+    return requested;
+}
+
+void cartridge_set_infrared_light(Cartridge *cartridge, bool light)
+{
+    if (cartridge != NULL && cartridge->mapper == CARTRIDGE_MAPPER_HUC1) {
+        cartridge->state.huc1.infrared_light = light;
+    }
+}
+
+bool cartridge_infrared_led(const Cartridge *cartridge)
+{
+    return cartridge != NULL && cartridge->mapper == CARTRIDGE_MAPPER_HUC1 &&
+           cartridge->state.huc1.infrared_led;
+}
+
 bool cartridge_has_tilt_sensor(const Cartridge *cartridge)
 {
     return cartridge != NULL && cartridge->mapper == CARTRIDGE_MAPPER_MBC7;

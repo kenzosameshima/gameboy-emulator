@@ -635,6 +635,26 @@ uint16_t emulator_take_rumble(Emulator *emulator)
 }
 
 
+bool emulator_take_tone(Emulator *emulator)
+{
+    return emulator != NULL && cartridge_take_tone(&emulator->cartridge);
+}
+
+
+void emulator_set_infrared_light(Emulator *emulator, bool light)
+{
+    if (emulator != NULL) {
+        cartridge_set_infrared_light(&emulator->cartridge, light);
+    }
+}
+
+
+bool emulator_infrared_led(const Emulator *emulator)
+{
+    return emulator != NULL && cartridge_infrared_led(&emulator->cartridge);
+}
+
+
 EmulatorStatus emulator_save_battery(
     const Emulator *emulator,
     const char *path,

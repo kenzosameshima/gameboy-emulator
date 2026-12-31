@@ -109,6 +109,7 @@ static const Field left_out[] = {
 
 static const Field mbc1_left_out = FIELD(cartridge.state.mbc1.multicart);
 static const Field mbc3_left_out = FIELD(cartridge.state.mbc3.has_clock);
+static const Field huc1_left_out = FIELD(cartridge.state.huc1.infrared_light);
 
 /* Only rumble cartridges have a motor. What was measured of it is the
  * host's, which a load starts over. */
@@ -214,6 +215,8 @@ static void find_fields(CartridgeMapper mapper)
     } else if (mapper == CARTRIDGE_MAPPER_MBC5_RUMBLE) {
         leave_out(&rumble_left_out[0]);
         leave_out(&rumble_left_out[1]);
+    } else if (mapper == CARTRIDGE_MAPPER_HUC1) {
+        leave_out(&huc1_left_out);
     }
 }
 

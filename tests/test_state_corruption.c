@@ -475,7 +475,8 @@ static void test_every_limit(void)
     static const BadField huc1[] = {
         { "infrared_selected", CARTRIDGE_OFFSET, 2, 0, 0 },
         { "rom_bank", CARTRIDGE_OFFSET + 1, 0x40, 0, 0 },
-        { "ram_bank", CARTRIDGE_OFFSET + 2, 8, 0, 0 }
+        { "ram_bank", CARTRIDGE_OFFSET + 2, 8, 0, 0 },
+        { "infrared_led", CARTRIDGE_OFFSET + 3, 2, 0, 0 }
     };
     static const BadField huc3[] = {
         { "select", CARTRIDGE_OFFSET, 0x10, 0, 0 },
@@ -485,9 +486,11 @@ static void test_every_limit(void)
         { "answer", CARTRIDGE_OFFSET + 4, 0x10, 0, 0 },
         /* A minute is 0F000000 cycles. */
         { "minute_cycles", CARTRIDGE_OFFSET + 9, 0x0F, 0, 0 },
-        { "first of the memory", CARTRIDGE_OFFSET + 10, 0x10, 0, 0 },
-        { "07 of the memory", CARTRIDGE_OFFSET + 17, 2, 0, 0 },
-        { "last of the memory", CARTRIDGE_OFFSET + 265, 0x10, 0, 0 }
+        { "tone_armed", CARTRIDGE_OFFSET + 10, 2, 0, 0 },
+        { "tone_requested", CARTRIDGE_OFFSET + 11, 2, 0, 0 },
+        { "first of the memory", CARTRIDGE_OFFSET + 12, 0x10, 0, 0 },
+        { "07 of the memory", CARTRIDGE_OFFSET + 19, 2, 0, 0 },
+        { "last of the memory", CARTRIDGE_OFFSET + 267, 0x10, 0, 0 }
     };
 
     assert_all_refused(0x00, machine, sizeof(machine) / sizeof(machine[0]));
