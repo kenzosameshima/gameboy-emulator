@@ -8,7 +8,8 @@
  * below as left out on purpose, so a field added to any component fails this
  * test until it is saved or listed.
  *
- * It needs __builtin_clear_padding(), which GCC has and Clang (21) does not.
+ * It needs GCC 14 or newer for __builtin_clear_padding() (GCC 13 leaves some
+ * struct padding uncleared, and Clang 21 lacks the builtin).
  */
 
 #include <assert.h>
@@ -21,9 +22,11 @@
 #include "../src/emulator_internal.h"
 #include "test_util.h"
 
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 14
 #ifdef __has_builtin
 #if __has_builtin(__builtin_clear_padding)
 #define CAN_FIND_PADDING
+#endif
 #endif
 #endif
 

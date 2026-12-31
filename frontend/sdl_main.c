@@ -68,6 +68,7 @@
  */
 
 #include <errno.h>
+#include <limits.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -606,12 +607,33 @@ static bool boot_buttons_from_name(const char *name, uint8_t *buttons)
 
 static int parse_count(const char *text, unsigned long *value)
 {
-    char *end = NULL;
+    unsigned long parsed = 0;
 
-    errno = 0;
-    *value = strtoul(text, &end, 10);
+    if (*text == '\0') {
+        return 0;
+    }
 
-    return errno == 0 && end != text && *end == '\0' && *value > 0;
+    for (; *text != '\0'; text++) {
+        if (*text < '0' || *text > '9') {
+            return 0;
+        }
+
+        unsigned long digit = (unsigned long)(*text - '0');
+
+        if (parsed > (ULONG_MAX - digit) / 10) {
+            return 0;
+        }
+
+        parsed = parsed * 10 + digit;
+    }
+
+    if (parsed == 0) {
+        return 0;
+    }
+
+    *value = parsed;
+
+    return 1;
 }
 
 typedef struct Options {
@@ -644,7 +666,9 @@ static int parse_options(int argc, char **argv, Options *options)
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--scale") == 0 && i + 1 < argc) {
-            if (!parse_count(argv[++i], &options->scale)) {
+            if (!parse_count(argv[++i], &options->scale) ||
+                options->scale >
+                    (unsigned long)(INT_MAX / EMULATOR_SCREEN_WIDTH)) {
                 return 0;
             }
         } else if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc) {

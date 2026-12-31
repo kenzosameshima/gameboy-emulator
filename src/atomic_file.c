@@ -1,3 +1,7 @@
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 200809L
+#endif
+
 #include "atomic_file.h"
 
 #include <stdio.h>
@@ -5,7 +9,41 @@
 #include <string.h>
 
 #ifdef _WIN32
+#include <io.h>
 #include <windows.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
+#endif
+
+#ifndef _WIN32
+/* Best effort: virtual filesystems may refuse to sync a directory. */
+static void sync_parent(const char *path)
+{
+    const char *slash = strrchr(path, '/');
+    int fd;
+
+    if (slash == NULL) {
+        fd = open(".", O_RDONLY | O_DIRECTORY);
+    } else {
+        size_t length = slash == path ? 1 : (size_t)(slash - path);
+        char *dir = malloc(length + 1);
+
+        if (dir == NULL) {
+            return;
+        }
+
+        memcpy(dir, path, length);
+        dir[length] = '\0';
+        fd = open(dir, O_RDONLY | O_DIRECTORY);
+        free(dir);
+    }
+
+    if (fd >= 0) {
+        (void)fsync(fd);
+        close(fd);
+    }
+}
 #endif
 
 /* Moves `from` over `to`, replacing it. */
@@ -20,7 +58,8 @@ static bool replace_file(const char *from, const char *to)
      * leaves the new save in the temporary file.
      */
     for (int attempt = 1;; attempt++) {
-        if (MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING)) {
+        if (MoveFileExA(from, to,
+                        MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
             return true;
         }
 
@@ -36,7 +75,13 @@ static bool replace_file(const char *from, const char *to)
         Sleep(50);
     }
 #else
-    return rename(from, to) == 0;
+    if (rename(from, to) != 0) {
+        return false;
+    }
+
+    sync_parent(to);
+
+    return true;
 #endif
 }
 
@@ -56,19 +101,28 @@ bool atomic_file_write(
     memcpy(temporary, path, name_length);
     memcpy(temporary + name_length, ".tmp", sizeof(".tmp"));
 
-    FILE *file = fopen(temporary, "wb");
-    bool ok = file != NULL;
+    /* Unlink any leftover file or symlink without touching a target. */
+    (void)remove(temporary);
+
+    FILE *file = fopen(temporary, "wbx");
+    bool ok = false;
 
     if (file != NULL) {
         ok = (size == 0 || fwrite(data, 1, size, file) == size);
+        ok = ok && fflush(file) == 0;
+#ifdef _WIN32
+        ok = ok && _commit(_fileno(file)) == 0;
+#else
+        ok = ok && fsync(fileno(file)) == 0;
+#endif
         ok = (fclose(file) == 0) && ok;
-    }
 
-    if (!ok) {
-        remove(temporary);
-    } else {
-        /* Keep a complete temporary save if replacement fails. */
-        ok = replace_file(temporary, path);
+        if (!ok) {
+            remove(temporary);
+        } else {
+            /* Keep a complete temporary save if replacement fails. */
+            ok = replace_file(temporary, path);
+        }
     }
 
     free(temporary);

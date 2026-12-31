@@ -16,6 +16,7 @@ jobs:
   check:
     name: ${{ matrix.cc }}${{ matrix.sanitize && ' + sanitizers' || '' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -36,6 +37,7 @@ jobs:
   sdl:
     name: SDL front end
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
@@ -67,6 +69,9 @@ jobs:
 
       - name: Front-end printer test
         run: make -j"$(nproc)" build/tests/test_sdl_printer && build/tests/test_sdl_printer
+
+      - name: Front-end rumble test
+        run: make -j"$(nproc)" build/tests/test_sdl_rumble && build/tests/test_sdl_rumble
 
   # Windows with MSYS2's UCRT64 toolchain, as the README describes it. The code
   # for Windows (Winsock, UTF-8 paths, replacing a file) is built and run only
@@ -127,6 +132,7 @@ jobs:
   mooneye:
     name: Mooneye ROMs
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
@@ -138,6 +144,7 @@ jobs:
   mooneye-cgb:
     name: Mooneye ROMs, CGB
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
@@ -152,6 +159,7 @@ jobs:
   microtest:
     name: gbmicrotest, mealybug, Blargg, acid2 and AGE
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 

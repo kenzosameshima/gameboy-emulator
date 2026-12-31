@@ -285,6 +285,37 @@ static void test_picture_colors(void)
     emulator_destroy(emulator);
 }
 
+static void test_count_options(void)
+{
+    static const char *const bad[] = {
+        "-1", "+1", " 2", "0", "99999999999999999999999", "12x"
+    };
+    char program[] = "gameboy-sdl";
+    char scale[] = "--scale";
+    char frames[] = "--frames";
+    char too_wide[] = "20000000";
+    char four[] = "4";
+    char sixty[] = "60";
+    Options options;
+
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        char value[32];
+        char *scale_argv[] = { program, scale, value };
+        char *frames_argv[] = { program, frames, value };
+
+        snprintf(value, sizeof(value), "%s", bad[i]);
+        assert(!parse_options(3, scale_argv, &options));
+        assert(!parse_options(3, frames_argv, &options));
+    }
+
+    char *wide_argv[] = { program, scale, too_wide };
+    char *good_argv[] = { program, scale, four, frames, sixty };
+
+    assert(!parse_options(3, wide_argv, &options));
+    assert(parse_options(5, good_argv, &options));
+    assert(options.scale == 4 && options.frames == 60);
+}
+
 int main(void)
 {
     SDL_setenv("SDL_VIDEODRIVER", "dummy", 1);
@@ -302,6 +333,7 @@ int main(void)
     test_picture_colors();
     test_palette_names();
     test_palette_option();
+    test_count_options();
 
     assert(remove(ROM) == 0);
     assert(remove(DMG_ROM) == 0);
