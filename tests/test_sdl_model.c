@@ -268,6 +268,7 @@ static void test_link_options(void)
     char cable[] = "--link-listen";
     char listen[] = "--infrared-listen";
     char connect[] = "--infrared-connect";
+    char adapter[] = "--dmg07-connect";
     char printer[] = "--printer";
     char port[] = "5001";
     Options options;
@@ -281,6 +282,9 @@ static void test_link_options(void)
     assert(options.link_role == LINK_LISTEN);
     assert(parse(connect, NULL, NULL, &options));
     assert(options.link_kind == LINK_INFRARED);
+    assert(options.link_role == LINK_CONNECT);
+    assert(parse(adapter, NULL, NULL, &options));
+    assert(options.link_kind == LINK_DMG07);
     assert(options.link_role == LINK_CONNECT);
     assert(!parse(listen, cable, port, &options));
     assert(!parse(listen, printer, NULL, &options));

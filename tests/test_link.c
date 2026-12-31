@@ -187,8 +187,8 @@ static void test_infrared(void)
     uint32_t start = real_ms();
 
     while (a_frames < 10 || b_frames < 10) {
-        a_frames += a_frames < 10 && step_frame(listener, 1);
-        b_frames += b_frames < 10 && step_frame(caller, 1);
+        a_frames += a_frames < 10 && step_frame(listener, 0);
+        b_frames += b_frames < 10 && step_frame(caller, 0);
         assert(real_ms() - start < 20000);
     }
 
@@ -288,6 +288,205 @@ static void test_infrared_gdma(void)
     link_close(listener);
     emulator_destroy(a);
     emulator_destroy(b);
+}
+
+enum { LOGGED = 40 };
+
+/* A game for the 4-player adapter, as they are written: an interrupt keeps the
+ * byte that came at C100, loads the reply to it and listens for the next, while
+ * the main loop counts in DE. Player `player` (1 to 4) sends two bytes. */
+static Emulator *boot_four_player(unsigned player)
+{
+    static uint8_t rom[LINK_ROM_SIZE];
+    static const uint8_t handler[] = {
+        0xF5, 0xE5,                         /* PUSH AF, HL */
+        0xF0, 0x80, 0x6F,                   /* L = count */
+        0x26, 0xC1, 0xF0, 0x01, 0x77,       /* (C100 + L) = SB */
+        0x26, 0x03, 0x7E, 0xE0, 0x01,       /* SB = (0300 + L) */
+        0x7D, 0x3C, 0xE0, 0x80,             /* count++ */
+        0xFE, LOGGED, 0x28, 0x04,           /* enough? */
+        0x3E, 0x80, 0xE0, 0x02,             /* SC = 80 */
+        0xE1, 0xF1, 0xD9                    /* POP HL, AF; RETI */
+    };
+    static const uint8_t program[] = {
+        0xAF, 0xE0, 0x80, 0xE0, 0x0F, 0x57, 0x5F,   /* 0 in count, IF, DE */
+        0x3E, 0x08, 0xE0, 0xFF,             /* IE = serial */
+        0x3E, 0x80, 0xE0, 0x02, 0xFB,       /* SC = 80, EI */
+        0x13, 0x18, 0xFD                    /* INC DE for ever */
+    };
+    uint8_t *reply = rom + 0x0300;
+
+    memset(rom, 0, sizeof(rom));
+    rom[0x0058] = 0xC3;                     /* JP 0200 */
+    rom[0x005A] = 0x02;
+    rom[0x0100] = 0xC3;                     /* JP 0150 */
+    rom[0x0101] = 0x50;
+    rom[0x0102] = 0x01;
+    memcpy(rom + 0x0150, program, sizeof(program));
+    memcpy(rom + 0x0200, handler, sizeof(handler));
+
+    for (unsigned packet = 0; packet < 2; packet++) {
+        memcpy(reply + 4 * packet, (const uint8_t[]){ 0x88, 0x88, 0x10, 2 }, 4);
+    }
+    if (player == 1) {
+        memset(reply + 4, 0xAA, 4);
+    }
+    reply[12] = (uint8_t)(0x10 * player + 1);
+    reply[13] = (uint8_t)(0x10 * player + 2);
+    if (player == 2) {
+        memset(reply + 20, 0xFF, 4);
+    }
+
+    return boot_rom(rom, EMULATOR_MODEL_DMG);
+}
+
+typedef struct Four {
+    Emulator *machines[4];
+    Link *links[4];
+} Four;
+
+static void open_four(Four *four, Emulator *(*boot_player)(unsigned player))
+{
+    char address[32] = "0";
+    char error[256] = "";
+
+    for (unsigned i = 0; i < 4; i++) {
+        four->machines[i] = boot_player(i + 1);
+        four->links[i] = link_open(LINK_DMG07,
+                                   i == 0 ? LINK_LISTEN : LINK_CONNECT,
+                                   address, four->machines[i], test_clock,
+                                   error, sizeof(error));
+        assert(four->links[i] != NULL);
+
+        /* One after the other, so that the numbers are known. */
+        if (i == 0) {
+            snprintf(address, sizeof(address), "127.0.0.1:%u",
+                     link_port(four->links[0]));
+        } else {
+            settle(four->links[0], four->links[i]);
+        }
+    }
+}
+
+static void close_four(Four *four)
+{
+    for (unsigned i = 0; i < 4; i++) {
+        link_close(four->links[i]);
+        emulator_destroy(four->machines[i]);
+    }
+}
+
+static void run_four(Four *four, unsigned frames)
+{
+    unsigned done[4] = { 0 };
+    uint32_t start = real_ms();
+
+    while (done[0] < frames || done[1] < frames || done[2] < frames ||
+           done[3] < frames) {
+        for (unsigned i = 0; i < 4; i++) {
+            done[i] += done[i] < frames && step_frame(four->links[i], 0);
+        }
+        assert(real_ms() - start < 20000);
+    }
+}
+
+/* A whole session: pings, a transmission, and back to pings. */
+static void test_four_players(void)
+{
+    static const uint8_t expected[LOGGED] = {
+        0xFE, 0x00, 0x00, 0xF0, 0xFE, 0xF0, 0xF0, 0xF0,
+        0xCC, 0xCC, 0xCC, 0xCC,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x11, 0x12, 0x21, 0x22, 0x31, 0x32, 0x41, 0x42,
+        0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+        0xFE, 0x00, 0x00, 0x00
+    };
+    Four four;
+
+    open_four(&four, boot_four_player);
+    run_four(&four, 12);
+
+    for (unsigned i = 0; i < 4; i++) {
+        Emulator *machine = four.machines[i];
+
+        for (unsigned at = 0; at < LOGGED; at++) {
+            uint8_t want = expected[at];
+            uint8_t got = bus_read(&machine->bus, (uint16_t)(0xC100 + at));
+
+            /* The status has the console's own number. */
+            if ((at < 8 || at >= 36) && want != 0xFE) {
+                want = (uint8_t)(want + i + 1);
+            }
+            if (got != want) {
+                fprintf(stderr, "player %u byte %u: %02X, not %02X\n", i + 1, at,
+                        got, want);
+            }
+            assert(got == want);
+        }
+
+        /* And the games had time for something else. */
+        assert((machine->cpu.registers.d << 8 | machine->cpu.registers.e) >
+               30000);
+    }
+
+    close_four(&four);
+}
+
+static Emulator *boot_quiet(unsigned player)
+{
+    (void)player;
+
+    return boot_idle();
+}
+
+/* Players that say nothing stay, one that stops holds the others up, and one
+ * that goes does not. */
+static void test_four_players_wait(void)
+{
+    Four four;
+    char address[32];
+    char error[256];
+
+    open_four(&four, boot_quiet);
+
+    for (unsigned second = 0; second < 25; second++) {
+        skipped_ms += 1000;
+        run_four(&four, 2);
+    }
+    for (unsigned i = 1; i < 4; i++) {
+        assert(link_is_up(four.links[i]));
+    }
+
+    uint64_t before = emulator_frame_count(four.machines[0]);
+
+    for (unsigned i = 0; i < 40; i++) {
+        for (unsigned at = 0; at < 3; at++) {
+            (void)step_frame(four.links[at], 0);
+        }
+        link_idle(four.links[3]);
+    }
+    assert(emulator_frame_count(four.machines[0]) - before <= 3);
+
+    link_close(four.links[3]);
+    uint32_t start = real_ms();
+
+    while (emulator_frame_count(four.machines[0]) - before < 20) {
+        for (unsigned at = 0; at < 3; at++) {
+            (void)step_frame(four.links[at], 0);
+        }
+        assert(real_ms() - start < 20000);
+    }
+
+    /* Its place is free for another. */
+    snprintf(address, sizeof(address), "127.0.0.1:%u",
+             link_port(four.links[0]));
+    four.links[3] = link_open(LINK_DMG07, LINK_CONNECT, address,
+                              four.machines[3], test_clock, error,
+                              sizeof(error));
+    assert(four.links[3] != NULL);
+    settle(four.links[0], four.links[3]);
+    run_four(&four, 5);
+    close_four(&four);
 }
 
 /* Both games swap their bytes and get them right, on every kind of clock. The
@@ -1126,17 +1325,54 @@ static void test_addresses(void)
     emulator_destroy(emulator);
 }
 
+/* A caller that does not say hello is no player. */
+static void test_four_players_strangers(void)
+{
+    Emulator *machine = boot_idle();
+    char error[256];
+    Link *link = link_open(LINK_DMG07, LINK_LISTEN, "0", machine, test_clock,
+                           error, sizeof(error));
+
+    assert(link != NULL);
+
+    for (unsigned kind = 0; kind < 3; kind++) {
+        uint8_t message[LINK_MESSAGE_SIZE] = {
+            LINK_MESSAGE_HELLO, LINK_VERSION, 'G', 'B', 'L', 'I', 'N', 'K', 2
+        };
+        Socket raw = dial(link);
+
+        if (kind == 1) {
+            send_raw(raw, message, sizeof(message));
+        } else if (kind == 2) {
+            memcpy(message + 2, "GB4PLR", 6);
+            message[8] = 1;
+            send_raw(raw, message, sizeof(message));
+        }
+        for (unsigned i = 0; i < 20; i++) {
+            assert(step_frame(link, 1));
+            assert(!link_is_up(link));
+        }
+        close_socket(raw);
+    }
+
+    link_close(link);
+    emulator_destroy(machine);
+}
+
 int main(void)
 {
     test_addresses();
     test_games();
     test_infrared();
     test_infrared_gdma();
+    test_four_players();
+    test_four_players_wait();
     test_transfer_ends_together();
     test_both_internal_clocks();
     test_pause_and_return();
     test_state_loaded_while_linked();
     test_bad_greetings();
+    test_four_players_strangers();
     test_hostile_messages();
     test_infrared_checks();
     test_noise();

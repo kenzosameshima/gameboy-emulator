@@ -8,6 +8,8 @@
  *                    [--link-listen [ADDRESS:]PORT | --link-connect [HOST:]PORT |
  *                     --infrared-listen [ADDRESS:]PORT |
  *                     --infrared-connect [HOST:]PORT |
+ *                     --dmg07-listen [ADDRESS:]PORT |
+ *                     --dmg07-connect [HOST:]PORT |
  *                     --printer]
  *
  * Without a ROM the window waits for one: drop a ROM file on it. A ROM
@@ -35,6 +37,9 @@
  *   --infrared-listen [ADDRESS:]PORT, --infrared-connect [HOST:]PORT
  *               the same for the infrared ports of two HuC1 cartridges, instead
  *               of a cable
+ *   --dmg07-listen [ADDRESS:]PORT, --dmg07-connect [HOST:]PORT
+ *               the same for a 4-player adapter: player 1 listens, and up to
+ *               three others connect
  *   --printer   a Game Boy Printer at the end of the link cable, instead of
  *               another console; prints are saved as PNG files next to the ROM
  *
@@ -650,7 +655,8 @@ static const struct {
     [LINK_CABLE] = { "--link-listen", "--link-connect", "Link cable" },
     [LINK_INFRARED] = {
         "--infrared-listen", "--infrared-connect", "Infrared"
-    }
+    },
+    [LINK_DMG07] = { "--dmg07-listen", "--dmg07-connect", "4-player adapter" }
 };
 
 typedef struct Options {
@@ -1703,6 +1709,8 @@ int main(int argc, char **argv)
                "[--link-listen [ADDRESS:]PORT | --link-connect [HOST:]PORT | "
                "--infrared-listen [ADDRESS:]PORT | "
                "--infrared-connect [HOST:]PORT | "
+               "--dmg07-listen [ADDRESS:]PORT | "
+               "--dmg07-connect [HOST:]PORT | "
                "--printer]",
                argv[0]);
         return 1;

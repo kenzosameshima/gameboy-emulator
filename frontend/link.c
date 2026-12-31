@@ -6,6 +6,7 @@
 #endif
 #endif
 
+#include "dmg07.h"
 #include "link.h"
 
 #include <stdio.h>
@@ -221,7 +222,8 @@ enum {
 
 static const char MAGIC[][6] = {
     [LINK_CABLE] = { 'G', 'B', 'L', 'I', 'N', 'K' },
-    [LINK_INFRARED] = { 'G', 'B', 'L', 'I', 'T', 'E' }
+    [LINK_INFRARED] = { 'G', 'B', 'L', 'I', 'T', 'E' },
+    [LINK_DMG07] = { 'G', 'B', '4', 'P', 'L', 'R' }
 };
 
 typedef enum Connection {
@@ -236,6 +238,18 @@ typedef struct Message {
     uint8_t byte;
     uint64_t time;
 } Message;
+
+/* A console at the adapter, other than the one it is with. */
+typedef struct Player {
+    Socket socket;              /* NO_SOCKET for none */
+    bool up;                    /* it has said hello */
+    bool awaited;               /* its answer to the last byte is to come */
+    uint32_t heard_at;
+    uint32_t sent_at;
+    uint8_t received[LINK_MESSAGE_SIZE];
+    size_t received_size;
+    uint64_t joined;            /* its time 0 in this console's */
+} Player;
 
 struct Link {
     LinkKind kind;
@@ -283,6 +297,14 @@ struct Link {
     size_t first_light;
     size_t light_count;
 
+    /* The 4-player adapter, with LINK_LISTEN. `players` is without this
+     * console, which is player 1; `replies` is with it. */
+    Dmg07 adapter;
+    Player players[DMG07_PLAYERS - 1];
+    uint8_t replies[DMG07_PLAYERS];
+    uint64_t byte_end;          /* when the byte under way ends */
+    bool byte_taken;            /* by this console */
+
     /* The frame that link_run_frame() is in. */
     bool in_frame;
     uint64_t frame;             /* emulator_frame_count() at its start */
@@ -317,12 +339,17 @@ static void disconnect(Link *link)
     set_light(link, false);
 }
 
+static bool has_adapter(const Link *link)
+{
+    return link->kind == LINK_DMG07 && link->role == LINK_LISTEN;
+}
+
 /*
  * A partner that keeps up never has more than a few messages waiting, far less
  * than a socket buffers. If they do not fit it has stopped reading, and is
  * given up.
  */
-static void send_message(Link *link, Message message)
+static bool send_to(const Link *link, Socket socket, Message message)
 {
     uint8_t data[LINK_MESSAGE_SIZE] = { message.type, message.byte };
 
@@ -334,7 +361,12 @@ static void send_message(Link *link, Message message)
         data[8 + i] = (uint8_t)(message.time >> (8 * i));
     }
 
-    if (socket_send(link->partner, data, sizeof(data)) != (int)sizeof(data)) {
+    return socket_send(socket, data, sizeof(data)) == (int)sizeof(data);
+}
+
+static void send_message(Link *link, Message message)
+{
+    if (!send_to(link, link->partner, message)) {
         disconnect(link);
         return;
     }
@@ -374,17 +406,34 @@ static void linked(Link *link)
     link->led_sent = false;
 }
 
+/* False for a message that no version of this kind of link sends. */
+static bool read_message(const Link *link, const uint8_t *data,
+                         Message *message)
+{
+    static const uint8_t nothing[sizeof(MAGIC[0])] = { 0 };
+
+    *message = (Message){ .type = data[0], .byte = data[1] };
+
+    for (unsigned i = 0; i < 8; i++) {
+        message->time |= (uint64_t)data[8 + i] << (8 * i);
+    }
+
+    return message->time <= LAST_TIME &&
+           memcmp(data + 2, message->type == LINK_MESSAGE_HELLO
+                                ? (const void *)MAGIC[link->kind] : nothing,
+                  sizeof(nothing)) == 0;
+}
+
 /*
  * Reads a message and does what it says. False for one that makes no sense,
  * at all or now.
  */
 static bool handle_message(Link *link, const uint8_t *data)
 {
-    static const uint8_t nothing[sizeof(MAGIC[0])] = { 0 };
-    Message message = { .type = data[0], .byte = data[1] };
+    Message message;
 
-    for (unsigned i = 0; i < 8; i++) {
-        message.time |= (uint64_t)data[8 + i] << (8 * i);
+    if (!read_message(link, data, &message)) {
+        return false;
     }
 
     if (link->connection != CONNECTION_UP) {
@@ -393,18 +442,14 @@ static bool handle_message(Link *link, const uint8_t *data)
 
         if (message.type != LINK_MESSAGE_HELLO ||
             message.byte != LINK_VERSION ||
-            memcmp(data + 2, MAGIC[link->kind], sizeof(MAGIC[0])) != 0 ||
-            message.time != role_number(other)) {
+            !(link->kind == LINK_DMG07
+                  ? message.time >= 2 && message.time <= DMG07_PLAYERS
+                  : message.time == role_number(other))) {
             return false;
         }
 
         linked(link);
         return true;
-    }
-
-    if (memcmp(data + 2, nothing, sizeof(nothing)) != 0 ||
-        message.time > LAST_TIME) {
-        return false;
     }
 
     switch (message.type) {
@@ -416,7 +461,7 @@ static bool handle_message(Link *link, const uint8_t *data)
 
         case LINK_MESSAGE_BYTE:
             /* The partner stands still until the last one is answered. */
-            if (link->kind != LINK_CABLE || link->pending) {
+            if (link->kind == LINK_INFRARED || link->pending) {
                 return false;
             }
             link->pending = true;
@@ -461,34 +506,42 @@ static bool handle_message(Link *link, const uint8_t *data)
     return true;
 }
 
+/* Whether a whole message is there. False with `*gone` set if there never will
+ * be one. */
+static bool receive(const Link *link, Socket socket, uint8_t *data,
+                    size_t *data_size, uint32_t *heard_at, bool *gone)
+{
+    int size = socket_receive(socket, data + *data_size,
+                              LINK_MESSAGE_SIZE - *data_size);
+
+    *gone = size == 0 || (size < 0 && !would_wait());
+
+    if (size <= 0) {
+        return false;
+    }
+
+    *data_size = (*data_size + (size_t)size) % LINK_MESSAGE_SIZE;
+
+    if (*data_size == 0) {
+        *heard_at = link->clock();
+    }
+
+    return *data_size == 0;
+}
+
 static void receive_messages(Link *link)
 {
     for (unsigned i = 0; i < MESSAGES_AT_ONCE; i++) {
-        int size = socket_receive(link->partner,
-                                  link->received + link->received_size,
-                                  sizeof(link->received) -
-                                      link->received_size);
+        bool gone;
+        bool whole = receive(link, link->partner, link->received,
+                             &link->received_size, &link->heard_at, &gone);
 
-        if (size < 0 && would_wait()) {
-            return;
-        }
-
-        if (size <= 0) {
+        if (gone || (whole && !handle_message(link, link->received))) {
             disconnect(link);
             return;
         }
 
-        link->received_size += (size_t)size;
-
-        if (link->received_size < sizeof(link->received)) {
-            continue;
-        }
-
-        link->heard_at = link->clock();
-        link->received_size = 0;
-
-        if (!handle_message(link, link->received)) {
-            disconnect(link);
+        if (!whole) {
             return;
         }
     }
@@ -565,9 +618,166 @@ static void finish_call(Link *link)
     greet(link);
 }
 
+/* ---- The players at the adapter ---- */
+
+static void drop_player(Player *player)
+{
+    if (player->socket != NO_SOCKET) {
+        socket_close(player->socket);
+    }
+
+    *player = (Player){ .socket = NO_SOCKET };
+}
+
+static void send_to_player(Link *link, Player *player, Message message)
+{
+    player->sent_at = link->clock();
+
+    if (!send_to(link, player->socket, message)) {
+        drop_player(player);
+    }
+}
+
+/* The byte under way. */
+static void send_byte(Link *link, unsigned at)
+{
+    Player *player = &link->players[at];
+
+    if (player->up) {
+        player->awaited = true;
+        send_to_player(link, player, (Message){
+            .type = LINK_MESSAGE_BYTE,
+            .byte = dmg07_output(&link->adapter, at + 1),
+            .time = link->byte_end - player->joined
+        });
+    }
+}
+
+/* A fourth caller is turned away. */
+static void accept_players(Link *link)
+{
+    for (unsigned i = 0; i < 4; i++) {
+        Socket caller = accept(link->listener, NULL, NULL);
+        unsigned free = 0;
+
+        if (caller == NO_SOCKET) {
+            return;
+        }
+
+        while (free < DMG07_PLAYERS - 1 &&
+               link->players[free].socket != NO_SOCKET) {
+            free++;
+        }
+
+        if (free == DMG07_PLAYERS - 1 || !prepare(caller)) {
+            socket_close(caller);
+            continue;
+        }
+
+        link->players[free] = (Player){
+            .socket = caller, .heard_at = link->clock()
+        };
+    }
+}
+
+/* False for a message that makes no sense, at all or now. */
+static bool handle_player(Link *link, unsigned at)
+{
+    Player *player = &link->players[at];
+    Message message;
+
+    if (!read_message(link, player->received, &message)) {
+        return false;
+    }
+
+    if (!player->up) {
+        if (message.type != LINK_MESSAGE_HELLO ||
+            message.byte != LINK_VERSION ||
+            message.time != role_number(LINK_CONNECT)) {
+            return false;
+        }
+
+        player->up = true;
+        player->joined = link->now;
+        send_to_player(link, player, (Message){
+            .type = LINK_MESSAGE_HELLO,
+            .byte = LINK_VERSION,
+            .time = at + 2
+        });
+
+        /* It is in time for the byte under way, unless that has ended. */
+        if (link->now < link->byte_end) {
+            send_byte(link, at);
+        }
+        return true;
+    }
+
+    if (message.type == LINK_MESSAGE_ANSWER && player->awaited &&
+        message.time == 0) {
+        player->awaited = false;
+        link->replies[at + 1] = message.byte;
+        return true;
+    }
+
+    /* A sign of life. */
+    return message.type == LINK_MESSAGE_PROMISE && message.byte == 0;
+}
+
+static void update_players(Link *link)
+{
+    accept_players(link);
+
+    for (unsigned at = 0; at < DMG07_PLAYERS - 1; at++) {
+        Player *player = &link->players[at];
+
+        for (unsigned i = 0;
+             i < MESSAGES_AT_ONCE && player->socket != NO_SOCKET; i++) {
+            bool gone;
+            bool whole = receive(link, player->socket, player->received,
+                                 &player->received_size, &player->heard_at,
+                                 &gone);
+
+            if (gone || (whole && !handle_player(link, at))) {
+                drop_player(player);
+            } else if (!whole) {
+                break;
+            }
+        }
+
+        if (player->socket != NO_SOCKET &&
+            link->clock() - player->heard_at >=
+                (player->up ? LINK_SILENCE_MS : LINK_GREETING_MS)) {
+            drop_player(player);
+        }
+
+        if (player->up && link->clock() - player->sent_at >= SIGN_OF_LIFE_MS) {
+            send_to_player(link, player, (Message){
+                .type = LINK_MESSAGE_PROMISE
+            });
+        }
+    }
+}
+
+/* The first player whose answer is to come, or NULL. */
+static const Player *awaited_player(const Link *link)
+{
+    for (unsigned at = 0; at < DMG07_PLAYERS - 1; at++) {
+        if (link->players[at].awaited) {
+            return &link->players[at];
+        }
+    }
+
+    return NULL;
+}
+
 /* Does what there is to do on the network, without waiting. */
 static void update(Link *link)
 {
+    if (has_adapter(link)) {
+        update_players(link);
+        return;
+    }
+
     if (link->listener != NO_SOCKET) {
         accept_partner(link);
     } else if (link->connection == CONNECTION_NONE &&
@@ -652,6 +862,20 @@ static void send_started(Link *link)
     });
 }
 
+/* Clocks a byte through the port. A console that does not listen gives 0. */
+static uint8_t swap_byte(Emulator *emulator, uint8_t byte)
+{
+    uint8_t out = 0;
+
+    for (unsigned bit = 8; bit-- > 0;) {
+        out = (uint8_t)(out << 1 |
+                        (emulator_link_clock(emulator, (byte >> bit & 1) != 0)
+                             ? 1 : 0));
+    }
+
+    return out;
+}
+
 /*
  * Takes the partner's byte in, once this console is at the end of its transfer.
  * If it has started one itself it cannot get there, and does not have to: on
@@ -663,14 +887,7 @@ static void take_pending(Link *link)
         return;
     }
 
-    uint8_t answer = 0;
-
-    for (unsigned bit = 8; bit-- > 0;) {
-        bool in = (link->pending_byte >> bit & 1) != 0;
-
-        answer = (uint8_t)(answer << 1 |
-                           (emulator_link_clock(link->emulator, in) ? 1 : 0));
-    }
+    uint8_t answer = swap_byte(link->emulator, link->pending_byte);
 
     link->pending = false;
 
@@ -686,10 +903,38 @@ static void take_pending(Link *link)
     });
 }
 
+/* The adapter: ends the byte under way, once this console is there and the
+ * others have answered, and sends the next. */
+static void clock_players(Link *link)
+{
+    if (link->now < link->byte_end) {
+        return;
+    }
+
+    if (!link->byte_taken) {
+        link->byte_taken = true;
+        link->replies[0] = swap_byte(link->emulator,
+                                     dmg07_output(&link->adapter, 0));
+    }
+
+    if (awaited_player(link) != NULL) {
+        return;
+    }
+
+    link->byte_end += dmg07_reply(&link->adapter, link->replies);
+    link->byte_taken = false;
+    memset(link->replies, 0, sizeof(link->replies));
+
+    for (unsigned at = 0; at < DMG07_PLAYERS - 1; at++) {
+        send_byte(link, at);
+    }
+}
+
 /* Tells the partner how far it can go, if that is `step` further than it knows. */
 static void renew_promise(Link *link, uint64_t step)
 {
-    if (link->connection != CONNECTION_UP ||
+    /* The adapter does not care. */
+    if (link->kind == LINK_DMG07 || link->connection != CONNECTION_UP ||
         link->now + LOOKAHEAD < link->promised + step) {
         return;
     }
@@ -704,6 +949,10 @@ static void renew_promise(Link *link, uint64_t step)
 /* The time the machine can run to by itself. */
 static uint64_t next_stop(const Link *link)
 {
+    if (has_adapter(link)) {
+        return link->byte_end;
+    }
+
     if (link->connection != CONNECTION_UP) {
         return UINT64_MAX;
     }
@@ -803,6 +1052,10 @@ bool link_run_frame(Link *link, uint32_t wait_ms, EmulatorStatus *status)
         send_started(link);
         take_pending(link);
 
+        if (has_adapter(link)) {
+            clock_players(link);
+        }
+
         bool runs = run_machine(link);
 
         if (!runs || frame_is_over(link)) {
@@ -816,7 +1069,9 @@ bool link_run_frame(Link *link, uint32_t wait_ms, EmulatorStatus *status)
             continue;
         }
 
-        if (link->pending) {
+        const Player *awaited = awaited_player(link);
+
+        if (link->pending || (has_adapter(link) && awaited == NULL)) {
             continue;
         }
 
@@ -829,13 +1084,15 @@ bool link_run_frame(Link *link, uint32_t wait_ms, EmulatorStatus *status)
             return false;
         }
 
-        if (link->connection == CONNECTION_UP) {
-            uint32_t wait = wait_ms - waited;
+        uint32_t wait = wait_ms - waited;
 
-            if (wait > SIGN_OF_LIFE_MS) {
-                wait = SIGN_OF_LIFE_MS;
-            }
+        if (wait > SIGN_OF_LIFE_MS) {
+            wait = SIGN_OF_LIFE_MS;
+        }
 
+        if (awaited != NULL) {
+            wait_for(awaited->socket, false, wait);
+        } else if (link->connection == CONNECTION_UP) {
             wait_for(link->partner, false, wait);
         }
     }
@@ -951,7 +1208,7 @@ static bool start_listening(Link *link, char *error, size_t error_size)
         set_listen_option(link->listener) &&
         bind(link->listener, (const struct sockaddr *)&link->address,
              size) == 0 &&
-        listen(link->listener, 1) == 0 &&
+        listen(link->listener, DMG07_PLAYERS - 1) == 0 &&
         getsockname(link->listener, (struct sockaddr *)&link->address,
                     &size) == 0) {
         return true;
@@ -992,6 +1249,11 @@ Link *link_open(
     link->listener = NO_SOCKET;
     link->partner = NO_SOCKET;
     link->closed_at = clock() - LINK_RETRY_MS;      /* calls at once */
+    link->byte_end = dmg07_start(&link->adapter);
+
+    for (unsigned at = 0; at < DMG07_PLAYERS - 1; at++) {
+        link->players[at].socket = NO_SOCKET;
+    }
 
     if (!find_address(link, address, error, error_size) ||
         (role == LINK_LISTEN && !start_listening(link, error, error_size))) {
@@ -1020,6 +1282,10 @@ void link_close(Link *link)
     }
     disconnect(link);
 
+    for (unsigned at = 0; at < DMG07_PLAYERS - 1; at++) {
+        drop_player(&link->players[at]);
+    }
+
     if (link->listener != NO_SOCKET) {
         socket_close(link->listener);
     }
@@ -1030,6 +1296,12 @@ void link_close(Link *link)
 
 bool link_is_up(const Link *link)
 {
+    for (unsigned at = 0; at < DMG07_PLAYERS - 1; at++) {
+        if (link->players[at].up) {
+            return true;
+        }
+    }
+
     return link->connection == CONNECTION_UP;
 }
 
