@@ -181,5 +181,8 @@ jobs:
       - name: Run the mealybug VRAM DMA ROMs on a Game Boy Color
         run: make -j"$(nproc)" mealybug-dma
 
+      - name: Run the OAM DMA ROM on a DMG and on a Game Boy Color
+        run: make -j"$(nproc)" strikethrough strikethrough-cgb
+
       - name: Run the AGE ROMs on a DMG and on a Game Boy Color
         run: make -j"$(nproc)" age age-cgb

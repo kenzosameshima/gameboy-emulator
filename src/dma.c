@@ -79,6 +79,12 @@ void dma_divert(Dma *dma, uint16_t address, uint8_t value)
     dma->diverted_index = (uint8_t)address;
 }
 
+/* Where in OAM this M-cycle's byte goes. */
+static uint8_t dma_oam_index(const Dma *dma)
+{
+    return dma->diverted ? dma->diverted_index : dma->copied;
+}
+
 /* The bytes of this M-cycle are done with. */
 static void dma_end_cycle(Dma *dma)
 {
@@ -89,7 +95,7 @@ static void dma_end_cycle(Dma *dma)
 void dma_pause(Dma *dma)
 {
     if (dma->copying) {
-        ppu_hold_oam(dma->ppu);
+        ppu_hold_oam(dma->ppu, PPU_OAM_STANDING_STILL, dma_oam_index(dma));
     }
 
     dma_end_cycle(dma);
@@ -99,9 +105,10 @@ void dma_pause(Dma *dma)
 static void dma_tick(Dma *dma)
 {
     bool starting = false;
+    uint8_t index = dma_oam_index(dma);
 
     if (dma->copying) {
-        ppu_hold_oam(dma->ppu);
+        ppu_hold_oam(dma->ppu, PPU_OAM_COPYING, index);
     }
 
     if (dma->startup != 0) {
@@ -111,8 +118,6 @@ static void dma_tick(Dma *dma)
 
     /* A transfer that is already running carries on until it is replaced. */
     if (dma->copying && !starting) {
-        uint8_t index = dma->diverted ? dma->diverted_index : dma->copied;
-
         if (index < PPU_OAM_SIZE) {
             ppu_oam_dma_write(dma->ppu, index, dma_fetch(dma));
         } else {

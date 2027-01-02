@@ -40,6 +40,9 @@
 #               speeds (hdma_timing-C), and what HALT does to it
 #               (hdma_during_halt-C). They send their verdict over the serial
 #               port as the Mooneye ROMs do. Runner: build/rom_test.
+#   strikethrough  Hacktix's strikethrough.gb, which draws a line while an OAM
+#               DMA runs, compared with its picture. Runner: build/screen_test.
+#   strikethrough-cgb  the same on a Game Boy Color.
 #   age         the AGE test ROMs verified on a DMG CPU C. Most run to LD B,B
 #               and leave their verdict in the registers (3 5 8 13 21 34 in B,
 #               C, D, E, H and L for a pass); the m3-bg ROMs are compared with
@@ -115,6 +118,15 @@ case "$suite_name" in
         runner="${runner:-$root/build/rom_test}"
         model=cgb
         ;;
+    strikethrough)
+        rom_dirs=(strikethrough)
+        runner="${runner:-$root/build/screen_test}"
+        ;;
+    strikethrough-cgb)
+        rom_dirs=(strikethrough)
+        runner="${runner:-$root/build/screen_test}"
+        model=cgb
+        ;;
     age)
         rom_dirs=(age-test-roms)
         runner="${runner:-$root/build/rom_test}"
@@ -127,7 +139,7 @@ case "$suite_name" in
         model=cgb
         ;;
     *)
-        echo "Usage: $0 microtest|mealybug|mealybug-cgb|blargg|cgb-acid2|blargg-cgb|mealybug-dma|age|age-cgb [runner binary [screenshot runner]]" >&2
+        echo "Usage: $0 microtest|mealybug|mealybug-cgb|blargg|cgb-acid2|blargg-cgb|mealybug-dma|strikethrough|strikethrough-cgb|age|age-cgb [runner binary [screenshot runner]]" >&2
         exit 2
         ;;
 esac
@@ -162,7 +174,7 @@ fetch() {
     # Only the suites run here: name them one by one, since unzip's wildcards
     # do not reliably cross directory levels.
     unzip -Z1 "$archive" |
-        grep -E '^(gbmicrotest|mealybug-tearoom-tests|blargg|cgb-acid2|dmg-acid2|age-test-roms)/' |
+        grep -E '^(gbmicrotest|mealybug-tearoom-tests|blargg|cgb-acid2|dmg-acid2|age-test-roms|strikethrough)/' |
         tr '\n' '\0' |
         xargs -0 unzip -q -o "$archive" -d "$release"
     rm -f "$archive"
@@ -255,6 +267,11 @@ list_roms() {
         mealybug-dma)
             find "$release/mealybug-tearoom-tests/dma" -name '*.gb' | sort |
                 sed 's/$/||/'
+            ;;
+        strikethrough|strikethrough-cgb)
+            local t="$release/strikethrough/strikethrough"
+            # The collection gives it half a second.
+            echo "$t.gb|$t-$model.png|--frames 30"
             ;;
         age)
             list_age_roms 'dmgC'

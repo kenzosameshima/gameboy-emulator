@@ -142,6 +142,7 @@ ROM_TESTS = roms/[0-9]*.gb roms/cpu_instrs.gb roms/mem_timing.gb \
 
 .PHONY: all clean test rom-test check sdl mooneye mooneye-cgb microtest mealybug blargg \
 	mealybug-cgb cgb-acid2 blargg-cgb mealybug-dma \
+	strikethrough strikethrough-cgb \
 	age age-cgb
 
 # Keep object files between runs so unchanged tests are not rebuilt.
@@ -302,6 +303,10 @@ blargg-cgb: $(SCREEN_TEST)
 # whether they pass.
 mealybug-dma: $(ROM_TEST)
 	tools/testroms.sh mealybug-dma $(ROM_TEST)
+
+# What the PPU reads of OAM during an OAM DMA, on a DMG and on a Game Boy Color.
+strikethrough strikethrough-cgb: $(SCREEN_TEST)
+	tools/testroms.sh $@ $(SCREEN_TEST)
 
 
 # The AGE test ROMs, on a DMG and on a Game Boy Color. Most leave a verdict in

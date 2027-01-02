@@ -105,7 +105,7 @@ static uint16_t shade_pixel(
 typedef struct LineSprite {
     uint8_t index;   /* position in OAM, which breaks ties */
     int x;           /* leftmost screen column, may be negative */
-    uint8_t tile;
+    uint8_t tile;    /* this and the flags are read by the sprite's fetch */
     uint8_t flags;
     unsigned row;    /* row of the sprite on this line, before any flip */
 } LineSprite;
@@ -142,7 +142,6 @@ static unsigned select_sprites(
 
     for (unsigned i = 0; i < SPRITE_COUNT && count < SPRITES_PER_LINE; i++) {
         const uint8_t *scanned = ppu->sprite_positions[i];
-        const uint8_t *entry = &ppu->oam[i * SPRITE_BYTES];
         int top = (int)scanned[0] - SPRITE_Y_OFFSET;
         int row = (int)ppu->ly - top;
 
@@ -153,8 +152,6 @@ static unsigned select_sprites(
         LineSprite sprite = {
             .index = (uint8_t)i,
             .x = (int)scanned[1] - SPRITE_X_OFFSET,
-            .tile = entry[2],
-            .flags = entry[3],
             .row = (unsigned)row
         };
 
@@ -264,8 +261,10 @@ typedef struct RenderTiming {
      * other pixels read them at their own dot, and all do the palettes. */
     uint8_t first_pixel_delay;
 
-    /* Into a sprite's fetch: the sprite size (LCDC bit 2), once for each of
-     * the two bytes of its row. */
+    /* Into a sprite's fetch: its tile and flags in OAM, which matters while the
+     * OAM DMA runs, and the sprite size (LCDC bit 2), once for each of the two
+     * bytes of its row. */
+    uint8_t sprite_oam_read_dot;
     uint8_t sprite_low_read_dot;
     uint8_t sprite_high_read_dot;
 
@@ -284,7 +283,8 @@ typedef struct RenderTiming {
  *                      m3_scy_change)
  *   first_pixel_delay  m3_lcdc_bg_en_change and m3_lcdc_obj_en_change
  *   sprite reads       m3_lcdc_obj_size_change*: 3 or 4 for the low byte,
- *                      exactly 6 for the high one
+ *                      exactly 6 for the high one. No ROM shows the dot for OAM;
+ *                      it is 2 before the low byte, as in SameBoy
  *   window             gambatte's window/ ROMs, late_wy_* and arg/late_wy_* for
  *                      the WY lag, late_disable_* for the enable bit
  *
@@ -294,13 +294,15 @@ typedef struct RenderTiming {
  *                      with its second version; SameBoy too
  *   first_pixel_delay  m3_lcdc_bg_en_change*, m3_lcdc_obj_en_change*
  *   sprite reads       m3_lcdc_obj_size_change*: exactly 2 for the low byte, 4
- *                      or 5 for the high one; SameBoy has them 2 dots apart
+ *                      or 5 for the high one; SameBoy has them 2 dots apart.
+ *                      OAM is read before the low byte, and 1 is the only dot
+ *                      there that gives Hacktix's strikethrough.gb its picture
  *   hidden sprites     SameBoy, and two of gambatte's sprites/ ROMs
  *   window             the same ROMs as on a DMG, and late_reenable_*
  */
 static const RenderTiming render_timing[2] = {
-    { 1, 1, 4, 6, false, { 2, 2 } },
-    { 0, 0, 2, 4, true, { 5, 2 } }
+    { 1, 1, 2, 4, 6, false, { 2, 2 } },
+    { 0, 0, 1, 2, 4, true, { 5, 2 } }
 };
 
 static const RenderTiming *ppu_render_timing(const Ppu *ppu)
@@ -627,6 +629,40 @@ static uint8_t sprite_row_byte(
     ];
 }
 
+/*
+ * Reads the byte of OAM at `index` as a sprite's fetch does at `dot`. While the
+ * OAM DMA has OAM the address is the DMA's, and only bit 0 is still the PPU's
+ * (SameBoy; strikethrough.gb, checked on a DMG and on three CGBs).
+ */
+static uint8_t fetched_oam_byte(const Ppu *ppu, unsigned index, unsigned dot)
+{
+    unsigned later = ppu->oam_hold_count;
+
+    /* `later` becomes the first M-cycle of the DMA after this dot. */
+    while (later > 0 && ppu->oam_holds[later - 1].dot > dot) {
+        later--;
+    }
+
+    if (later > 0) {
+        const PpuOamHold *hold = &ppu->oam_holds[later - 1];
+        unsigned length = speed_real_cycles(ppu->speed->doubled,
+                                            CYCLES_PER_MCYCLE);
+
+        if (dot < hold->dot + length) {
+            index = (hold->index & ~1u) | (index & 1);
+        }
+    }
+
+    /* The line is drawn later: undo what the DMA wrote there since. */
+    for (unsigned i = later; i < ppu->oam_hold_count; i++) {
+        if (ppu->oam_holds[i].index == index) {
+            return ppu->oam_holds[i].before;
+        }
+    }
+
+    return ppu_oam_byte(ppu, (uint8_t)index);
+}
+
 /* Whether the OBJ layer is on for a DMG's sprite fetch at `dot`. */
 static bool obj_layer_on(const Ppu *ppu, unsigned dot)
 {
@@ -688,7 +724,7 @@ PER_CONSOLE static inline unsigned run_fifo(
     const Ppu *ppu,
     bool is_cgb,
     uint8_t lcdc,
-    const LineSprite sprites[SPRITES_PER_LINE],
+    LineSprite sprites[SPRITES_PER_LINE],
     unsigned sprite_count,
     bool fetched[SPRITES_PER_LINE],
     unsigned fetch_dots[SPRITES_PER_LINE],
@@ -858,9 +894,16 @@ PER_CONSOLE static inline unsigned run_fifo(
 
         if (sprite_waiting) {
             if (since_push >= FETCH_DOTS) {
+                LineSprite *sprite = &sprites[next_sprite];
+                unsigned entry = sprite->index * SPRITE_BYTES;
+                unsigned oam_dot = dot + timing->sprite_oam_read_dot;
+
+                sprite->tile = fetched_oam_byte(ppu, entry + 2, oam_dot);
+                sprite->flags = fetched_oam_byte(ppu, entry + 3, oam_dot);
+
                 if (is_cgb) {
                     fetcher.unsigned_byte = sprite_row_byte(
-                        ppu, &sprites[next_sprite],
+                        ppu, sprite,
                         dot + timing->sprite_high_read_dot, 1);
                 }
 
@@ -1168,6 +1211,13 @@ void ppu_render_scanline(Ppu *ppu)
     run_line(ppu, &run);
     ppu->unsigned_tile_byte = run.unsigned_byte;
     ppu->window_carried = run.window_carried;
+
+    /* The PPU has one place for a sprite's Y and its tile number (SameBoy). */
+    for (unsigned i = 0; i < run.sprite_count; i++) {
+        if (run.fetched[i]) {
+            ppu->last_position[0] = run.sprites[i].tile;
+        }
+    }
 
     const HardwareMode mode = *ppu->hardware;
 
