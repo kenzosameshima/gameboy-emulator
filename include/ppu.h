@@ -110,6 +110,20 @@ typedef struct PpuRegisterWrite {
     uint8_t value;
 } PpuRegisterWrite;
 
+/* What the OAM DMA does with OAM in an M-cycle. */
+typedef enum PpuOamUse {
+    PPU_OAM_FREE,
+    PPU_OAM_COPYING,
+    PPU_OAM_STANDING_STILL      /* in HALT or the pause of a speed switch */
+} PpuOamUse;
+
+/* An M-cycle in which the OAM DMA has OAM. */
+typedef struct PpuOamHold {
+    uint16_t dot;       /* the dot of the line it starts at */
+    uint8_t index;      /* the byte of OAM the DMA is at */
+    uint8_t before;     /* what was there */
+} PpuOamHold;
+
 enum {
     /*
      * As many as a line can take. An instruction that writes takes 2 M-cycles
@@ -118,7 +132,11 @@ enum {
      * two M-cycles running, such as LD [a16],SP. A DMG has time for 57, of
      * which one to a palette takes two entries.
      */
-    PPU_WRITE_LOG_SIZE = 115
+    PPU_WRITE_LOG_SIZE = 115,
+
+    /* The M-cycles of 2 dots from the start of drawing (dot 80) to the end of
+     * a line, the most the OAM DMA can take in it. */
+    PPU_OAM_LOG_SIZE = 188
 };
 
 typedef struct Ppu {
@@ -137,8 +155,12 @@ typedef struct Ppu {
     uint8_t sprite_positions[PPU_SPRITE_COUNT][2];
     uint8_t scanned_sprites;
 
-    /* The OAM DMA has OAM in the M-cycle under way; ppu_step() clears it. */
-    bool oam_held;
+    /* The Y and X the PPU read last, which the scan goes on with while the OAM
+     * DMA copies. A sprite's fetch leaves its tile number in place of the Y. */
+    uint8_t last_position[2];
+
+    /* Of the M-cycle under way; ppu_step() sets it back to PPU_OAM_FREE. */
+    PpuOamUse oam_use;
 
     /*
      * The CGB's palette memory. A colour is RGB555, low byte first; bit 15 is
@@ -211,6 +233,11 @@ typedef struct Ppu {
     uint8_t line_registers[PPU_LOGGED_COUNT];
     PpuRegisterWrite writes[PPU_WRITE_LOG_SIZE];
     unsigned write_count;
+
+    /* The M-cycles of this line's drawing in which the OAM DMA has had OAM, for
+     * what the sprite fetches read there. */
+    PpuOamHold oam_holds[PPU_OAM_LOG_SIZE];
+    unsigned oam_hold_count;
 
     InterruptRegisters *interrupts;
     const HardwareMode *hardware;
@@ -312,12 +339,14 @@ uint8_t ppu_read(const Ppu *ppu, uint16_t address);
 void ppu_write(Ppu *ppu, uint16_t address, uint8_t value);
 
 /*
- * The OAM DMA has OAM in the M-cycle that the next ppu_step() passes: the scan
- * finds none of the sprites it comes to in that time, and they are not drawn on
- * the line. To be called in each M-cycle of a transfer, before its byte is
- * written, and also while it stands still.
+ * The OAM DMA has OAM in the M-cycle that the next ppu_step() passes. While it
+ * copies, the scan takes every sprite it comes to for one at the position it
+ * read last; while it stands still, the scan finds none. A sprite fetched in
+ * that time gets its tile and flags from the two bytes around `index`, where the
+ * transfer is, instead of its own. To be called in each M-cycle of a transfer,
+ * before its byte is written.
  */
-void ppu_hold_oam(Ppu *ppu);
+void ppu_hold_oam(Ppu *ppu, PpuOamUse use, uint8_t index);
 
 /* Writes an OAM byte regardless of the mode, as OAM DMA does. */
 void ppu_oam_dma_write(Ppu *ppu, uint8_t index, uint8_t value);

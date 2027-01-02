@@ -1,0 +1,2 @@
+# ROMs of the strikethrough suite that are known to fail on a Game Boy Color, one path
+# per line relative to the release. The only one passes. See tools/testroms.sh.

@@ -482,8 +482,8 @@ static bool scan_finds_sprite(
 }
 
 /*
- * The scan reads sprite n at dot 2n. While the DMA has OAM it finds nothing; a
- * sprite it has read stays where it was, though the transfer writes over it.
+ * The scan reads sprite n at dot 2n. While the DMA has OAM it finds none that it
+ * comes to; a sprite it has read stays where it was, though the transfer writes over it.
  */
 static void test_hides_sprites_from_the_scan(void)
 {
@@ -570,6 +570,87 @@ static void test_a_paused_transfer_keeps_oam(void)
     test_machine_destroy(&m);
 }
 
+/*
+ * While the DMA copies, the scan goes on with the position it read last, here
+ * sprite 39's on the line before, so it finds the ten sprites a line can have,
+ * all at X 8: 11 dots for the first and 6 for each of the others.
+ */
+static void test_the_scan_repeats_the_last_position(void)
+{
+    TestMachine m;
+
+    scan_machine_init(&m, 39, true);
+    m.ppu.oam[4 * 39] = SCAN_LINE + 16;
+    assert(scan_finds_sprite(&m, BLANK_PAGE,
+                             SCAN_LINE * PPU_DOTS_PER_LINE - 8, 4));
+    assert(m.ppu.drawing_end_dot == BLANK_LINE_END + 11 + 9 * 6);
+    test_machine_destroy(&m);
+
+    /* Drawn on the line before too, it leaves its tile number, 0, as the Y. */
+    scan_machine_init(&m, 39, true);
+    assert(!scan_finds_sprite(&m, BLANK_PAGE,
+                              SCAN_LINE * PPU_DOTS_PER_LINE - 8, 4));
+    test_machine_destroy(&m);
+}
+
+/*
+ * Draws SCAN_LINE with sprite 0 at column 0, whose own tile is `tile`, and a
+ * transfer whose first byte is copied in the M-cycle that starts at `dot`.
+ * Every byte of it is 0 but the one at `marked`, which is 1. True if the sprite
+ * shows: tile 1 is black and tile 0 blank.
+ */
+static bool sprite_shows(uint8_t tile, unsigned dot, unsigned marked)
+{
+    TestMachine m;
+
+    scan_machine_init(&m, 0, true);
+    m.ppu.oam[2] = tile;
+    ppu_write(&m.ppu, PPU_OBP0_ADDRESS, 0xFC);
+
+    for (unsigned i = 16; i < 32; i++) {
+        m.ppu.vram[i] = 0xFF;
+    }
+
+    bus_write(&m.bus, (uint16_t)((BLANK_PAGE << 8) + marked), 1);
+
+    while (m.ppu.ly != SCAN_LINE ||
+           m.ppu.line_dot != dot - DMA_STARTUP_CYCLES * 4) {
+        assert(m.ppu.ly <= SCAN_LINE);
+        run_dots(&m, 4, 4);
+    }
+
+    bus_write(&m.bus, DMA_ADDRESS, BLANK_PAGE);
+
+    while (m.ppu.ly == SCAN_LINE) {
+        run_dots(&m, 4, 4);
+    }
+
+    bool shows = m.ppu.framebuffer[SCAN_LINE * PPU_SCREEN_WIDTH] == 3;
+
+    test_machine_destroy(&m);
+
+    return shows;
+}
+
+/*
+ * The fetch of a sprite at column 0 begins at dot 97 and reads OAM a dot or two
+ * later, so in the M-cycle from dot 96 to 99. During a transfer it gets the two
+ * bytes there, an even one for the tile.
+ */
+static void test_a_sprite_fetch_reads_where_the_transfer_is(void)
+{
+    for (unsigned marked = 0; marked < 8; marked++) {
+        /* At dot 96 these are at bytes 4 and 3, so in the pairs 4-5 and 2-3. */
+        assert(sprite_shows(1, 80, marked) == (marked == 4));
+        assert(sprite_shows(1, 84, marked) == (marked == 2));
+    }
+
+    /* A transfer that begins after the fetch does not change the sprite, though
+     * it writes over its tile before the line is over. */
+    assert(!sprite_shows(0, 100, 2));
+    assert(sprite_shows(1, 100, 0));
+}
+
 /* Bytes of the VRAM DMA that take no time, as a speed switch begins, are gone
  * when the transfer goes on after the pause. */
 static void test_a_diverted_byte_lasts_one_m_cycle(void)
@@ -607,6 +688,8 @@ int main(void)
     test_hides_sprites_from_the_scan();
     test_a_restart_keeps_oam();
     test_a_paused_transfer_keeps_oam();
+    test_the_scan_repeats_the_last_position();
+    test_a_sprite_fetch_reads_where_the_transfer_is();
     test_a_diverted_byte_lasts_one_m_cycle();
 
     printf("OAM DMA tests passed!\n");

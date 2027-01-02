@@ -6,6 +6,9 @@
 /* The value of a logged register at `dot` of the line being drawn. */
 uint8_t ppu_register_at(const Ppu *ppu, PpuLoggedRegister reg, unsigned dot);
 
+/* A byte of OAM, or of the memory behind it from A0 up. */
+uint8_t ppu_oam_byte(const Ppu *ppu, uint8_t low);
+
 /*
  * Draws line `ppu->ly` into the framebuffer from the registers, VRAM and
  * OAM as they are now: background, window, then sprites (ppu_render.c).

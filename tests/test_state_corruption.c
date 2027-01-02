@@ -29,17 +29,17 @@ enum {
     REGISTERS_SIZE = 362,
 
     /* SVBK and FF72-FF75, ahead of the work RAM. */
-    MEMORY_AT = 63551,
+    MEMORY_AT = 64306,
     MEMORY_REGISTERS_SIZE = 5,
 
     /* Double speed, and whether a switch is armed. */
-    SPEED_AT = 96451,
+    SPEED_AT = 97206,
 
     /* Source, destination, length, transfer, request, HBlank seen. */
-    HDMA_AT = 96453,
+    HDMA_AT = 97208,
     HDMA_SIZE = 8,
 
-    CARTRIDGE_OFFSET = 96461,
+    CARTRIDGE_OFFSET = 97216,
     /* The most: the MBC7. A HuC3 has 10 bytes of registers and then its
      * memory, whose bytes are all alike but one. */
     CARTRIDGE_REGISTERS_SIZE = 23,
@@ -303,9 +303,11 @@ enum {
     LOG_ENTRIES = 115,
     OAM_EXTRA_AT = 17238,
     SCANNED_SPRITES_AT = 17342,
-    FRAMEBUFFER_AT = 17471,
+    FRAMEBUFFER_AT = 17473,
     PIXELS = EMULATOR_SCREEN_WIDTH * EMULATOR_SCREEN_HEIGHT,
-    LAST_PIXEL_AT = FRAMEBUFFER_AT + 2 * (PIXELS - 1)
+    LAST_PIXEL_AT = FRAMEBUFFER_AT + 2 * (PIXELS - 1),
+    OAM_HOLDS_AT = FRAMEBUFFER_AT + 2 * PIXELS,
+    OAM_HOLDS = 188
 };
 
 /* Values just past a limit, and pairs of values that do not go together. */
@@ -438,6 +440,8 @@ static void test_every_limit(void)
         { "logged register", LOG_AT + 3, 8, 0, 0 },
         { "last logged register", LOG_AT + 4 * LOG_ENTRIES - 1, 8, 0,
           0 },
+        { "oam_hold_count", OAM_HOLDS_AT, OAM_HOLDS + 1, 0, 0 },
+        { "dot of an OAM hold", OAM_HOLDS_AT + 1, 0xC8, OAM_HOLDS_AT + 2, 1 },
         { "first pixel", FRAMEBUFFER_AT, 4, 0, 0 },
         { "last pixel", LAST_PIXEL_AT, 4, 0, 0 },
         { "high byte of a pixel", LAST_PIXEL_AT + 1, 1, 0, 0 }

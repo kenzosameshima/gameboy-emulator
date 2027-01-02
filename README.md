@@ -325,7 +325,9 @@ Writing a page number XX to `FF46` copies the 160 bytes at `XX00` into OAM, one 
 
 Everything else is free, such as work RAM with a VRAM source, or ROM on a CGB with a work RAM source. These are gambatte's rules, which its `oamdma` ROMs show on a DMG and on a CPU CGB C. SameBoy has the same buses, but other values in OAM after some writes.
 
-**Sprites.** The PPU's scan reads the position of sprite n at dot 2n of a line, and finds nothing while a transfer has OAM, so the line is drawn without the sprites it came to then. The ones it had read before stay where they were, though the transfer writes over them. A transfer that stands still keeps OAM too. gambatte's `late_sp` ROMs show it on both consoles and at both speeds. A sprite's tile and flags are still read from OAM as it is when the line is drawn; what a console reads there during a transfer is not modelled.
+**Sprites.** The PPU's scan reads the position of sprite n at dot 2n of a line, and cannot while a transfer has OAM, so the line is drawn without the sprites it came to then. The ones it had read before stay where they were, though the transfer writes over them. gambatte's `late_sp` ROMs show it on both consoles and at both speeds. In place of each sprite it cannot read, the scan takes the position it read last, which can be one from the line before: if that is on the line, the line has up to ten sprites there. While the transfer stands still, the scan finds nothing instead (SameBoy, which notes that some consoles differ).
+
+A sprite's tile and flags are read when it is fetched, while the line is drawn. During a transfer the address is the transfer's own but for bit 0, so the fetch gets the two bytes of OAM around the one being copied: the even one is the tile and the odd one the flags. Before and after the transfer it gets the sprite's own, as they were at that dot. Hacktix's `strikethrough.gb`, whose pictures its collection checked on a DMG CPU C and on CGBs with a CPU B, C and E, shows both rules. The exact dot of the read is known only for a CGB at normal speed. Assumed are double speed, and what the scan and a fetch get when a VRAM DMA runs at the same time. That a fetch leaves its tile number as the last Y is SameBoy's.
 
 **VRAM DMA.** On a CGB both DMAs can run at once, and this one then copies the other's bytes: see [VRAM DMA](#vram-dma).
 
@@ -409,20 +411,20 @@ The host's side is a separate module, `AudioOutput` (`audio_output.c`): the samp
 
 Each component has one `*_sync_state()` function next to its other code, which passes its fields through a `StateIo` (`include/state_io.h`). The same list of calls saves and loads, so the two directions cannot disagree. `emulator_sync_state()` puts them together, and `src/emulator_state.c` adds the header and the file.
 
-#### File format, version 19
+#### File format, version 20
 
-Everything is little-endian with no padding. Booleans are one byte, 0 or 1. The size depends only on the cartridge: 96,490 bytes plus the mapper registers and the RAM.
+Everything is little-endian with no padding. Booleans are one byte, 0 or 1. The size depends only on the cartridge: 97,245 bytes plus the mapper registers and the RAM.
 
 | Header | Bytes |
 | --- | --- |
 | `47 42 53 54 41 54 45 1A` (`GBSTATE`, `1A`) | 8 |
-| Format version, 19 | 4 |
+| Format version, 20 | 4 |
 | ROM size in bytes | 8 |
 | CRC-32 of the ROM | 4 |
 | Model: 0 a DMG, 1 a CGB in compatibility mode, 2 a CGB in CGB mode | 1 |
 | CRC-32 of everything after the header | 4 |
 
-Version 1 had no model byte, versions 1 and 2 had one byte a pixel, versions 1 to 3 had one bank of VRAM, two of work RAM and none of the CGB's registers, versions 1 to 4 had no palette memory and none of its registers, versions 1 to 5 had no speed switch and a log of 32 writes, versions 1 to 6 had no VRAM DMA, version 7 (and 6) had a log of 230 writes, versions 1 to 7 had no `unsigned_tile_byte`, versions 1 to 8 had no `oam_extra`, versions 1 to 9 had none of the OAM scan's two fields, versions 1 to 10 had no `window_reached`, `window_carried` or logged `WY`, versions 1 to 11 had no `tick_waiting`, versions 1 to 12 had no `silent` or `phase`, though version 12 had `ticks_late` in the place of `phase`, versions 1 to 13 had no `opcode_fetched` or `fetched_opcode`, versions 1 to 14 had no `lyc_match` or `lyc_waiting`, versions 1 to 15 had no `hblank_interrupt_dot`, versions 1 to 16 had the whole bits left of a serial transfer (`bits_remaining`) in the place of `edges_remaining` and, before `ly153_stage`, a `hblank_late`, and versions 1 to 17 had, from version 13 on, a `silent` for the first step of a pulse channel in the place of `duty_high`, and versions 1 to 18 had no `infrared_led` on a HuC1 and no `tone_armed` or `tone_requested` on a HuC3. Every model saves all banks and registers, so that the size does not depend on it. A bank number above what the machine can select (0 outside CGB mode) is refused, and so are `bcps` and `ocps` with bit 6 set or, on a DMG, not 0, `opri` above 1 or, outside CGB mode, not 0, `unsigned_tile_byte` or a byte of `oam_extra` on a DMG if not 0, `doubled`, `armed` or bit 1 of `sc` set outside CGB mode, a `speed_switch_wait` above 32,769 or without `halted` or outside CGB mode, an `opcode_fetched` outside CGB mode, a `write_count` above 115, a `window_carried` on a CGB, a `lyc_waiting` or a `lyc_match` unlike `lyc_flag` on a DMG, a `hblank_interrupt_dot` after `drawing_end_dot`, a `phase` above 3 or, outside CGB mode, not 3, a `tick_waiting` with an even `phase`, outside CGB mode or with the APU off, a `duty_high` on the wave or noise channel, a `scanned_sprites` above 40, an MBC7 with a `phase` other than idle while `cs` is low or `busy_cycles` is not 0, `busy_cycles` above 67,109, more `bits` than the phase takes or a `command` with more bits than were taken, and a VRAM DMA with an address that is not a multiple of 16, a `length` above 127, a general-purpose request during an HBlank transfer or, outside CGB mode, anything but what a new machine has.
+Version 1 had no model byte, versions 1 and 2 had one byte a pixel, versions 1 to 3 had one bank of VRAM, two of work RAM and none of the CGB's registers, versions 1 to 4 had no palette memory and none of its registers, versions 1 to 5 had no speed switch and a log of 32 writes, versions 1 to 6 had no VRAM DMA, version 7 (and 6) had a log of 230 writes, versions 1 to 7 had no `unsigned_tile_byte`, versions 1 to 8 had no `oam_extra`, versions 1 to 9 had none of the OAM scan's two fields, versions 1 to 10 had no `window_reached`, `window_carried` or logged `WY`, versions 1 to 11 had no `tick_waiting`, versions 1 to 12 had no `silent` or `phase`, though version 12 had `ticks_late` in the place of `phase`, versions 1 to 13 had no `opcode_fetched` or `fetched_opcode`, versions 1 to 14 had no `lyc_match` or `lyc_waiting`, versions 1 to 15 had no `hblank_interrupt_dot`, versions 1 to 16 had the whole bits left of a serial transfer (`bits_remaining`) in the place of `edges_remaining` and, before `ly153_stage`, a `hblank_late`, and versions 1 to 17 had, from version 13 on, a `silent` for the first step of a pulse channel in the place of `duty_high`, and versions 1 to 18 had no `infrared_led` on a HuC1 and no `tone_armed` or `tone_requested` on a HuC3, and versions 1 to 19 had no `last_position` or OAM DMA log. Every model saves all banks and registers, so that the size does not depend on it. A bank number above what the machine can select (0 outside CGB mode) is refused, and so are `bcps` and `ocps` with bit 6 set or, on a DMG, not 0, `opri` above 1 or, outside CGB mode, not 0, `unsigned_tile_byte` or a byte of `oam_extra` on a DMG if not 0, `doubled`, `armed` or bit 1 of `sc` set outside CGB mode, a `speed_switch_wait` above 32,769 or without `halted` or outside CGB mode, an `opcode_fetched` outside CGB mode, a `write_count` above 115, a `window_carried` on a CGB, a `lyc_waiting` or a `lyc_match` unlike `lyc_flag` on a DMG, a `hblank_interrupt_dot` after `drawing_end_dot`, a `phase` above 3 or, outside CGB mode, not 3, a `tick_waiting` with an even `phase`, outside CGB mode or with the APU off, a `duty_high` on the wave or noise channel, a `scanned_sprites` above 40, an `oam_hold_count` above 188, an MBC7 with a `phase` other than idle while `cs` is low or `busy_cycles` is not 0, `busy_cycles` above 67,109, more `bits` than the phase takes or a `command` with more bits than were taken, and a VRAM DMA with an address that is not a multiple of 16, a `length` above 127, a general-purpose request during an HBlank transfer or, outside CGB mode, anything but what a new machine has.
 
 The components follow in this order. Names are the fields of the structs in `include/`, one byte each unless a size is given.
 
@@ -439,7 +441,8 @@ The components follow in this order. Names are the fields of the structs in `inc
 | 4 × channel | 20 each | `enabled`, `length` (2), `timer` (4), `position`, `volume`, `envelope_timer` (0 when it has stopped, 10 or 11 when the sequencer's next step or the one after clocks it), `lfsr` (2), `shadow_frequency` (2), `sweep_timer` (0 with the sweep enabled when it calculates in the next M-cycle), `sweep_enabled`, `sweep_negated`, `wave_buffer`, `wave_just_read`, `duty_high` |
 | PPU registers | 44 | `lcdc`, `stat`, `scy`, `scx`, `ly`, `lyc`, `bgp`, `obp0`, `obp1`, `wy`, `wx`, `mode`, `line_dot` (2), `window_line`, `stat_line`, `lyc_flag`, `drawing_end_dot` (2), `lyc_flag_over`, `pre_draw`, `lcd_on_line`, `render_pending`, `oam_pulse`, `ly153_stage`, `frames` (8), `vbk`, `bcps`, `ocps`, `opri`, `unsigned_tile_byte`, `window_reached`, `window_carried`, `lyc_match`, `lyc_waiting`, `hblank_interrupt_dot` (2) |
 | PPU write log | 469 | `line_registers` (8), `write_count`, 115 × (`dot` (2), `reg`, `value`) |
-| PPU memory | 62,857 | `vram` (16,384: bank 0, then 1), `oam` (160), `oam_extra` (24), `sprite_positions` (80: Y and X of each sprite as the scan read them), `scanned_sprites`, `bg_palettes` (64), `obj_palettes` (64), `framebuffer` (46,080: 23,040 pixels of 2 bytes, a shade 0-3 on a DMG, RGB555 up to `7FFF` on a CGB) |
+| PPU memory | 62,859 | `vram` (16,384: bank 0, then 1), `oam` (160), `oam_extra` (24), `sprite_positions` (80: Y and X of each sprite as the scan read them), `scanned_sprites`, `last_position` (2), `bg_palettes` (64), `obj_palettes` (64), `framebuffer` (46,080: 23,040 pixels of 2 bytes, a shade 0-3 on a DMG, RGB555 up to `7FFF` on a CGB) |
+| PPU OAM DMA log | 753 | `oam_hold_count`, 188 × (`dot` (2), `index`, `before`) |
 | Memory | 32,900 | `svbk`, `ff72`, `ff73`, `ff74`, `ff75`, `wram` (32,768: banks 0 to 7), `hram` (127) |
 | Speed switch | 2 | `doubled`, `armed` |
 | VRAM DMA | 8 | `source` (2), `destination` (2), `length`, `hblank_transfer`, `request` (0 none, 1 a block, 2 general-purpose), `in_hblank` |
@@ -453,7 +456,7 @@ The components follow in this order. Names are the fields of the structs in `inc
 | Mapper: HuC3 | 268 | `select`, `rom_bank`, `ram_bank`, `command`, `answer` (0-15), `index`, `minute_cycles` (4), `tone_armed`, `tone_requested`, `memory` (256 half-bytes, one to a byte; `07` is 0 or 1) |
 | Cartridge RAM | its size (an MBC7's EEPROM: 256) | |
 
-The sprites of a line are not in the list: the renderer picks them again from `sprite_positions` and OAM each time it runs a line, and keeps nothing between two calls but `unsigned_tile_byte`, which a CGB's fetcher can show again on a later line.
+The sprites of a line are not in the list: the renderer picks them again from `sprite_positions`, OAM and the OAM DMA log each time it runs a line, and keeps nothing between two calls but `unsigned_tile_byte`, which a CGB's fetcher can show again on a later line.
 
 A change to any of this needs a new `STATE_VERSION`. A value that was refused before and now has a meaning, as `frame_step` 9 and `envelope_timer` 10 and 11 did, does not: older files still load. Nor does a new mapper, whose games had no files, as MBC7, HuC1 and HuC3 were. Files in another version are refused; a later version that wants to read this one can branch on the version in the header.
 
@@ -845,7 +848,7 @@ make mooneye-cgb
 
 These are the ROMs without a model suffix and those with `C`, `cgb` or `cgbABCDE`, from the suite's `misc` directory too. All 86 pass; `tools/mooneye-cgb-expected-failures.txt` is where a failure would be listed. CI runs this as well.
 
-Every suite names its model, so that none depends on the default: `mooneye-cgb`, `mealybug-cgb`, `cgb-acid2`, `blargg-cgb`, `mealybug-dma` and `age-cgb` run on a CGB, and `rom-test` and all the others on a DMG.
+Every suite names its model, so that none depends on the default: `mooneye-cgb`, `mealybug-cgb`, `cgb-acid2`, `blargg-cgb`, `mealybug-dma`, `strikethrough-cgb` and `age-cgb` run on a CGB, and `rom-test` and all the others on a DMG.
 
 To run one ROM with a custom budget:
 
@@ -854,7 +857,7 @@ make build/rom_test
 ./build/rom_test roms/mem_timing.gb 10000000
 ```
 
-Nine more suites come from the [Game Boy test ROM collection](https://github.com/c-sp/game-boy-test-roms) (MIT licence), downloaded once from a fixed release into the ignored `roms/testroms/`, checked against a SHA-256 (`tools/testroms.sh`). They use test ROMs that were checked on real hardware, and each has a list of known failures that works like Mooneye's, in `tools/<suite>-expected-failures.txt`:
+Eleven more suites come from the [Game Boy test ROM collection](https://github.com/c-sp/game-boy-test-roms) (MIT licence), downloaded once from a fixed release into the ignored `roms/testroms/`, checked against a SHA-256 (`tools/testroms.sh`). They use test ROMs that were checked on real hardware, and each has a list of known failures that works like Mooneye's, in `tools/<suite>-expected-failures.txt`:
 
 ```sh
 make microtest   # gbmicrotest: 480 of 513 pass
@@ -864,6 +867,8 @@ make blargg      # halt_bug, instr_timing, mem_timing-2, oam_bug: 4 of 4 pass
 make cgb-acid2   # cgb-acid2, and dmg-acid2 on a CGB: 2 of 2 pass
 make blargg-cgb  # interrupt_time and cgb_sound on a CGB: 2 of 2 pass
 make mealybug-dma  # the VRAM DMA on a CGB: 2 of 2 pass
+make strikethrough  # sprites during an OAM DMA on a DMG: 1 of 1 passes
+make strikethrough-cgb  # the same on a CGB: 1 of 1 passes
 make age         # the AGE test ROMs on a DMG: 14 of 14 pass
 make age-cgb     # the AGE test ROMs on a CGB: 35 of 35 pass
 ```
@@ -873,6 +878,8 @@ make age-cgb     # the AGE test ROMs on a CGB: 35 of 35 pass
 `mealybug-cgb` runs the ROMs that have a picture of a CPU CGB C with `--model cgb`. They have no CGB flag, so they show compatibility mode.
 
 `cgb-acid2` runs the two acid2 ROMs with `--model cgb`: `cgb-acid2` checks attributes, palettes and priorities in CGB mode, and `dmg-acid2` checks the colours of compatibility mode. `blargg-cgb` runs Blargg's `interrupt_time`, which times an interrupt at normal and at double speed, and `cgb_sound`, whose twelve tests include the CGB's own sound rules. `mealybug-dma` runs `hdma_timing-C` and `hdma_during_halt-C`, which send their own verdict over the serial port, so `rom_test` runs them.
+
+`strikethrough` and `strikethrough-cgb` run Hacktix's ROM of that name, which draws a line while an OAM DMA runs, and compare it with its picture of each console.
 
 `age` and `age-cgb` run the AGE test ROMs that were verified on a DMG CPU C and on a CPU CGB C; the file names list the chip revisions, and `ncm` stands for a CGB running a game without CGB support. Most of them execute `LD B,B` when they are finished and leave the verdict in the registers (`3 5 8 13 21 34` in `B`, `C`, `D`, `E`, `H` and `L` for a pass), which `rom_test --registers` reads; the `m3-bg` ROMs are compared with their pictures by `screen_test`. All of them pass; a failure would be listed in `tools/age-expected-failures.txt` or `tools/age-cgb-expected-failures.txt`.
 
@@ -895,4 +902,4 @@ Passing the tests above does not imply complete Game Boy hardware compatibility.
 
 ## Development Direction
 
-1. What the PPU reads of a sprite's tile and flags while the OAM DMA runs.
+1. Where the OAM DMA's bytes come from when it reads VRAM while the PPU draws; see [OAM DMA](#oam-dma).
